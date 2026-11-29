@@ -37,7 +37,8 @@ impl RenderOnce for Checkbox {
     }
 }
 
-/// A switch, 32×18.4 (a 1pt clear border round a 16pt thumb) with shadow-xs: `primary` on, `input`
+/// A switch, nominally 32×18.4 with a 16pt thumb and pixel-snapped vertical clearance. With
+/// shadow-xs: `primary` on, `input`
 /// off (`input/80` in the dark); the thumb `background`, in the dark `foreground` off and
 /// `primary-foreground` on.
 #[derive(IntoElement)]
@@ -79,9 +80,11 @@ impl RenderOnce for Switch {
             None => if on { 1. } else { 0. },
         };
         let travel = g.switch_w - 2. - g.thumb;
+        // Snap one side first so the track and thumb heights differ by an even number of device pixels.
+        let track_h = window.pixel_snap(px(g.thumb)) + window.pixel_snap(px((g.switch_h - g.thumb) / 2.)) * 2.;
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.flex_none().w(px(g.switch_w)).h(px(g.switch_h)).px(px(1.)).rounded_full().flex().items_center()
+        let mut d = d.flex_none().w(px(g.switch_w)).h(track_h).px(px(1.)).rounded_full().flex().items_center()
             .bg(mix(track_of(false), track_of(true), t)).shadow(shadow::xs()).when(self.disabled, |d| d.opacity(0.5))
             .child(div().ml(px(travel * t)).size(px(g.thumb)).rounded_full().bg(mix(thumb_of(false), thumb_of(true), t)));
         d.style().refine(&caller);
