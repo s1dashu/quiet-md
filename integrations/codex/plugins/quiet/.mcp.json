@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "quiet": {
+      "command": "node",
+      "args": [
+        "./server.mjs"
+      ],
+      "cwd": "."
+    }
+  }
+}
