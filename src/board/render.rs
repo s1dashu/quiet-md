@@ -606,7 +606,7 @@ pub fn svg_asset(path: &str) -> Option<Vec<u8>> { SVGS.lock().ok()?.get(path).cl
 
 /// A line's glyph outlines as SVG path data, at local scene coordinates
 /// (color emoji have none and are left out).
-fn glyph_path(ts: &WindowTextSystem, text: &str, family: u32, size: f64, left: f64, baseline: f64) -> String {
+pub(crate) fn glyph_path(ts: &WindowTextSystem, text: &str, family: u32, size: f64, left: f64, baseline: f64) -> String {
     use std::fmt::Write;
     let lay = ts.layout_line(text, px(size as f32), &runs(text, family, black()), None);
     let mut d = String::new();
@@ -627,6 +627,53 @@ fn glyph_path(ts: &WindowTextSystem, text: &str, family: u32, size: f64, left: f
         }
     }
     d
+}
+
+/// An emoji glyph's bitmap for the export: PNG bytes and its box in
+/// text-local scene units.
+pub(crate) struct EmojiBitmap { pub png: Vec<u8>, pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// Emoji bitmaps get no outline in the SVG, so they are rasterized as the
+/// screen draws them, at the export's 2× scale.
+const EMOJI_SCALE: f32 = 2.0;
+
+/// A text run's color glyphs as bitmaps, positioned where the screen puts
+/// them (baseline origin + the rasterizer's top-left offset).
+pub(crate) fn emoji_bitmaps(t: &dl::TextRun, ts: &WindowTextSystem, m: &GpuiMeasure) -> Vec<EmojiBitmap> {
+    let font = BFont::new(t.font_size, t.font_family);
+    let mut out = Vec::new();
+    let mut cache: HashMap<(usize, u32, u64), Option<(Vec<u8>, i32, i32, u32, u32)>> = HashMap::new();
+    for l in &t.lines {
+        if l.text.is_empty() { continue; }
+        let w = m.line_width(&l.text, font);
+        let left = match t.align { TextAlign::Left => l.x, TextAlign::Center => l.x - w / 2., TextAlign::Right => l.x - w };
+        let lay = ts.layout_line(&l.text, px(t.font_size as f32), &runs(&l.text, t.font_family, black()), None);
+        for r in &lay.runs {
+            for g in r.glyphs.iter().filter(|g| g.is_emoji) {
+                let cached = cache.entry((r.font_id.0, g.id.0, t.font_size.to_bits())).or_insert_with(|| {
+                    let (bounds, size, bgra) = ts.rasterize_emoji_glyph(r.font_id, g.id, px(t.font_size as f32), EMOJI_SCALE)?;
+                    let (bw, bh) = (size.width.0 as u32, size.height.0 as u32);
+                    if bw == 0 || bh == 0 || bgra.len() < (bw * bh * 4) as usize { return None; }
+                    let mut rgba = vec![0u8; (bw * bh * 4) as usize];
+                    for (px, b) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(bgra.as_chunks::<4>().0) { *px = [b[2], b[1], b[0], b[3]]; }
+                    let image = image::RgbaImage::from_raw(bw, bh, rgba)?;
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    image::DynamicImage::ImageRgba8(image).write_to(&mut png, image::ImageFormat::Png).ok()?;
+                    Some((png.into_inner(), bounds.origin.x.0, bounds.origin.y.0, bw, bh))
+                });
+                let Some((png, ox, oy, bw, bh)) = cached.as_ref() else { continue };
+                let s = EMOJI_SCALE as f64;
+                out.push(EmojiBitmap {
+                    png: png.clone(),
+                    x: left + f32::from(g.position.x) as f64 + *ox as f64 / s,
+                    y: l.baseline + f32::from(g.position.y) as f64 + *oy as f64 / s,
+                    w: *bw as f64 / s,
+                    h: *bh as f64 / s,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// A text run as a monochrome SVG (black: `paint_svg` tints it), with its

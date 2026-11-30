@@ -18,6 +18,7 @@
 pub mod action;
 pub mod canvas;
 pub mod chrome;
+pub mod export;
 pub mod fonts;
 pub mod font_hint;
 pub mod frame_name;
@@ -57,6 +58,9 @@ pub enum BoardEvent {
     Close,
     /// The elements changed (a committed step): save.
     Changed,
+    /// The menu's 导出 PNG / 导出 PDF: the editor owns the file dialog, the
+    /// library root and the toast.
+    Export(export::Kind),
     /// A note for the user (the window's toast).
     Toast(String),
 }
@@ -88,6 +92,8 @@ pub struct BoardView {
     pub app: AppState,
     /// The block's height in the page (kept as it came).
     pub height: f32,
+    /// A PNG / PDF export is under way (the menu items wait).
+    pub(crate) exporting: bool,
     pub(crate) store: Store,
     pub(crate) history: History,
     pub(crate) m: Rc<GpuiMeasure>,
@@ -182,7 +188,7 @@ impl BoardView {
         app.apply_exported(&board.app);
         let bd = Arc::unwrap_or_clone(board);
         let mut v = BoardView {
-            scene: Scene::new(bd.elements), files: bd.files, app, height: bd.height, store: Store::new(), history: History::new(),
+            scene: Scene::new(bd.elements), files: bd.files, app, height: bd.height, exporting: false, store: Store::new(), history: History::new(),
             m: render::measure(window), painter: Rc::new(RefCell::new({ let mut p = render::Painter::default(); p.screen_frame_names = true; p })), focus: cx.focus_handle(), bounds: Rc::default(), gesture: None, space: false, fitted: false,
             linear: None, multi: None, suggested: None, snap_lines: vec![], text: None, frame_name: None, frame_labels: vec![], font_cache: None, font_previewing: false, refocus: false, hover_cursor: CursorStyle::Arrow, pointer: point(px(0.), px(0.)),
             menu: None, help: false, copied_styles: vec![], flowchart: FlowChartCreator::default(), navigator: FlowChartNavigator::default(),

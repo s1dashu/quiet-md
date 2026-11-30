@@ -86,6 +86,7 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 | `mark <text>` / `commit <text>` | Set or commit IME composition text, after drawing the frame a preceding click asked for: a text field it opens (the board's text tool) takes input once painted. |
 | `clip html\|text\|image <file>` / `clip clear` / `clip save <file>` | Set the simulated clipboard for a subsequent `key cmd-v`. Append multiple images or combine text and HTML. Use clear to empty it. `save` writes the text a copy put there to a file. |
 | `pick <path>[\|<path>…]` | Supply the next open/save dialog response without opening a system panel. |
+| `pick-cancel` | Answer the next open/save dialog with 取消 (distinct from no scripted answer). |
 | `resize w h` | Resize the window. |
 | `place x y` | Move the top-left corner to (x, y) on the main display above other windows. Use with `FDL_NOPARK` for desktop captures. |
 | `deskshot <name> [margin]` | Capture the window and underlying desktop with a margin in points (default 48). Place wallpaper behind the window first with `shared-mock/guides/backdrop.swift`. See `shared-mock/guides/shots/shots.sh`. |

@@ -94,6 +94,7 @@ impl Editor {
                     e.changed_preserving_viewport(window, cx);
                 }
             }
+            BoardEvent::Export(kind) => e.export_board(*kind, window, cx),
             // the window's toast (the document's isn't drawn over the board),
             // once this editor is no longer being updated (the workspace clears its toast)
             BoardEvent::Toast(msg) => {
@@ -107,6 +108,88 @@ impl Editor {
         view.update(cx, |v, cx| v.focus(window, cx));
         self.boards.open = Some((id, view, sub));
         cx.notify();
+    }
+
+    /// The board menu's 导出 PNG / 导出 PDF: the selected elements (a frame's
+    /// contents and bound text included) or the whole board, at the content's
+    /// size. The raster is 2× with the long edge capped at 4096 px; the PDF is
+    /// one page of that size. The SVG is built on the UI thread (the text
+    /// system shapes it), the rasterizing and the write run in the background.
+    pub(super) fn export_board(&mut self, kind: crate::board::export::Kind, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::board::export as board_export;
+        let Some((id, view, _)) = &self.boards.open else { return };
+        let (id, view) = (*id, view.clone());
+        if view.read(cx).exporting { return }
+        // Pending text joins the export (and saves, as on leaving the board).
+        view.update(cx, |v, cx| v.finish_pending(window, cx));
+        let board = {
+            let b = view.read(cx);
+            let all: Vec<crate::board::types::Element> = b.scene.non_deleted_elements().cloned().collect();
+            let selected: Vec<_> = if b.app.selected_element_ids.is_empty() { all } else {
+                crate::board::selection::get_selected_elements(&all, &b.app.selected_element_ids,
+                    crate::board::selection::SelectedOpts { include_bound_text_element: true, include_elements_in_frames: true }).into_iter().cloned().collect()
+            };
+            if selected.is_empty() { None } else {
+                let used: rustc_hash::FxHashSet<&str> = selected.iter().filter_map(|e| e.image().and_then(|i| i.file_id.as_deref())).collect();
+                let files = b.files.iter().filter(|(fid, _)| used.contains(fid.as_str())).map(|(fid, f)| (fid.clone(), f.clone())).collect();
+                Some(Arc::new(Board { elements: selected, files, app: b.app.for_export(), height: b.height }))
+            }
+        };
+        let Some(board) = board else {
+            board_toast_kind(window, cx, crate::editor_ui::ToastKind::Info, crate::settings::tr("没有可导出的内容", "Nothing to export"));
+            return;
+        };
+        let title = self.core.doc.title.plain_text().trim().to_string();
+        let stem = if title.is_empty() { crate::settings::tr("画板", "Board").to_string() } else { title };
+        let name = format!("{stem}.{}", kind.extension());
+        let root = crate::store::Store::active_dir();
+        view.update(cx, |v, cx| { v.exporting = true; cx.notify(); });
+        let picked = crate::devtools::take_pick();
+        // An empty pick is a scripted cancel (no dialog to answer).
+        let canceled = picked.as_ref().is_some_and(|p| p.is_empty());
+        let picked = picked.and_then(|p| p.into_iter().next());
+        let prompt = (!canceled && picked.is_none()).then(|| cx.prompt_for_new_path(&dirs::download_dir().unwrap_or_default(), Some(&name)));
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = if canceled { None } else { match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked } };
+            let Some(target) = picked else {
+                let _ = this.update_in(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| { v.exporting = false; cx.notify(); });
+                    board_toast_kind(window, cx, crate::editor_ui::ToastKind::Info, crate::settings::tr("已取消导出", "Export canceled"));
+                });
+                return;
+            };
+            let target = target.with_extension(kind.extension());
+            // The SVG needs the window's text system; the raster is CPU work.
+            let svg = this.update_in(cx, |e, window, _| {
+                e.boards.open.as_ref().is_some_and(|o| o.0 == id).then(|| board_export::svg(&board, &root, crate::theme::dark(), window))
+            }).ok().flatten();
+            let Some(svg) = svg else {
+                let _ = this.update_in(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| { v.exporting = false; cx.notify(); });
+                    board_toast_kind(window, cx, crate::editor_ui::ToastKind::Error, crate::settings::tr("画板已关闭，导出已取消", "The board was closed; export canceled"));
+                });
+                return;
+            };
+            let result = cx.background_executor().spawn(async move {
+                let raster = board_export::png(&svg)?;
+                let bytes = match kind { board_export::Kind::Png => raster.bytes, board_export::Kind::Pdf => board_export::pdf(&raster.bytes, raster.scale)? };
+                std::fs::write(&target, bytes)?;
+                Ok::<_, anyhow::Error>((target, raster.width, raster.height))
+            }).await;
+            let _ = this.update_in(cx, |_, window, cx| {
+                view.update(cx, |v, cx| { v.exporting = false; cx.notify(); });
+                match result {
+                    Ok((path, width, height)) => {
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        board_toast_kind(window, cx, crate::editor_ui::ToastKind::Success, &crate::localized_format!("已导出 {}（{}×{}）", "Exported {} ({}×{})", name, width, height));
+                    }
+                    Err(error) => {
+                        crate::logging::write(&format!("画板导出失败：{error:#}"));
+                        board_toast_kind(window, cx, crate::editor_ui::ToastKind::Error, &crate::localized_format!("导出失败：{}", "Export failed: {}", format!("{error:#}")));
+                    }
+                }
+            });
+        }).detach();
     }
 
     /// A standalone 画板: open its board at once (the file holds just the one).
@@ -182,4 +265,9 @@ impl Editor {
 
     /// The open board belongs to the document (not a standalone file).
     pub fn board_block_open(&self) -> bool { self.boards.open.is_some() && !self.board_file }
+}
+
+fn board_toast_kind(window: &mut Window, cx: &mut Context<Editor>, kind: crate::editor_ui::ToastKind, msg: &str) {
+    let (ws, msg) = (window.root::<crate::app::Workspace>().flatten(), msg.to_string());
+    cx.defer(move |cx| { if let Some(ws) = ws { ws.update(cx, |ws, cx| ws.show_toast_kind(kind, &msg, cx)); } });
 }

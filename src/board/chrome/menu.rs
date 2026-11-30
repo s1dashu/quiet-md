@@ -3,9 +3,10 @@
 //! `dropdownMenu/*` @ 3a317b5: the hamburger (`.main-menu-trigger`, a ghost
 //! button on a one-item `design::Toolbar`) opens a menu in the app's look
 //! (`design::Popover`, `MenuItem`: icon, text, shortcut) 4 under it. The
-//! default items we support: 帮助 and 重置画布 (with its confirm dialog) and
-//! the canvas background (`ChangeCanvasBackground`).
-//! Differs: no open / save / export / search / socials / theme items (the
+//! default items we support: 帮助 and 重置画布 (with its confirm dialog), the
+//! canvas background (`ChangeCanvasBackground`) and 导出 PNG / 导出 PDF (the
+//! selection, else the whole board).
+//! Differs: no open / save / search / socials / theme items (the
 //! app's header, above the board, has the way back and the document menu).
 
 use super::*;
@@ -46,6 +47,21 @@ pub(crate) fn main_menu(me: &BoardView, window: &mut Window, cx: &mut Context<Bo
             // (upstream shows it on an empty canvas too)
             .child(dropdown_item("board-mm-clear", Some("bin"), tr("重置画布", "Reset the canvas"), None, false)
                 .on_click(cx.listener(|_, _, _, cx| set_pop(Some(Pop::ClearCanvas), cx))))
+            // ours: the selection (else the whole board) as a picture; the
+            // items wait while an export runs
+            .child(dropdown_separator())
+            .child({
+                let item = dropdown_item("board-mm-png", Some("image"), tr("导出 PNG", "Export PNG"), None, false);
+                if me.exporting { item.disabled(true) } else {
+                    item.on_click(cx.listener(|_, _, _, cx| { set_pop(None, cx); cx.emit(crate::board::BoardEvent::Export(crate::board::export::Kind::Png)); }))
+                }
+            })
+            .child({
+                let item = dropdown_item("board-mm-pdf", Some("file-g-pdf"), tr("导出 PDF", "Export PDF"), None, false);
+                if me.exporting { item.disabled(true) } else {
+                    item.on_click(cx.listener(|_, _, _, cx| { set_pop(None, cx); cx.emit(crate::board::BoardEvent::Export(crate::board::export::Kind::Pdf)); }))
+                }
+            })
             // `ChangeCanvasBackground`: a label over the picker, in line with the rows' text
             .child(dropdown_separator())
             .child(MenuLabel::new(tr("画布背景", "Canvas background")))

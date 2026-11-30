@@ -7,7 +7,8 @@
 //!   mark <text> (IME composition) | commit <text> | nkey <letter> (a real
 //!   key press through AppKit, so the active input method sees it) |
 //!   activate (make the window key; takes focus) | quit |
-//!   pick <path>[|<path>...] (answers the next file dialog instead of showing it)
+//!   pick <path>[|<path>...] (answers the next file dialog instead of showing it) |
+//!   pick-cancel (answers the next file dialog with "canceled")
 //!   row <title> | rrow <title> | hoverrow <title> (click, right-click or hover the sidebar row
 //!   with that title: 我的文档, a document or folder, 设置, a page in 设置's list…, or
 //!   the menu item (`design::MenuItem`: the + menu's 画板, a board's right-click menu); the
@@ -1121,6 +1122,9 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
             }
         }
         "pick" => *PICK.lock().unwrap() = Some(rest.trim().split('|').map(std::path::PathBuf::from).collect()),
+        // `pick-cancel`: the next dialog is answered with "canceled" (an
+        // empty pick), for flows that tell a cancel from no scripted answer.
+        "pick-cancel" => *PICK.lock().unwrap() = Some(Vec::new()),
         // `deskshot name margin`: the window as it sits on screen, with
         // `margin` pt of whatever is below it (a wallpaper backdrop for the
         // 开始指南 screenshots) and the system's own corners and shadow.

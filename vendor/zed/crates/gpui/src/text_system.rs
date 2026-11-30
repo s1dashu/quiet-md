@@ -657,6 +657,35 @@ impl WindowTextSystem {
         self.text_system.platform_text_system.glyph_outline(font_id, glyph_id)
     }
 
+    /// quiet.md: a color emoji glyph rasterized as the screen draws it
+    /// (straight, non-premultiplied BGRA). The bounds are the bitmap's
+    /// top-left from the glyph's baseline origin, in `scale_factor` device
+    /// pixels per logical pixel. `None` when the glyph has no pixels.
+    pub fn rasterize_emoji_glyph(
+        &self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        scale_factor: f32,
+    ) -> Option<(Bounds<DevicePixels>, Size<DevicePixels>, Vec<u8>)> {
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id,
+            font_size,
+            subpixel_variant: Default::default(),
+            scale_factor,
+            is_emoji: true,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        let bounds = self.raster_bounds(&params).ok()?;
+        if bounds.size.width.0 == 0 || bounds.size.height.0 == 0 {
+            return None;
+        }
+        let (size, bytes) = self.rasterize_glyph(&params).ok()?;
+        Some((bounds, size, bytes))
+    }
+
     /// Create a new WindowTextSystem with the given TextSystem.
     pub fn new(text_system: Arc<TextSystem>) -> Self {
         Self {

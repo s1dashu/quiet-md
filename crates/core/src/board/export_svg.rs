@@ -17,13 +17,13 @@
 //! element opacity is multiplied into each paint's opacity.
 
 use super::bounds::{get_common_bounds, get_element_absolute_coords};
-use super::color::{Rgba, color_or_black};
+use super::color::Rgba;
 use super::consts::{DEFAULT_EXPORT_PADDING, FrameStyle, MAX_DECIMALS_FOR_SVG_EXPORT};
 use super::display::*;
 use super::json::js_number;
 use super::shape::PathCmd;
 use super::text_measure::{Measure, get_font_family_string};
-use super::types::{Element, FileData, TextAlign};
+use super::types::{Element, ElementType, FileData, TextAlign};
 use super::utils::{ElementsMap, hash_string, is_invisibly_small_element, normalize_link};
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
@@ -36,14 +36,33 @@ pub struct SvgExportOpts<'a> {
     /// arrowheads, and the background when `paint_background`.
     pub background: String,
     pub paint_background: bool,
+    /// The canvas paints in the dark theme (`theme_color` / `canvas_color`);
+    /// off keeps the stored colors, as the Markdown export has always done.
+    pub dark: bool,
     pub frames: RenderOpts,
     /// What an image's `href` is; defaults to the file's data URL. Images
     /// without one aren't drawn, as upstream.
     pub image_href: Option<&'a dyn Fn(&FileData) -> Option<String>>,
+    /// When set, text draws as these glyph outlines (path data in the text's
+    /// local coordinates) instead of `<text>`: a rasterizer then needs no
+    /// fonts, and fallback glyphs come from the caller's font system.
+    pub text_paths: Option<&'a dyn Fn(&TextRun) -> Option<String>>,
+    /// Color glyphs (emoji) have no outlines; drawn as bitmaps over the
+    /// outlines, in the text's local coordinates.
+    pub text_images: Option<&'a dyn Fn(&TextRun) -> Vec<TextImage>>,
+}
+
+/// A bitmap glyph embedded in the export (`href` is a data URL).
+pub struct TextImage {
+    pub href: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 impl Default for SvgExportOpts<'_> {
-    fn default() -> Self { SvgExportOpts { padding: DEFAULT_EXPORT_PADDING, background: "#ffffff".into(), paint_background: true, frames: RenderOpts::default(), image_href: None } }
+    fn default() -> Self { SvgExportOpts { padding: DEFAULT_EXPORT_PADDING, background: "#ffffff".into(), paint_background: true, dark: false, frames: RenderOpts::default(), image_href: None, text_paths: None, text_images: None } }
 }
 
 /// `MAX_DECIMALS_FOR_SVG_EXPORT` rounding (`+n.toFixed(2)`).
@@ -79,10 +98,24 @@ pub fn path_data(cmds: &[PathCmd]) -> String {
     d
 }
 
-struct Ctx<'a> { background: Rgba, opacity: f64, files: &'a BTreeMap<String, FileData>, href: Option<&'a dyn Fn(&FileData) -> Option<String>>, defs: &'a mut String, symbols: &'a mut FxHashMap<String, ()> }
+struct Ctx<'a> {
+    background: Rgba,
+    opacity: f64,
+    /// The element being written (its type picks the dark-mode colors).
+    ty: ElementType,
+    dark: bool,
+    text_paths: Option<&'a dyn Fn(&TextRun) -> Option<String>>,
+    text_images: Option<&'a dyn Fn(&TextRun) -> Vec<TextImage>>,
+    files: &'a BTreeMap<String, FileData>,
+    href: Option<&'a dyn Fn(&FileData) -> Option<String>>,
+    defs: &'a mut String,
+    symbols: &'a mut FxHashMap<String, ()>,
+}
 
 impl Ctx<'_> {
-    fn rgba(&self, p: Paint) -> Rgba { match p { Paint::Color(c) => c, Paint::CanvasBackground => self.background } }
+    fn rgba(&self, p: Paint) -> Rgba {
+        match p { Paint::Color(c) => theme_color(c, self.ty, self.dark), Paint::CanvasBackground => self.background }
+    }
     fn paint_attrs(&self, out: &mut String, kind: &str, p: Paint) {
         let c = self.rgba(p);
         let _ = write!(out, r#" {kind}="{}""#, c.hex_rgb());
@@ -113,6 +146,24 @@ fn write_item(o: &mut String, it: &DisplayItem, cx: &mut Ctx, ed: &ElementDispla
             o.push_str("></path>");
         }
         DisplayItem::Text(t) => {
+            // Glyph outlines (the app's fonts and fallbacks) for a rasterizer,
+            // with color glyphs (emoji) as bitmaps over them.
+            let d = cx.text_paths.and_then(|f| f(t));
+            let images = cx.text_images.map_or_else(Vec::new, |f| f(t));
+            if d.is_some() || !images.is_empty() {
+                if let Some(d) = d {
+                    let _ = write!(o, r#"<path d="{}""#, d);
+                    cx.paint_attrs(o, "fill", t.color);
+                    o.push_str("></path>");
+                }
+                for img in images {
+                    let _ = write!(o, r#"<image href="{}" x="{}" y="{}" width="{}" height="{}""#,
+                        esc(&img.href), js_number(img.x), js_number(img.y), js_number(img.width), js_number(img.height));
+                    if cx.opacity < 1. { let _ = write!(o, r#" opacity="{}""#, js_number(cx.opacity)); }
+                    o.push_str("></image>");
+                }
+                return;
+            }
             let anchor = if t.align == TextAlign::Center { "middle" } else if t.align == TextAlign::Right || t.rtl { "end" } else { "start" };
             let family = esc(&get_font_family_string(t.font_family));
             for l in &t.lines {
@@ -170,6 +221,7 @@ fn write_image(o: &mut String, img: &ImageItem, cx: &mut Ctx, ed: &ElementDispla
 
 fn write_element(o: &mut String, ed: &ElementDisplay, offset: [f64; 2], cx: &mut Ctx) {
     cx.opacity = ed.opacity;
+    cx.ty = ed.ty;
     let mut close = vec![];
     if let Some(l) = &ed.link { let _ = write!(o, r#"<a href="{}">"#, esc(&normalize_link(l))); close.push("</a>"); }
     if let Some(c) = &ed.clip {
@@ -257,18 +309,21 @@ pub fn export_to_svg(elements: &[Element], files: &BTreeMap<String, FileData>, m
             js_number(f.x + offset[0]), js_number(f.y + offset[1]), js_number(f.angle.to_degrees()), js_number(cx), js_number(cy), js_number(f.width), js_number(f.height),
             r = js_number(FrameStyle::RADIUS));
     }
-    defs.push_str(&font_faces(&live));
+    // Text as outlines needs no fonts; the `@font-face` subsets would only
+    // weigh the document down.
+    if opts.text_paths.is_none() { defs.push_str(&font_faces(&live)); }
+    let background = canvas_color(&opts.background, opts.dark);
 
     let mut body = String::new();
     {
-        let mut cx = Ctx { background: color_or_black(&opts.background), opacity: 1., files, href: opts.image_href, defs: &mut defs, symbols: &mut symbols };
+        let mut cx = Ctx { background, opacity: 1., ty: ElementType::Rectangle, dark: opts.dark, text_paths: opts.text_paths, text_images: opts.text_images, files, href: opts.image_href, defs: &mut defs, symbols: &mut symbols };
         for ed in &list { write_element(&mut body, ed, offset, &mut cx); }
     }
 
     let (ws, hs) = (js_number(w), js_number(h));
     let mut out = format!(r#"<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {ws} {hs}" width="{ws}" height="{hs}"><!-- svg-source:excalidraw --><metadata></metadata><defs>{defs}</defs>"#);
-    if opts.paint_background && !color_or_black(&opts.background).is_transparent() {
-        let bg = color_or_black(&opts.background);
+    if opts.paint_background && !background.is_transparent() {
+        let bg = background;
         let _ = write!(out, r#"<rect x="0" y="0" width="{ws}" height="{hs}" fill="{}""#, bg.hex_rgb());
         if bg.a < 255 { let _ = write!(out, r#" fill-opacity="{}""#, js_number(bg.alpha())); }
         out.push_str("></rect>");
