@@ -89,19 +89,28 @@
     }
   });
 
-  const text = (t) => [{ type: "text", text: String(t) }];
+  // The app hands `[{ text, title? }]` (JSON): a title makes the block an item of its own, one label
+  // the user can remove (OpenAI's `openai/title`); in the model context it is the label's group too.
+  const blocks = (j, group) => {
+    let list; try { list = JSON.parse(j); } catch (e) { list = [{ text: String(j) }]; }
+    if (!Array.isArray(list)) list = [list];
+    return list.map((b) => {
+      const meta = b.title ? (group ? { "openai/title": b.title, "openai/group": { title: b.title } } : { "openai/title": b.title }) : undefined;
+      return meta ? { type: "text", text: String(b.text), _meta: meta } : { type: "text", text: String(b.text) };
+    });
+  };
   // send:false needs the host to say it drafts (OpenAI's `openai/message`); a host that doesn't would send it.
   const drafts = () => !!(host.caps.experimental && host.caps.experimental["openai/message"]) || /codex|openai|chatgpt/i.test(host.info.name || "");
   const message = (t, send) => {
     if (!host.ready || (!send && !drafts())) return false;
-    request("ui/message", { role: "user", content: text(t), _meta: { "openai/message": { send } } }).catch((e) => console.error("ui/message", e));
+    request("ui/message", { role: "user", content: blocks(t, false), _meta: { "openai/message": { send } } }).catch((e) => console.error("ui/message", e));
     return true;
   };
   window.quietHost = {
     available: () => host.ready,
     draft: (t) => message(t, false),
     send: (t) => message(t, true),
-    context: (t) => { if (!host.ready) return false; request("ui/update-model-context", { content: text(t) }).catch((e) => console.error("ui/update-model-context", e)); return true; },
+    context: (t) => { if (!host.ready) return false; request("ui/update-model-context", { content: blocks(t, true) }).catch((e) => console.error("ui/update-model-context", e)); return true; },
     openApp: (target) => { if (!host.ready) return false; request("tools/call", { name: "open_in_quiet", arguments: { path: String(target) } }).catch((e) => console.error("open_in_quiet", e)); return true; },
   };
 

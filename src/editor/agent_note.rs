@@ -44,7 +44,7 @@ impl Editor {
         self.menu = None;
         let me = cx.entity();
         panel::with_doc(me.clone(), cx, move |doc, cx| {
-            let ok = panel::draft(&panel::ask_text(&doc, &p));
+            let ok = panel::draft(&panel::ask_blocks(&doc, &p));
             me.update(cx, |e, cx| e.drafted(ok, cx));
         });
         cx.notify();
@@ -73,7 +73,7 @@ impl Editor {
         self.close_agent_note(window, cx);
         let me = cx.entity();
         panel::with_doc(me.clone(), cx, move |doc, cx| {
-            let ok = panel::draft(&panel::note_text(&doc, &p, &note));
+            let ok = panel::draft(&panel::note_blocks(&doc, &p, &note));
             me.update(cx, |e, cx| e.drafted(ok, cx));
         });
     }

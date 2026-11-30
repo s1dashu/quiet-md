@@ -1,6 +1,7 @@
 //! Quiet in an agent's side panel (Codex's MCP App, integrations/codex/PANEL.md): what the app
-//! tells the agent's thread through the page's `window.quietHost` (a draft in the composer, the
-//! model context: the open document and what is selected in it) and the page's way back in,
+//! tells the agent's thread through the page's `window.quietHost` (a draft in the composer, its
+//! quote a titled item the host shows as one removable label; the model context: the document
+//! that is open, under its own label) and the page's way back in,
 //! `window.quietPanel` (open a document a tool result names, follow the host's theme). Anywhere
 //! but the panel there is no host: every call is a no-op and `available()` is false, so the
 //! desktop draws nothing of this.
@@ -10,22 +11,30 @@ use crate::editor::core::Core;
 use crate::settings::{Lang, tr};
 use gpui::*;
 
-/// The context's selected text is cut here (characters).
-#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-const CONTEXT_CHARS: usize = 2000;
 /// A quote put in the composer is cut here.
 const QUOTE_CHARS: usize = 1200;
 
 /// Whether a host answered the page's `ui/initialize` (wasm in the panel only).
 pub fn available() -> bool { host::call("available", None).is_some_and(|v| v) }
 /// Into the composer, not sent: the user reads it and sends it. False when the host can't.
-pub fn draft(text: &str) -> bool { host::call("draft", Some(text)).is_some_and(|v| v) }
+pub fn draft(blocks: &[Block]) -> bool { host::call("draft", Some(&blocks_json(blocks))).is_some_and(|v| v) }
 /// Into the thread, sent.
 #[allow(dead_code)]
-pub fn send(text: &str) -> bool { host::call("send", Some(text)).is_some_and(|v| v) }
-/// What the model sees of the panel; each call replaces the last.
+pub fn send(blocks: &[Block]) -> bool { host::call("send", Some(&blocks_json(blocks))).is_some_and(|v| v) }
+/// What the model sees of the panel, under the block's title; each call replaces the last.
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-pub fn context(text: &str) { host::call("context", Some(text)); }
+pub fn context(b: &Block) { host::call("context", Some(&blocks_json(std::slice::from_ref(b)))); }
+
+/// A text content block of `ui/message` or `ui/update-model-context`. A titled one is an item of
+/// its own (OpenAI's `openai/title`): one label in the composer, removed as a whole; untitled text
+/// is the message's own words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block { pub title: Option<String>, pub text: String }
+
+/// `[{ text, title? }]`, for the page (panel.html turns titles into `_meta`).
+fn blocks_json(blocks: &[Block]) -> String {
+    serde_json::Value::Array(blocks.iter().map(|b| match &b.title { Some(t) => serde_json::json!({ "text": b.text, "title": t }), None => serde_json::json!({ "text": b.text }) }).collect()).to_string()
+}
 /// Show `target` (`DOC#REF`, as the CLI names it) in the desktop app (`open_in_quiet`).
 pub fn open_app(target: &str) { host::call("openApp", Some(target)); }
 /// The page embeds the app (`window.QUIET_MD_EMBED`): an agent's panel.
@@ -112,32 +121,40 @@ macro_rules! say {
     ($l:expr, $zh:literal, $en:literal $(, $arg:expr)* $(,)?) => { crate::settings::localized($l, $zh, || format!($zh $(, $arg)*), || format!($en $(, $arg)*)) };
 }
 
-/// 问 Codex: a heading line naming the document, the quote, where it is.
-pub fn ask_text(doc: &Doc, p: &Picked) -> String { ask_in(crate::settings::lang(), doc, p) }
-fn ask_in(l: Lang, doc: &Doc, p: &Picked) -> String {
-    let (at, q) = (place(&doc.path, &p.refs), quote(&cut(&p.text, QUOTE_CHARS)));
-    say!(l, "关于《{}》这段：\n\n{}\n\n位置：{}", "About this passage of “{}”:\n\n{}\n\nLocation: {}", doc.title, q, at)
+/// The quote's label: `Quiet · 周报 #3` (block numbers, without their fingerprints).
+fn label(doc: &Doc, p: &Picked) -> String {
+    let refs: Vec<&str> = p.refs.iter().map(|r| r.split('~').next().unwrap_or(r)).collect();
+    if refs.is_empty() { format!("Quiet · {}", doc.title) } else { format!("Quiet · {} {}", doc.title, refs.join(" ")) }
 }
 
-/// 批注: an instruction for the agent to carry out with the CLI.
-pub fn note_text(doc: &Doc, p: &Picked, note: &str) -> String { note_in(crate::settings::lang(), doc, p, note) }
-fn note_in(l: Lang, doc: &Doc, p: &Picked, note: &str) -> String {
+/// The selection as one titled item: the quote and where it is.
+fn quoted(l: Lang, doc: &Doc, p: &Picked) -> Block {
     let (at, q) = (place(&doc.path, &p.refs), quote(&cut(&p.text, QUOTE_CHARS)));
-    say!(l, "在 {} 处：{}\n原文：\n{}\n（用 quiet CLI 定位并修改）", "At {}: {}\nOriginal:\n{}\n(Use the quiet CLI to find it and make the change.)", at, note.trim(), q)
+    Block { title: Some(label(doc, p)), text: say!(l, "《{}》中的这段：\n\n{}\n\n位置：{}", "This passage of “{}”:\n\n{}\n\nLocation: {}", doc.title, q, at) }
 }
 
-/// The model context for the open document and its selection.
+/// 问 Codex: the quote alone, for the user to ask about.
+pub fn ask_blocks(doc: &Doc, p: &Picked) -> Vec<Block> { ask_in(crate::settings::lang(), doc, p) }
+fn ask_in(l: Lang, doc: &Doc, p: &Picked) -> Vec<Block> { vec![quoted(l, doc, p)] }
+
+/// 批注: the quote, then the note as the user's own words, an instruction for the agent to carry
+/// out with the CLI.
+pub fn note_blocks(doc: &Doc, p: &Picked, note: &str) -> Vec<Block> { note_in(crate::settings::lang(), doc, p, note) }
+fn note_in(l: Lang, doc: &Doc, p: &Picked, note: &str) -> Vec<Block> {
+    let at = place(&doc.path, &p.refs);
+    vec![quoted(l, doc, p), Block { title: None, text: say!(l, "在 {} 处：{}（用 quiet CLI 定位并修改）", "At {}: {} (Use the quiet CLI to find it and make the change.)", at, note.trim()) }]
+}
+
+/// The model context: which document is open, under a label naming it. Not the selection: that
+/// goes with 问 Codex / 批注, as the user picks it.
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-pub fn context_text(doc: Option<&Doc>, p: Option<&Picked>) -> String { context_in(crate::settings::lang(), doc, p) }
+pub fn context_block(doc: Option<&Doc>) -> Block { context_in(crate::settings::lang(), doc) }
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-fn context_in(l: Lang, doc: Option<&Doc>, p: Option<&Picked>) -> String {
-    let Some(doc) = doc else { return say!(l, "Quiet：没有打开文档", "Quiet: no document open") };
-    let mut s = say!(l, "Quiet：{}\n文档（quiet CLI 路径）：{}", "Quiet: {}\nDocument (quiet CLI path): {}", doc.title, doc.path);
-    if let Some(p) = p {
-        if !p.refs.is_empty() { s.push_str(&say!(l, "\n选中的块：{}", "\nSelected blocks: {}", p.refs.join(" "))); }
-        if !p.text.trim().is_empty() { s.push_str(&say!(l, "\n选中的文字：\n{}", "\nSelected text:\n{}", quote(&cut(&p.text, CONTEXT_CHARS)))); }
+fn context_in(l: Lang, doc: Option<&Doc>) -> Block {
+    match doc {
+        None => Block { title: Some("Quiet".into()), text: say!(l, "Quiet：没有打开文档", "Quiet: no document open") },
+        Some(doc) => Block { title: Some(say!(l, "Quiet：{}", "Quiet: {}", doc.title)), text: say!(l, "正在 Quiet 里看《{}》\n文档（quiet CLI 路径）：{}", "Open in Quiet: “{}”\nDocument (quiet CLI path): {}", doc.title, doc.path) },
     }
-    s
 }
 
 /// The Workspace that shows `editor`, and the document in it, then `f` (after the current update:
@@ -230,7 +247,7 @@ pub fn start(cx: &mut App) {
     open.forget();
     theme.forget();
     cx.spawn(async |cx| {
-        let (mut last, mut tick) = (None::<String>, 0u32);
+        let (mut last, mut tick) = (None::<Block>, 0u32);
         loop {
             cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
             tick += 1;
@@ -253,12 +270,11 @@ fn front(cx: &App) -> Option<WindowHandle<Workspace>> {
 
 /// The context as it is now.
 #[cfg(target_family = "wasm")]
-fn look(cx: &App) -> String {
-    let Some(ws) = front(cx).and_then(|h| h.read(cx).ok()) else { return context_text(None, None) };
+fn look(cx: &App) -> Block {
+    let Some(ws) = front(cx).and_then(|h| h.read(cx).ok()) else { return context_block(None) };
     let doc = ws.current.as_deref().and_then(|id| doc_of(ws, id));
     CURRENT.with(|c| *c.borrow_mut() = doc.as_ref().map(|d| d.path.clone()));
-    let p = doc.as_ref().and(ws.editor.as_ref()).and_then(|e| picked(&e.read(cx).core));
-    context_text(doc.as_ref(), p.as_ref())
+    context_block(doc.as_ref())
 }
 
 /// What the page asked for: documents to open (once the library is listed) and the theme.
@@ -319,7 +335,7 @@ fn find_doc<'a>(docs: impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str)>
 
 #[cfg(test)]
 mod tests {
-    use super::{Doc, Lang, Picked, ask_in, cli_path, context_in, cut, find_doc, note_in};
+    use super::{Block, Doc, Lang, Picked, ask_in, cli_path, context_in, cut, find_doc, note_in};
 
     #[test]
     fn paths_are_the_clis() {
@@ -349,13 +365,19 @@ mod tests {
     fn what_the_composer_gets() {
         let doc = Doc { title: "周报".into(), path: "工作/周报".into() };
         let p = Picked { text: "第一行\n\n第二行".into(), refs: vec!["#3~k7f2".into()] };
-        assert_eq!(ask_in(Lang::Zh, &doc, &p), "关于《周报》这段：\n\n> 第一行\n>\n> 第二行\n\n位置：工作/周报#3~k7f2");
-        assert_eq!(note_in(Lang::Zh, &doc, &p, " 改成被动语态 "), "在 工作/周报#3~k7f2 处：改成被动语态\n原文：\n> 第一行\n>\n> 第二行\n（用 quiet CLI 定位并修改）");
+        let ask = ask_in(Lang::Zh, &doc, &p);
+        assert_eq!(ask, vec![Block { title: Some("Quiet · 周报 #3".into()), text: "《周报》中的这段：\n\n> 第一行\n>\n> 第二行\n\n位置：工作/周报#3~k7f2".into() }]);
+        let note = note_in(Lang::Zh, &doc, &p, " 改成被动语态 ");
+        assert_eq!(note[0], ask[0], "the quote is the label, not the note's text");
+        assert_eq!(note[1], Block { title: None, text: "在 工作/周报#3~k7f2 处：改成被动语态（用 quiet CLI 定位并修改）".into() });
         let two = Picked { text: "x".into(), refs: vec!["#3~k7f2".into(), "#4~abcd".into()] };
-        assert!(note_in(Lang::Zh, &doc, &two, "n").starts_with("在 工作/周报#3~k7f2、#4~abcd 处：n"));
-        let c = context_in(Lang::Zh, Some(&doc), Some(&p));
-        assert!(context_in(Lang::En, Some(&doc), None).starts_with("Quiet: 周报\nDocument (quiet CLI path): 工作/周报"));
-        assert!(c.starts_with("Quiet：周报\n文档（quiet CLI 路径）：工作/周报\n选中的块：#3~k7f2\n选中的文字：\n> 第一行"), "{c}");
+        assert_eq!(ask_in(Lang::Zh, &doc, &two)[0].title.as_deref(), Some("Quiet · 周报 #3 #4"));
+        assert!(note_in(Lang::Zh, &doc, &two, "n")[1].text.starts_with("在 工作/周报#3~k7f2、#4~abcd 处：n"));
+        let c = context_in(Lang::Zh, Some(&doc));
+        assert_eq!(c.title.as_deref(), Some("Quiet：周报"));
+        assert_eq!(c.text, "正在 Quiet 里看《周报》\n文档（quiet CLI 路径）：工作/周报");
+        assert_eq!(context_in(Lang::En, Some(&doc)).title.as_deref(), Some("Quiet: 周报"));
+        assert_eq!(super::blocks_json(&note), r#"[{"text":"《周报》中的这段：\n\n> 第一行\n>\n> 第二行\n\n位置：工作/周报#3~k7f2","title":"Quiet · 周报 #3"},{"text":"在 工作/周报#3~k7f2 处：改成被动语态（用 quiet CLI 定位并修改）"}]"#);
         assert_eq!(cut(&"字".repeat(5), 3), "字字字…");
     }
 }

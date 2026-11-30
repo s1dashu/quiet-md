@@ -148,9 +148,9 @@ and gives the app `window.quietHost`:
 
 | `window.quietHost.…` | host call |
 |---|---|
-| `draft(text)` | `ui/message` `{ role: "user", content: [{ type: "text", text }], _meta: { "openai/message": { send: false } } }` (content is an array, as the SDK's types have it; the spec's example shows one object): into the composer, not sent. Only when the host says it drafts (`hostCapabilities.experimental["openai/message"]`, or a Codex / ChatGPT `hostInfo.name`); else it returns false and sends nothing (a host without the extension would send it) |
-| `send(text)` | the same with `send: true` (the default), sent |
-| `context(text)` | `ui/update-model-context` `{ content: [{ type: "text", text }] }`: each call replaces the last (the host may hold it until the user's next message) |
+| `draft(blocks)` | `blocks` is JSON `[{ text, title? }]`. `ui/message` `{ role: "user", content: [{ type: "text", text, _meta?: { "openai/title": title } }], _meta: { "openai/message": { send: false } } }`: into the composer, not sent. A titled block is one removable label in the composer (the spec's "Titles": untitled text is typed text): 问 Codex sends the quote as one labelled item (`Quiet · 周报 #3`), 批注 the quote's item and then the note as untitled text. Only when the host says it drafts (`hostCapabilities.experimental["openai/message"]`, or a Codex / ChatGPT `hostInfo.name`); else it returns false and sends nothing (a host without the extension would send it) |
+| `send(blocks)` | the same with `send: true` (the default), sent |
+| `context(blocks)` | `ui/update-model-context` `{ content: [{ type: "text", text, _meta: { "openai/title": title, "openai/group": { title } } }] }`: which document is open, under its own label (`Quiet：周报`, not the default "Context" group), never the selection; each call replaces the last (the host may hold it until the user's next message) |
 | `openApp(target)` | `tools/call` `{ name: "open_in_quiet", arguments: { path: target } }` |
 | `available()` | whether a host answered `ui/initialize` |
 

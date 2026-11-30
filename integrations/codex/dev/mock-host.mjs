@@ -55,6 +55,7 @@ const HOST = `<!doctype html><meta charset="utf-8"><title>Quiet panel · mock ho
   .box { background: #fff; border: 1px solid #e4e4e7; border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; min-height: 36px; font: 12px/1.5 ui-monospace, Menlo, monospace; }
   #composer { min-height: 120px; } .sent { border-top: 1px dashed #e4e4e7; margin-top: 6px; padding-top: 6px; color: #52525b; }
   #thread .sent:first-child { border: 0; margin: 0; padding: 0; }
+  .chip { display: inline-block; font: 12px system-ui, sans-serif; background: #f4f4f5; border: 1px solid #d4d4d8; border-radius: 6px; padding: 1px 7px; margin: 0 4px 4px 0; white-space: nowrap; }
   iframe { flex: 1; border: 0; border-left: 1px solid #e4e4e7; background: #fff; }
 </style>
 <div id="side">
@@ -76,6 +77,7 @@ window.hostTheme = (t) => { record('host-context-changed', { theme: t }); toApp(
 window.hostTeardown = () => new Promise((ok) => { const id = 'td' + Date.now(); pendingApp.set(id, (r) => { record('teardown-answer', r); ok(r) }); toApp({ id, method: 'ui/resource-teardown', params: {} }) })
 const pendingApp = new Map()
 let initialized = false
+const chip = (c) => { const t = c._meta?.['openai/title']; if (!t) return null; const e = document.createElement('span'); e.className = 'chip'; e.textContent = t; e.title = c.text || ''; return e }
 window.addEventListener('message', async (ev) => {
   if (ev.source !== f.contentWindow) return
   const m = ev.data; if (!m || m.jsonrpc !== '2.0') return
@@ -96,12 +98,17 @@ window.addEventListener('message', async (ev) => {
       const send = p._meta?.['openai/message']?.send !== false
       const t = (p.content || []).map((c) => c.text || '').join('\\n')
       record('ui/message', { send, text: t, params: p })
-      if (send) { const d = document.createElement('div'); d.className = 'sent'; d.textContent = t; $('thread').append(d) } else { $('composer').textContent += ($('composer').textContent ? '\\n\\n' : '') + t }
+      // As Codex shows it: a titled block is one label (its text behind it), untitled text is typed text.
+      const into = send ? (() => { const d = document.createElement('div'); d.className = 'sent'; $('thread').append(d); return d })() : $('composer')
+      if (!send && into.childNodes.length) into.append('\\n\\n')
+      for (const c of p.content || []) into.append(chip(c) || (c.text || ''))
       return reply({ result: {} })
     }
-    case 'ui/update-model-context':
-      record('ui/update-model-context', p); $('context').textContent = (p.content || []).map((c) => c.text || '').join('\\n')
+    case 'ui/update-model-context': {
+      record('ui/update-model-context', p); $('context').textContent = ''
+      for (const c of p.content || []) { const g = c._meta?.['openai/group']?.title || 'Context'; $('context').append(chip({ _meta: { 'openai/title': g }, text: c.text }), '\\n' + (c.text || '')) }
       return reply({ result: {} })
+    }
     case 'ui/open-link': record('ui/open-link', p); return reply({ result: {} })
     case 'ui/request-display-mode': record(m.method, p); return reply({ result: { mode: 'fullscreen' } })
     case 'tools/call': {
