@@ -14,6 +14,7 @@ mod js;
 mod library;
 mod mcp;
 mod output;
+mod panel;
 mod session;
 mod sync;
 mod table_schema;
