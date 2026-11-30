@@ -154,6 +154,13 @@ fn snap_tick(cx: &mut App) {
 /// Set when a lazy file arrived: the windows redraw to show it.
 static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the page embeds the app without a window frame (an agent's side panel sets
+/// `window.QUIET_MD_EMBED`): no traffic lights to leave room for.
+pub fn embedded() -> bool {
+    thread_local! { static EMBED: bool = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"QUIET_MD_EMBED".into()).ok()).is_some_and(|v| v.is_truthy()); }
+    EMBED.with(|e| *e)
+}
+
 fn status(text: &str) {
     if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status")) { el.set_text_content(Some(text)); }
 }

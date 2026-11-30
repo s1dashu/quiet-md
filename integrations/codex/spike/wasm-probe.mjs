@@ -47,8 +47,8 @@ setTimeout(() => parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/
   try { const r = await WebAssembly.compileStreaming(fetch('${ORIGIN}/quiet_md_bg.wasm')); say('wasm from localhost: OK') } catch (e) { say('wasm from localhost: FAIL ' + e) }
 })()
 document.getElementById('boot').onclick = async () => {
-  document.getElementById('boot').remove(); const r = document.getElementById('r'); r.style.cssText = 'position:fixed;left:0;right:0;bottom:0;max-height:40%;overflow:auto;background:#fffd;font:11px monospace;z-index:9;pointer-events:none'; say('booting…'); const of = window.fetch.bind(window); window.fetch = (u, o) => of(typeof u === 'string' && !/^[a-z]+:/i.test(u) ? '${ORIGIN}/' + (u.startsWith('./') ? u.slice(2) : u) : u, o)
-  try { const { default: init } = await import('${ORIGIN}/quiet_md.js'); say('module imported'); await init({ module_or_path: '${ORIGIN}/quiet_md_bg.wasm' }); say('init returned') } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre>boot failed: ' + e + '</pre>') }
+  document.getElementById('boot').remove(); const r = document.getElementById('r'); r.style.cssText = 'position:fixed;left:0;right:0;bottom:0;max-height:40%;overflow:auto;background:#fffd;font:11px monospace;z-index:9;pointer-events:none'; say('booting…'); window.QUIET_MD_EMBED = true; const of = window.fetch.bind(window); window.fetch = (u, o) => of(typeof u === 'string' && !/^[a-z]+:/i.test(u) ? '${ORIGIN}/' + (u.startsWith('./') ? u.slice(2) : u) : u, o)
+  try { const { default: init } = await import('${ORIGIN}/quiet_md.js'); say('module imported'); await init({ module_or_path: '${ORIGIN}/quiet_md_bg.wasm' }); say('init returned'); setTimeout(() => { if (!window.quietErrors.length) r.style.display = 'none' }, 3000) } catch (e) { document.body.insertAdjacentHTML('beforeend', '<pre>boot failed: ' + e + '</pre>') }
 }
 </script></body></html>`
 
