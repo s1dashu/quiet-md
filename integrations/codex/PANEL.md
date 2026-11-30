@@ -63,7 +63,7 @@ What the snapshot and the rescans list (writes go anywhere in a rw mount):
 ## HTTP
 
 All on `http://127.0.0.1:<port>`. Every route but `/web/*` and `/ping` needs `t=<token>` in the
-query (a random 128-bit hex string per process, only in the `ui://` resource's HTML). Requests with an
+query (32 hex digits, a random uuid v4 per process, only in the `ui://` resource's HTML). Requests with an
 `Origin` header must name an allowed origin: `https://*.oaiusercontent.com`, the server's own origin,
 and those in `QUIET_PANEL_ORIGINS` (comma separated, for a development host). Answers carry
 `Access-Control-Allow-Origin: <that origin>` and `Access-Control-Expose-Headers: x-cursor, x-token`.

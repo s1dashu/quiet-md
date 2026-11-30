@@ -34,13 +34,8 @@ pub struct Panel {
     library: Vec<String>,
 }
 
-/// 128 random bits as hex.
-fn token() -> String {
-    let mut b = [0u8; 16];
-    #[cfg(unix)] { use std::io::Read; if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok() { return b.iter().map(|x| format!("{x:02x}")).collect(); } }
-    b = *uuid::Uuid::new_v4().as_bytes();
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
+/// 122 random bits as hex, from the system's generator (uuid v4).
+fn token() -> String { uuid::Uuid::new_v4().simple().to_string() }
 
 /// Start the HTTP server and the rescans. `args`: `quiet mcp`'s; `library`: its `--library DIR` for every call.
 pub fn start(args: &[String], library: &[String]) -> std::io::Result<Arc<Panel>> {
