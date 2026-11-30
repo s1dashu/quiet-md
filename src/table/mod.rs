@@ -672,6 +672,8 @@ impl Render for TableView {
                     window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| if phase == DispatchPhase::Capture { let _ = b.update(cx, |v, cx| grid::mouse_up(v, ev, window, cx)); });
                 }).absolute().size_full())
             });
+        // In an agent's panel the browser has no SQLite (the web build shows a sample table): say so (agent_panel.rs).
+        if crate::agent_panel::embedded() { return root.min_h(px(160.)).items_center().justify_center().child(crate::agent_panel::table_fallback()).into_any_element() }
         if let Some(e) = &st.error {
             return root.items_center().justify_center().child(div().text_color(Theme::text_caption()).child(e.clone())).into_any_element();
         }

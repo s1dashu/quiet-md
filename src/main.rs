@@ -7,6 +7,7 @@ pub(crate) const APP_ID: &str = "com.s1dashu.quietmd";
 
 mod app;
 mod agent_connect;
+mod agent_panel;
 #[cfg(unix)]
 mod big_alloc;
 mod board;
@@ -131,6 +132,7 @@ mod usage;
 mod web;
 #[cfg(target_family = "wasm")]
 mod web_state;
+mod web_panel;
 
 use fdl_core::{docxml, lang, markdown, model, palette, paste, store, time, whiteboard};
 
@@ -247,6 +249,9 @@ fn start(existed: bool, scripted: bool, opening: impl FnOnce() -> fdl_core::top_
     }
     incoming.deliver(cx);
     local_folders::follow_folder_list(cx);
+    // In an agent's panel: what the page asks for and what the host is told (agent_panel.rs).
+    #[cfg(target_family = "wasm")]
+    if agent_panel::embedded() { agent_panel::start(cx); }
 }
 
 /// Fonts, keys, preferences and theme: the same for the desktop and the web build.

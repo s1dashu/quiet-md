@@ -1902,6 +1902,8 @@ impl Workspace {
     /// All live views share the store's save baseline, so install the accepted
     /// revision in each of them before a sibling's pending autosave can run.
     fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        let before = self.editor.as_ref().map(|e| e.read(cx).core.doc.clone());
         let core = crate::editor::core::Core::new(doc);
         let install = |w: &mut Self, cx: &mut Context<Self>| {
             if let Some(p) = &mut w.preview { p.core = core.clone(); }
@@ -1925,6 +1927,8 @@ impl Workspace {
             }
         }
         for ed in crate::table::note_editors(id, None) { ed.update(cx, |e, cx| e.receive_markdown(&core, cx)); }
+        #[cfg(target_family = "wasm")]
+        if let Some(before) = before { self.offer_undo_external(id, before, cx); }
     }
 
     /// Write the open document to disk if it has unsaved changes. False when

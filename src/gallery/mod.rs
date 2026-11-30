@@ -76,10 +76,10 @@ const PAGES: [(&str, &str, Page); 15] = [
 pub(crate) struct Inputs {
     pub name: Entity<TextField>, pub search: Entity<TextField>, pub area: Entity<TextField>, pub menu_search: Entity<TextField>,
     pub title: Entity<TextField>, pub value: Entity<TextField>, pub find: Entity<TextField>, pub pages: Entity<TextField>,
-    pub links: Entity<TextField>, pub option: Entity<TextField>, pub rename: Entity<TextField>,
+    pub links: Entity<TextField>, pub option: Entity<TextField>, pub rename: Entity<TextField>, pub note: Entity<TextField>,
 }
 impl Inputs {
-    fn all(&self) -> [&Entity<TextField>; 11] { [&self.name, &self.search, &self.area, &self.menu_search, &self.title, &self.value, &self.find, &self.pages, &self.links, &self.option, &self.rename] }
+    fn all(&self) -> [&Entity<TextField>; 12] { [&self.name, &self.search, &self.area, &self.menu_search, &self.title, &self.value, &self.find, &self.pages, &self.links, &self.option, &self.rename, &self.note] }
 }
 
 pub struct Gallery {
@@ -116,6 +116,7 @@ impl Gallery {
             name: field("请输入标题", "", cx), search: field("查找或创建选项", "", cx), area: field("", "IF([Pages] > 300, \"long\", \"short\")", cx),
             menu_search: field("查找或创建选项", "", cx), title: field("字段名称", "Status", cx), value: field("值", "300", cx), find: field("搜索", "body", cx),
             pages: field("", "336", cx), links: field("搜索记录", "", cx), option: field("选项名称", "Reading", cx), rename: field("文档标题", "周报 · 第 47 周", cx),
+            note: field("写下要 Codex 做的修改", "", cx),
         };
         inputs.area.update(cx, |t, _| { t.multiline = true; t.wrap = true; });
         let on = [("chk", 1), ("sw", 1), ("own", 0), ("lk", 0), ("lk", 2), ("fl", 1), ("fl", 2), ("fl", 4), ("rowchk", 0), ("sort", 0), ("sort", 3)].into_iter().collect();

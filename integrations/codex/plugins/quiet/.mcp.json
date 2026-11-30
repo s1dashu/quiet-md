@@ -1,10 +1,8 @@
 {
   "mcpServers": {
     "quiet": {
-      "command": "node",
-      "args": [
-        "./server.mjs"
-      ],
+      "command": "/bin/sh",
+      "args": ["./launch.sh"],
       "cwd": "."
     }
   }

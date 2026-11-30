@@ -182,6 +182,19 @@ pub fn main() {
     // The web client's page has its skeleton (web/boot.js) and says nothing over it.
     if crate::cloud::web_client() { return cloud_main() }
     status("Loading…");
+    // In an agent's panel: the user's own library, from the local server (web_panel.rs).
+    if let Some((origin, token)) = crate::web_panel::config() {
+        wasm_bindgen_futures::spawn_local(async move {
+            let (library, fonts) = futures::join!(crate::web_panel::boot(origin, token), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))));
+            match library {
+                Ok(n) => log::info!("{n} files mirrored"),
+                Err(e) => { status(&e); log::error!("{e}"); return }
+            }
+            status("");
+            run(fonts.into_iter().flatten().map(Cow::Owned).collect());
+        });
+        return;
+    }
     wasm_bindgen_futures::spawn_local(async {
         let root = store::Store::active_dir();
         let url = library_url();
@@ -376,7 +389,7 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         cx.spawn(async |cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }
-            if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
+            if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) | crate::web_panel::CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
             save_tick();
             if crate::cloud::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); cx.update(crate::web_state::tick); }
         }).detach();

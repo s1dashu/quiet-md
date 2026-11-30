@@ -147,6 +147,8 @@ pub enum Menu {
     Button { block: BlockId, offset: usize },
     /// The 日期提醒 at `offset`.
     Reminder { block: BlockId, offset: usize },
+    /// 批注's box in an agent's panel, under the selection's end `at` (agent_note.rs).
+    AgentNote { at: Pos },
 }
 
 pub type BoundsMap = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
@@ -341,6 +343,7 @@ pub struct Editor {
     pub(super) lang_btns: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     pub(super) img: super::image::ImageUi,
     pub(super) cd: super::countdown::CdUi,
+    pub(super) agent_note: super::agent_note::NoteUi,
     pub(super) boards: super::board::BoardUi,
     pub(super) datatables: super::datatable::DataTablesUi,
     /// A standalone 数据库 (`.sqlite`): its table fills the pane.
@@ -547,6 +550,8 @@ impl Editor {
             }),
         ];
         let (cd, cd_subs) = super::countdown::CdUi::new(window, cx);
+        let (agent_note, note_subs) = super::agent_note::NoteUi::new(window, cx);
+        subs.extend(note_subs);
         subs.extend(cd_subs);
         let (btn, btn_subs) = super::button::BtnUi::new(window, cx);
         subs.extend(btn_subs);
@@ -673,6 +678,7 @@ impl Editor {
             info: Default::default(),
             restore_top: None,
             cd,
+            agent_note,
             boards: Default::default(),
             datatables: Default::default(),
             table_file: false,

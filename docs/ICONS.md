@@ -120,9 +120,11 @@ The 21 project-drawn icons in this folder (MIT; `chevrons-up-down`, the web acco
 | File | Nucleo UI Outline 18 icon |
 |---|---|
 | `alarm-clock.svg` | AlarmClock |
+| `ask-agent.svg` | MessageSparkle (the agent panel's 问 Codex) |
 | `braces.svg` | BracketsCurly |
 | `button.svg` | Button |
 | `columns-2.svg` | GridLayoutCols |
+| `comment.svg` | MessagePen (the agent panel's 批注) |
 | `file-text.svg` | FileContent |
 | `heading-1.svg` | Heading1 |
 | `heading-2.svg` | Heading2 |
