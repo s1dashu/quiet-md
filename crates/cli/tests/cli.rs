@@ -224,7 +224,7 @@ fn reads_a_data_table() {
     let t = json(&lib, &["table", "Books"]);
     assert_eq!(t["table"], "Shelf");
     assert_eq!(t["fields"][0], "Column 1");
-    assert_eq!(t["rows"].as_array().unwrap().len(), 5);
+    assert_eq!(t["rows"].as_array().unwrap().len(), 1);
     let edit = quiet(&lib, &["insert", "Books", "--md", "x"]);
     assert!(String::from_utf8_lossy(&edit.stderr).starts_with("error[read_only]"));
 }

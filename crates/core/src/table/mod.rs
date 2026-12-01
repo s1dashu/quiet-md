@@ -44,10 +44,13 @@ pub struct TableRef {
     pub height: f32,
     /// Dragged wider or narrower than the text column, centred on it (None: the column's width).
     pub width: Option<f32>,
+    /// This block's own 筛选, in the CLI's `--where` wording (`状态 = 未处理; 优先级 >= 2`):
+    /// the records it shows here. None: the view's filter alone.
+    pub filter: Option<String>,
 }
 
 impl TableRef {
-    pub fn new(src: impl Into<String>) -> Self { TableRef { src: src.into(), table: None, view: None, height: DEFAULT_HEIGHT, width: None } }
+    pub fn new(src: impl Into<String>) -> Self { TableRef { src: src.into(), table: None, view: None, height: DEFAULT_HEIGHT, width: None, filter: None } }
 }
 
 /// A table file as the page the store hands out: its title and one 数据表 block showing it.
@@ -65,13 +68,19 @@ pub fn shown<'a>(base: &'a Base, r: &TableRef) -> Option<(&'a Table, &'a View)> 
     Some((t, v))
 }
 
+/// A block's own 筛选, read against its table; malformed text is no filter.
+fn block_filter(t: &Table, r: &TableRef) -> Option<Filter> {
+    r.filter.as_deref().and_then(|s| query::parse_where(t, s).ok())
+}
+
 /// A 数据表 block as a Markdown table (导出): the view it shows, as it is filtered and sorted.
 #[cfg(not(target_family = "wasm"))]
 pub fn block_markdown(root: &std::path::Path, r: &TableRef) -> String {
     let Ok(base) = sqlite::load(&root.join(&r.src)) else { return String::new() };
     let base = Doc::new(base).base;
     let Some((t, v)) = shown(&base, r) else { return String::new() };
-    csv::to_markdown(&base, t, v, &query::run(&base, t, v).records)
+    let extra = block_filter(t, r);
+    csv::to_markdown(&base, t, v, &query::run_with(&base, t, v, extra.as_ref()).records)
 }
 #[cfg(target_family = "wasm")]
 pub fn block_markdown(_root: &std::path::Path, _r: &TableRef) -> String { String::new() }
@@ -103,7 +112,8 @@ pub fn block_grid(root: &std::path::Path, r: &TableRef) -> Vec<Vec<String>> {
     let Ok(base) = sqlite::load(&root.join(&r.src)) else { return vec![] };
     let base = Doc::new(base).base;
     let Some((t, v)) = shown(&base, r) else { return vec![] };
-    csv::export(&base, t, v, &query::run(&base, t, v).records)
+    let extra = block_filter(t, r);
+    csv::export(&base, t, v, &query::run_with(&base, t, v, extra.as_ref()).records)
 }
 #[cfg(target_family = "wasm")]
 pub fn block_grid(_root: &std::path::Path, _r: &TableRef) -> Vec<Vec<String>> { vec![] }
@@ -131,7 +141,8 @@ impl Still {
     /// `rows` rows of the view `r` shows, and its columns until `width` (a point past the frozen ones).
     pub fn of(base: &Base, r: &TableRef, rows: usize, width: f32) -> Option<Still> {
         let (t, v) = shown(base, r)?;
-        let result = query::run(base, t, v);
+        let extra = block_filter(t, r);
+        let result = query::run_with(base, t, v, extra.as_ref());
         let today = field::today();
         let place: std::collections::HashMap<usize, usize> = result.records.iter().enumerate().map(|(p, i)| (*i, p)).collect();
         // columns: the visible ones in order, until the frozen ones and `width` are covered

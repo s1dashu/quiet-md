@@ -89,6 +89,14 @@ impl Editor {
         self.datatables.views.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
         let lost = self.datatables.open.is_some_and(|id| !self.datatables.views.contains_key(&id) && !blocks.iter().any(|b| b.0 == id)) || std::mem::take(&mut self.datatables.reopen);
         if lost { self.datatables.open = None; }
+        // a block's own 筛选 follows the page (an undo puts an earlier one back): the view reads it again
+        for (id, t) in &blocks {
+            let Some((view, _)) = self.datatables.views.get(id) else { continue };
+            if view.read(cx).filter != t.filter {
+                let filter = t.filter.clone();
+                view.update(cx, |v, cx| { v.filter = filter; cx.notify(); });
+            }
+        }
         // a standalone file's page was replaced (a version previewed, or back): its table fills the pane again
         if lost && self.table_file && let Some(&(id, _)) = blocks.first() { cx.defer_in(window, move |e, window, cx| e.open_table(id, window, cx)); }
         let root = crate::store::Store::active_dir();
@@ -97,6 +105,8 @@ impl Editor {
             let state = BaseState::open(&root.join(&t.src), cx);
             let standalone = self.table_file;
             let view = cx.new(|cx| TableView::new(state, &t, standalone, standalone, window, cx));
+            // a new table lands on its title cell (one column, one row), ready to type
+            view.update(cx, |v, cx| v.focus_first_cell(cx));
             let sub = cx.subscribe_in(&view, window, move |e, view, ev: &TableEvent, window, cx| match ev {
                 TableEvent::Expand => e.open_table(id, window, cx),
                 TableEvent::Close => e.close_table(window, cx),
@@ -104,10 +114,15 @@ impl Editor {
                 TableEvent::Shown => {
                     let Some(BlockKind::DataTable(old)) = e.core.block(id).map(|b| b.kind.clone()) else { return };
                     let (table, shown) = view.read(cx).shown(cx);
-                    let new = TableRef { src: old.src.clone(), table, view: shown, height: view.read(cx).height, width: old.width };
+                    let new = TableRef { src: old.src.clone(), table, view: shown, height: view.read(cx).height, width: old.width, filter: old.filter.clone() };
                     if !e.table_file && e.core.set_table_ref(id, new) { e.changed_preserving_viewport(window, cx); }
                 }
-                // 笔记 cells: the workspace opens, lists and keeps the notes
+                // 筛选此页: the block keeps its own filter; the file's view is not touched
+                TableEvent::BlockFilter(filter) => {
+                    let Some(BlockKind::DataTable(old)) = e.core.block(id).map(|b| b.kind.clone()) else { return };
+                    if old.filter == *filter { return; }
+                    if !e.table_file && e.core.set_table_ref(id, TableRef { filter: filter.clone(), ..old }) { e.changed_preserving_viewport(window, cx); }
+                }
                 TableEvent::OpenNote(doc) => cx.emit(EditorEvent::OpenDoc(doc.clone())),
                 TableEvent::LibraryChanged => cx.emit(EditorEvent::LibraryChanged),
                 TableEvent::NoteSaved(n) => cx.emit(EditorEvent::NoteSaved(n.clone())),

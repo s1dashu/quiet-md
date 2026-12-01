@@ -14,7 +14,7 @@
 
 use super::style::*;
 use super::*;
-use crate::ui::{ui_text};
+use crate::ui::ui_text;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind { Fields, Filter, Group, Sort, RowHeight, Color }
@@ -323,7 +323,8 @@ fn cond_controls(t: &Table, kind: Kind, i: usize, c: &Cond, panel: &Panel, field
 fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<TableView>) -> AnyElement {
     let query = panel.search.as_ref().map(|(e, _)| e.read(cx).query().trim().to_lowercase()).unwrap_or_default();
     let primary = t.fields.first().map(|f| f.id);
-    let mut list = crate::design::scroll::make_room(div().id("tb-pl-list").max_h(px(420.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-pl-list")).flex().flex_col(), "tb-pl-list", crate::design::menu::PAD)
+    let list_max = (room - 164.).clamp(80., 420.);
+    let mut list = crate::design::scroll::make_room(div().id("tb-pl-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-pl-list")).flex().flex_col(), "tb-pl-list", crate::design::menu::PAD)
         // let go anywhere over the list: where the gap is
         .on_drop(cx.listener(|v, d: &FieldDrag, _, cx| {
             let to = panel_mut(v).and_then(|p| p.drop_at.take()).filter(|(id, _)| *id == d.id).map(|(_, to)| to);
@@ -349,7 +350,13 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
             .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(if hidden { Theme::text_disabled() } else { Theme::text() }).child(ui_text(f.name.clone())))
             // the title column stays, and stays first
             .when(first, |d| d.child(icon("ft-lock", 14., Theme::text_caption())))
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .child(mini_btn(("tb-pl-edit", fid), "settings-gear").on_click(cx.listener(move |v, _, window, cx| {
+                let Some((pos, _)) = v.popup.as_ref() else { return };
+                let pos = *pos;
+                let Some(form) = fields::FieldForm::edit(v, fid, window, cx) else { return };
+                v.swap_popup(pos, Popup::FieldForm(form.from_panel(pos)), cx);
+            })));
         if first { list = list.child(row).when(query.is_empty(), |d| d.child(menu_rule())); continue; }
         list = list.child(row
             .child(div().id(("tb-pl-show", fid)).flex_none().h(px(24.)).px(px(4.)).flex().items_center().cursor_control().child(switch(!hidden, true))
@@ -373,7 +380,9 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
         v.edit_view(cx, |view| view.opts.hidden = ids.into_iter().collect());
         if hide { v.col_sel.clear(); }
     }));
-    shell("tb-panel-fields", 280., room, cx).py(px(6.))
+    crate::design::Popover::new("tb-panel-fields").occlude().w(px(280.)).py(px(6.)).flex().flex_col().text_size(px(text_sm()))
+        .on_mouse_down_out(cx.listener(|v, _, window, cx| if v.dropdown.is_none() { v.close_popup(window, cx) }))
+        .child(crate::design::MenuLabel::new(label("字段配置")))
         .children(panel.search.as_ref().map(|(e, _)| div().flex_none().h(px(36.)).px(px(12.)).mb(px(4.)).flex().items_center().gap(px(6.)).border_b_1().border_color(Theme::line_divider())
             .child(icon("search", 14., Theme::text_placeholder())).child(div().flex_1().min_w_0().child(e.clone()))))
         .child(list.child(crate::design::scroll::bar("tb-pl-list", &crate::design::scroll::handle("tb-pl-list"), 0.)))
@@ -382,7 +391,7 @@ fn field_list(t: &Table, view: &View, panel: &Panel, room: f32, cx: &Context<Tab
         .child(menu_rule())
         .child(menu_item("tb-pl-add", "plus", label("新增字段"), false).on_click(cx.listener(|v, _, window, cx| {
             let Some((pos, _)) = v.popup.take() else { return };
-            let form = fields::FieldForm::add(v, None, window, cx);
+            let form = fields::FieldForm::add(v, None, window, cx).from_panel(pos);
             v.swap_popup(pos, Popup::FieldForm(form), cx);
         })))
         .into_any_element()

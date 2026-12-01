@@ -4,7 +4,7 @@
 
 use super::style::*;
 use super::*;
-use crate::ui::{ui_text};
+use crate::ui::ui_text;
 
 fn label(s: &str) -> String { crate::settings::label(s) }
 
@@ -13,6 +13,29 @@ const PAD: f32 = 16.;
 
 /// An input of the form, with what listens to it.
 type Input = (Entity<TextField>, Subscription);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TypeHost { Form, Menu }
+
+/// The one type chooser: search, groups, the key's highlight, and the one type whose settings are unfolded.
+pub(crate) struct TypePicker {
+    /// The list is open (a form's type row is the trigger; a change menu is always open).
+    expanded: bool,
+    query: Input,
+    /// The row the keyboard is on.
+    active: Option<FieldType>,
+    /// The type whose settings are unfolded under its row.
+    open: Option<FieldType>,
+}
+
+impl TypePicker {
+    fn new(expanded: bool, focus: bool, window: &mut Window, cx: &mut Context<TableView>) -> Self {
+        let query = type_search(window, cx);
+        let picker = Self { expanded, query, active: None, open: None };
+        if focus { window.focus(&picker.query.0.focus_handle(cx), cx); }
+        picker
+    }
+}
 
 pub(crate) struct FieldForm {
     /// The field being edited (None: a new one), as it was when the form opened.
@@ -33,7 +56,7 @@ pub(crate) struct FieldForm {
     default: Input,
     /// One name input per option of `opts.options`, in step with it.
     rows: Vec<Input>,
-    types_open: bool,
+    picker: TypePicker,
     /// The option whose colours are shown.
     palette: Option<usize>,
     /// The function whose description is shown (index into `formula::functions`).
@@ -42,9 +65,33 @@ pub(crate) struct FieldForm {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// 笔记 can be picked: the table is a file of the library (`notes::allowed`).
     notes_ok: bool,
+    /// Opened from 字段配置's 新增字段: where the panel goes when 返回 is pressed.
+    back: Option<Point<Pixels>>,
 }
 
-fn form(v: &mut TableView) -> Option<&mut FieldForm> { match v.popup.as_mut() { Some((_, Popup::FieldForm(f))) => Some(f), _ => None } }
+fn form(v: &mut TableView) -> Option<&mut FieldForm> {
+    match v.popup.as_mut() {
+        Some((_, Popup::FieldForm(f))) => Some(f),
+        Some((_, Popup::FieldType(m))) => m.draft.as_mut(),
+        _ => None,
+    }
+}
+
+/// 更改字段类型's one surface: the types, and the chosen one's settings folded out under its row.
+pub(crate) struct TypeMenu {
+    pub(crate) field: FieldId,
+    picker: TypePicker,
+    draft: Option<FieldForm>,
+}
+
+impl TypeMenu {
+    pub(crate) fn new(field: FieldId, window: &mut Window, cx: &mut Context<TableView>) -> Self {
+        Self { field, picker: TypePicker::new(true, true, window, cx), draft: None }
+    }
+}
+
+/// Types whose settings are worth unfolding under the row. 附件, 勾选 and 笔记 switch straight away.
+fn type_has_settings(ty: FieldType) -> bool { !matches!(ty, FieldType::Attachment | FieldType::Checkbox | FieldType::Note) }
 
 /// Change the open form's draft.
 fn with(v: &mut TableView, cx: &mut Context<TableView>, f: impl FnOnce(&mut FieldForm)) { if let Some(form) = form(v) { f(form); } cx.notify(); }
@@ -69,17 +116,44 @@ fn title_ok(ty: FieldType) -> bool {
 fn typed_default(ty: FieldType) -> bool { ty.textual() || matches!(ty, FieldType::Number | FieldType::Currency) }
 
 impl FieldForm {
-    pub fn add(v: &mut TableView, at: Option<usize>, window: &mut Window, cx: &mut Context<TableView>) -> Self { let ok = notes::allowed(v, cx); Self::new(None, false, at, ok, window, cx) }
+    pub fn add(v: &mut TableView, at: Option<usize>, window: &mut Window, cx: &mut Context<TableView>) -> Self { let ok = notes::allowed(v, cx); Self::new(None, false, at, ok, true, window, cx) }
 
-    pub fn edit(v: &mut TableView, field: FieldId, window: &mut Window, cx: &mut Context<TableView>) -> Option<Self> {
+    /// The whole field, title and description too: from 字段配置's row.
+    pub(crate) fn edit(v: &mut TableView, field: FieldId, window: &mut Window, cx: &mut Context<TableView>) -> Option<Self> {
         let (f, primary) = { let t = v.state.read(cx).doc.base.table(v.table)?; (t.field(field)?.clone(), t.fields.first().is_some_and(|p| p.id == field)) };
         let ok = notes::allowed(v, cx);
-        Some(Self::new(Some(f), primary, None, ok, window, cx))
+        Some(Self::new(Some(f), primary, None, ok, true, window, cx))
     }
 
-    pub fn beside(mut self, field: FieldId, after: bool) -> Self { self.beside = Some((field, after)); self }
+    /// The type menu's draft: the same form without the title input, so its settings can sit inline.
+    fn inline(v: &mut TableView, field: FieldId, ty: FieldType, window: &mut Window, cx: &mut Context<TableView>) -> Option<Self> {
+        let (f, primary) = { let t = v.state.read(cx).doc.base.table(v.table)?; (t.field(field)?.clone(), t.fields.first().is_some_and(|p| p.id == field)) };
+        let ok = notes::allowed(v, cx);
+        let mut form = Self::new(Some(f), primary, None, ok, false, window, cx);
+        form.retype(ty, window, cx);
+        Some(form)
+    }
 
-    fn new(orig: Option<Field>, primary: bool, at: Option<usize>, notes_ok: bool, window: &mut Window, cx: &mut Context<TableView>) -> Self {
+    /// A type switch straight from a header's 更改字段类型 menu: the same defaults and
+    /// what still applies that the form's type list keeps, without opening the form.
+    pub(crate) fn retype_field(v: &mut TableView, field: FieldId, ty: FieldType, cx: &mut Context<TableView>) {
+        let tid = v.table;
+        let Some(old) = v.state.read(cx).doc.base.table(tid).and_then(|t| t.field(field)).cloned() else { return };
+        if old.ty == ty { return; }
+        let mut new = old.clone();
+        new.ty = ty;
+        new.opts = field::default_opts(ty);
+        if ty.select() && old.ty.select() { new.opts.options = old.opts.options.clone(); }
+        if ty.is_date() && old.ty.is_date() { new.opts.date = old.opts.date; new.opts.time = old.opts.time; }
+        if matches!(ty, FieldType::Number | FieldType::Formula) && matches!(old.ty, FieldType::Number | FieldType::Formula) {
+            new.opts.precision = old.opts.precision;
+            new.opts.style = old.opts.style;
+        }
+        if ty == FieldType::Currency { new.opts.currency = old.opts.currency; }
+        v.edit(cx, |d| d.change_field(tid, new));
+    }
+
+    fn new(orig: Option<Field>, primary: bool, at: Option<usize>, notes_ok: bool, focus_name: bool, window: &mut Window, cx: &mut Context<TableView>) -> Self {
         let (title, ty, opts) = match &orig { Some(f) => (f.name.clone(), f.ty, f.opts.clone()), None => (String::new(), FieldType::Text, field::default_opts(FieldType::Text)) };
         let name = input("请输入字段标题", &title, window, cx);
         let formula = input("请输入公式", &opts.formula, window, cx);
@@ -87,8 +161,8 @@ impl FieldForm {
         let prefix = input("编号前缀，例如 NO.", &opts.prefix, window, cx);
         let default = input("请输入默认值", if typed_default(ty) { &opts.default } else { "" }, window, cx);
         if orig.is_some() { name.0.update(cx, |t, cx| t.select_all_text(cx)); }
-        window.focus(&name.0.focus_handle(cx), cx);
-        let mut f = FieldForm { orig, at, beside: None, primary, ty, opts, name, formula, prefix, default, rows: vec![], types_open: false, palette: None, hint: None, bounds: Default::default(), notes_ok };
+        if focus_name { window.focus(&name.0.focus_handle(cx), cx); }
+        let mut f = FieldForm { orig, at, beside: None, primary, ty, opts, name, formula, prefix, default, rows: vec![], picker: TypePicker::new(false, false, window, cx), palette: None, hint: None, bounds: Default::default(), notes_ok, back: None };
         f.set_rows(window, cx);
         f
     }
@@ -101,7 +175,6 @@ impl FieldForm {
     /// Another type: its default settings, keeping what still applies. Back
     /// to the field's own type: the settings it had.
     fn retype(&mut self, ty: FieldType, window: &mut Window, cx: &mut Context<TableView>) {
-        self.types_open = false;
         if ty == self.ty { return; }
         let (old, was) = (std::mem::replace(&mut self.opts, field::default_opts(ty)), self.ty);
         if let Some(o) = self.orig.as_ref().filter(|o| o.ty == ty) { self.opts = o.opts.clone(); }
@@ -110,6 +183,9 @@ impl FieldForm {
         if ty.is_date() && was.is_date() { self.opts.date = old.date; self.opts.time = old.time; }
         if matches!(ty, FieldType::Number | FieldType::Formula) && matches!(was, FieldType::Number | FieldType::Formula) { self.opts.precision = old.precision; self.opts.style = old.style; }
         self.ty = ty;
+        // the default text follows the type (a number's default is not a former text's)
+        let default = if typed_default(ty) { self.opts.default.clone() } else { String::new() };
+        self.default.0.update(cx, |t, cx| t.set_text(&default, cx));
         self.palette = None;
         self.hint = None;
     }
@@ -133,6 +209,34 @@ impl FieldForm {
     fn via_table<'a>(&self, base: &'a Base, t: &Table) -> Option<&'a Table> {
         let via = self.opts.via.and_then(|id| t.field(id)).filter(|f| f.ty == FieldType::Link)?;
         base.table(via.opts.link_table?)
+    }
+
+    /// Opened from 字段配置: the form leads back to that panel.
+    pub(crate) fn from_panel(mut self, pos: Point<Pixels>) -> Self { self.back = Some(pos); self }
+
+    /// The settings the inline type menu unfolds, and why 应用 can't be pressed yet.
+    fn settings_blocks(&self, base: &Base, t: &Table, cx: &Context<TableView>) -> (Vec<Div>, Option<String>) {
+        let problem = self.problem(base, t, cx);
+        (settings(self, base, t, &problem, true, cx), problem)
+    }
+
+    /// 应用 from the type menu: the draft's type and settings, without closing anything else.
+    fn apply_type(&mut self, v: &mut TableView, cx: &mut Context<TableView>) -> bool {
+        let tid = v.table;
+        let (name, mut opts, ty) = {
+            let st = v.state.read(cx);
+            let Some(t) = st.doc.base.table(tid) else { return false };
+            if self.problem(&st.doc.base, t, cx).is_some() { return false }
+            let (name, opts) = self.draft(t, cx);
+            (name, opts, self.ty)
+        };
+        let Some(old) = self.orig.clone() else { return false };
+        v.edit(cx, |d| {
+            for o in &mut opts.options { if o.id == 0 { o.id = d.base.new_id(); } }
+            d.change_field(tid, Field { id: old.id, name, ty, opts, desc: old.desc });
+        });
+        v.dropdown = None;
+        true
     }
 
     /// The draft as a field's name and settings (new options still have id 0).
@@ -224,7 +328,7 @@ fn switch_row(id: &'static str, name: &str, on: bool, enabled: bool, cx: &Contex
     div().flex_none().child(div().id(id).h(px(24.)).flex().items_center().gap(px(8.))
         .child(div().flex_1().min_w_0().text_color(if enabled { Theme::text() } else { Theme::text_disabled() }).child(label(name)))
         .child(switch(on, enabled))
-        .when(enabled, |d| d.cursor_control().on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| set(f, !on))))))
+        .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| set(f, !on))))))
 }
 
 /// A select box whose choices drop down from it, as wide as it is.
@@ -281,46 +385,350 @@ fn date_format(o: &FieldOpts, cx: &Context<TableView>) -> Div {
     block("日期格式", select("tb-ff-datefmt", name(o.date), DateFmt::ALL.iter().map(|d| (name(*d), None)).collect(), DateFmt::ALL.iter().position(|d| *d == o.date), cx, |f, i| f.opts.date = DateFmt::ALL[i]))
 }
 
-/// 字段类型: the current type; the grouped list opens under it.
-fn type_box(f: &FieldForm, cx: &Context<TableView>) -> Div {
-    let open = f.types_open;
-    let head = crate::design::Field::new("tb-ff-type").focused(open).cursor_control().hover(|s| s.bg(crate::design::color::field_hover()))
-        .child(icon(field_glyph(f.ty), 15., Theme::icon()))
-        .child(div().flex_1().min_w_0().child(label(f.ty.label())))
-        // (there is no chevron-up in the set: the one chevron, turned)
-        .child(icon("chevron-down", 13., Theme::icon()).map(|g| if open { g.with_transformation(Transformation::rotate(percentage(0.5))) } else { g }))
-        .on_click(cx.listener(|v, _, _, cx| with(v, cx, |f| f.types_open = !f.types_open)));
-    let mut out = div().flex().flex_col().gap(px(4.)).child(head);
-    if open {
-        let mut list = crate::design::scroll::make_room(inset_list("tb-ff-types").max_h(px(300.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-types")), "tb-ff-types", crate::design::menu::PAD);
-        for g in [FieldGroup::General, FieldGroup::Business, FieldGroup::Advanced] {
-            list = list.child(menu_title(label(g.label())));
-            // a file is one table: 关联 and 查找引用 (which reach into another) are not offered, only kept where a file has them
-            let other_table = |ty: FieldType| matches!(ty, FieldType::Link | FieldType::Lookup) && ty != f.ty;
-            for (i, ty) in FieldType::ALL.iter().copied().enumerate().filter(|(_, ty)| ty.group() == g && !other_table(*ty)) {
-                // 笔记 needs a table that is a file of the library: greyed, with why, in one kept inside a page
-                let no_notes = ty == FieldType::Note && !f.notes_ok && ty != f.ty;
-                let ok = (!f.primary || title_ok(ty)) && !no_notes;
-                list = list.child(menu_row(("tb-ff-ty", i)).when(no_notes, |d| { use crate::ui::TipExt; d.tip("独立的数据库才能加笔记列", None) })
-                    .child(icon(field_glyph(ty), 15., if ok { Theme::icon() } else { Theme::text_disabled() }))
-                    .child(div().flex_1().min_w_0().text_color(if ok { Theme::text() } else { Theme::text_disabled() }).child(label(ty.label())))
-                    .when(ty == f.ty, |d| d.child(icon("check", 14., crate::design::color::foreground())))
-                    .when(ok, |d| d.cursor_default().hover(|s| s.bg(Theme::fill_hover())).on_click(cx.listener(move |v, _, window, cx| { if let Some(f) = form(v) { f.retype(ty, window, cx); } cx.notify(); }))));
+/// The one type chooser's search box. It is not the form's `input`: Enter picks a row, Esc closes the list.
+fn type_search(window: &mut Window, cx: &mut Context<TableView>) -> Input {
+    let e = cx.new(|cx| { let mut t = TextField::new(label("搜索字段类型"), cx); t.size = text_sm(); t });
+    let sub = cx.subscribe_in(&e, window, |v, _, ev: &TextFieldEvent, window, cx| type_search_event(v, ev, window, cx));
+    (e, sub)
+}
+
+fn type_search_event(v: &mut TableView, ev: &TextFieldEvent, window: &mut Window, cx: &mut Context<TableView>) {
+    match ev {
+        TextFieldEvent::Changed => { if let Some(p) = picker_mut(v) { p.active = None; } cx.notify(); }
+        TextFieldEvent::Down => type_step(v, 1, cx),
+        TextFieldEvent::Up => type_step(v, -1, cx),
+        TextFieldEvent::Submit => type_submit(v, window, cx),
+        TextFieldEvent::Cancel => type_cancel(v, window, cx),
+        _ => {}
+    }
+}
+
+fn picker(v: &TableView) -> Option<&TypePicker> {
+    match v.popup.as_ref() {
+        Some((_, Popup::FieldForm(f))) => Some(&f.picker),
+        Some((_, Popup::FieldType(m))) => Some(&m.picker),
+        _ => None,
+    }
+}
+
+fn picker_mut(v: &mut TableView) -> Option<&mut TypePicker> {
+    match v.popup.as_mut() {
+        Some((_, Popup::FieldForm(f))) => Some(&mut f.picker),
+        Some((_, Popup::FieldType(m))) => Some(&mut m.picker),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TypeContext { host: TypeHost, current: FieldType, primary: bool, notes_ok: bool }
+
+fn type_context(v: &TableView, cx: &App) -> Option<TypeContext> {
+    match v.popup.as_ref() {
+        Some((_, Popup::FieldForm(f))) if f.picker.expanded => Some(TypeContext { host: TypeHost::Form, current: f.ty, primary: f.primary, notes_ok: f.notes_ok }),
+        Some((_, Popup::FieldType(m))) => {
+            let t = v.state.read(cx).doc.base.table(v.table)?;
+            let field = t.field(m.field)?;
+            Some(TypeContext { host: TypeHost::Menu, current: field.ty, primary: t.fields.first().is_some_and(|p| p.id == field.id), notes_ok: notes::allowed(v, cx) })
+        }
+        _ => None,
+    }
+}
+
+fn type_query(v: &TableView, cx: &App) -> String {
+    picker(v).map(|p| p.query.0.read(cx).text.trim().to_lowercase()).unwrap_or_default()
+}
+
+fn type_order(ctx: &TypeContext, query: &str) -> Vec<FieldType> {
+    type_sections(ctx.current, query).into_iter().flat_map(|(_, types)| types)
+        .filter(|ty| type_ok(*ty, ctx.primary, ctx.notes_ok, ctx.current)).collect()
+}
+
+fn type_step(v: &mut TableView, by: isize, cx: &mut Context<TableView>) {
+    let Some(ctx) = type_context(v, cx) else { return };
+    let order = type_order(&ctx, &type_query(v, cx));
+    let Some(p) = picker_mut(v) else { return };
+    if order.is_empty() { p.active = None; } else {
+        let at = p.active.and_then(|a| order.iter().position(|t| *t == a));
+        let next = match by {
+            1 => at.map_or(0, |i| (i + 1).min(order.len() - 1)),
+            _ => at.map_or(order.len() - 1, |i| i.saturating_sub(1)),
+        };
+        p.active = Some(order[next]);
+    }
+    cx.notify();
+    type_reveal(v, cx);
+}
+
+/// Keep the keyboard's row in view when the type list is taller than its window.
+fn type_reveal(v: &TableView, cx: &App) {
+    let (Some(ctx), Some(p)) = (type_context(v, cx), picker(v)) else { return };
+    let Some(active) = p.active else { return };
+    let query = p.query.0.read(cx).text.trim().to_lowercase();
+    let mut row = 0;
+    for (title, types) in type_sections(ctx.current, &query) {
+        if title.is_some() { row += 1; }
+        for ty in types {
+            if ty == active {
+                let id = if ctx.host == TypeHost::Form { "tb-ff-types-list" } else { "tb-field-types-list" };
+                crate::design::scroll::handle(id).scroll_to_item(row);
+                return;
+            }
+            row += 1;
+            if p.open == Some(ty) { row += 1; }
+        }
+    }
+}
+
+fn type_submit(v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>) {
+    let Some(ctx) = type_context(v, cx) else { return };
+    let query = type_query(v, cx);
+    let order = type_order(&ctx, &query);
+    let ty = picker(v).and_then(|p| p.active).or_else(|| if query.is_empty() { None } else { order.first().copied() });
+    // Enter chooses a type; it does not fold away the very settings already open under it.
+    if let Some(ty) = ty && picker(v).and_then(|p| p.open) != Some(ty) { pick_type(v, ctx.host, ty, window, cx); }
+}
+
+fn type_cancel(v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>) {
+    if !type_query(v, cx).is_empty() {
+        if let Some(p) = picker_mut(v) {
+            p.active = None;
+            p.query.0.update(cx, |t, cx| t.set_text("", cx));
+        }
+        cx.notify();
+        return;
+    }
+    match v.popup.as_ref() {
+        Some((_, Popup::FieldForm(_))) => collapse_type(v, TypeHost::Form, cx),
+        Some((_, Popup::FieldType(_))) => v.close_popup(window, cx),
+        _ => {}
+    }
+}
+
+/// A chosen row: in a form it updates the draft and folds the list up (unless it has settings to edit);
+/// in a change menu it either switches straight away or unfolds the settings to wait for 应用.
+fn pick_type(v: &mut TableView, host: TypeHost, ty: FieldType, window: &mut Window, cx: &mut Context<TableView>) {
+    match host {
+        TypeHost::Form => {
+            let Some(f) = form(v) else { return };
+            if f.picker.open == Some(ty) { f.picker.open = None; cx.notify(); return; }
+            if f.ty != ty { f.retype(ty, window, cx); }
+            f.picker.active = Some(ty);
+            let settings = type_has_settings(ty);
+            f.picker.open = settings.then_some(ty);
+            if !settings {
+                f.picker.expanded = false;
+                f.picker.query.0.update(cx, |t, cx| t.set_text("", cx));
+            }
+            cx.notify();
+        }
+        TypeHost::Menu => {
+            let fid = match v.popup.as_ref() { Some((_, Popup::FieldType(m))) => m.field, _ => return };
+            let was_open = v.popup.as_ref().is_some_and(|(_, p)| matches!(p, Popup::FieldType(m) if m.picker.open == Some(ty)));
+            if was_open {
+                if let Some((_, Popup::FieldType(m))) = v.popup.as_mut() { m.picker.open = None; m.draft = None; }
+                cx.notify();
+                return;
+            }
+            if !type_has_settings(ty) {
+                FieldForm::retype_field(v, fid, ty, cx);
+                v.popup = None;
+                cx.notify();
+                return;
+            }
+            let Some(form) = FieldForm::inline(v, fid, ty, window, cx) else { return };
+            if let Some((_, Popup::FieldType(m))) = v.popup.as_mut() {
+                m.picker.open = Some(ty);
+                m.picker.active = Some(ty);
+                m.draft = Some(form);
+            }
+            cx.notify();
+        }
+    }
+}
+
+/// 收起: in a form the type row and its settings return; in a menu the type's settings fold away
+/// (and the pending type goes back to the field's own type) while the list stays.
+fn collapse_type(v: &mut TableView, host: TypeHost, cx: &mut Context<TableView>) {
+    match host {
+        TypeHost::Form => if let Some(f) = form(v) {
+            f.picker.expanded = false;
+            f.picker.open = None;
+            f.picker.active = None;
+            f.picker.query.0.update(cx, |t, cx| t.set_text("", cx));
+        },
+        TypeHost::Menu => if let Some((_, Popup::FieldType(m))) = v.popup.as_mut() {
+            m.picker.open = None;
+            m.picker.active = None;
+            m.draft = None;
+        },
+    }
+    cx.notify();
+}
+
+fn type_sections(current: FieldType, query: &str) -> Vec<(Option<&'static str>, Vec<FieldType>)> {
+    let q = query.trim().to_lowercase();
+    let keep = |ty: FieldType| !matches!(ty, FieldType::Link | FieldType::Lookup) || ty == current;
+    let matches = |ty: FieldType| {
+        if q.is_empty() { return true }
+        let name = crate::settings::text(ty.label()).to_lowercase();
+        name.contains(&q) || ty.key().contains(&q) || crate::settings::text(ty.group().label()).to_lowercase().contains(&q)
+    };
+    if !q.is_empty() {
+        return vec![(None, FieldType::ALL.iter().copied().filter(|ty| keep(*ty) && matches(*ty)).collect())];
+    }
+    let common = [FieldType::Text, FieldType::Number, FieldType::SingleSelect, FieldType::MultiSelect, FieldType::Date];
+    let mut out = vec![];
+    let common: Vec<FieldType> = common.into_iter().filter(|ty| keep(*ty)).collect();
+    if !common.is_empty() { out.push((Some("常用"), common.clone())); }
+    for g in [FieldGroup::General, FieldGroup::Business, FieldGroup::Advanced] {
+        let rest: Vec<FieldType> = FieldType::ALL.iter().copied().filter(|ty| ty.group() == g && !common.contains(ty) && keep(*ty)).collect();
+        if !rest.is_empty() { out.push((Some(g.label()), rest)); }
+    }
+    out
+}
+
+fn type_ok(ty: FieldType, primary: bool, notes_ok: bool, current: FieldType) -> bool {
+    (!primary || title_ok(ty)) && (ty != FieldType::Note || notes_ok || ty == current)
+}
+
+fn type_row(prefix: &str, ty: FieldType, checked: FieldType, active: Option<FieldType>, open: Option<FieldType>, primary: bool, notes_ok: bool, current: FieldType) -> crate::design::MenuItem {
+    let i = FieldType::ALL.iter().position(|t| *t == ty).unwrap_or(0);
+    let settings = type_has_settings(ty);
+    let ok = type_ok(ty, primary, notes_ok, current);
+    let no_notes = ty == FieldType::Note && !notes_ok && ty != current;
+    menu_item(ElementId::Name(format!("{prefix}-{i}").into()), field_glyph(ty), label(ty.label()), false)
+        .selected(active == Some(ty))
+        .open(open == Some(ty))
+        .disabled(!ok)
+        .when(no_notes, |d| { use crate::ui::TipExt; d.tip(&label("独立的数据库才能加笔记列"), None) })
+        .when(ty == checked, |d| d.child(icon("check", 14., crate::design::color::foreground())))
+        .when(settings, |d| d.child(icon("chevron-down", 13., Theme::text_placeholder())
+            .map(|g| if open == Some(ty) { g.with_transformation(Transformation::rotate(percentage(0.5))) } else { g })))
+}
+
+fn type_search_bar(prefix: &str, picker: &TypePicker) -> Stateful<Div> {
+    div().id(ElementId::Name(format!("{prefix}-search").into())).flex_none().h(px(36.)).px(px(8.)).mb(px(4.))
+        .flex().items_center().gap(px(6.)).border_b_1().border_color(Theme::line_divider())
+        .child(icon("search", 14., Theme::text_placeholder()))
+        .child(div().flex_1().min_w_0().child(picker.query.0.clone()))
+}
+
+fn type_settings_panel(base: &Base, t: &Table, form: &FieldForm, host: TypeHost, cx: &Context<TableView>) -> Div {
+    let (blocks, problem) = form.settings_blocks(base, t, cx);
+    let apply = if host == TypeHost::Menu {
+        Some(match &problem {
+            Some(_) => primary_btn("tb-type-apply", label("应用")).opacity(0.5).cursor_default(),
+            None => primary_btn("tb-type-apply", label("应用")).on_click(cx.listener(|v, _, _, cx| apply_type_menu(v, cx))),
+        })
+    } else { None };
+    let collapse = plain_btn("tb-type-collapse", label("收起")).on_click(cx.listener(move |v, _, _, cx| collapse_type(v, host, cx)));
+    let mut panel = div().flex_none().mx(px(4.)).mb(px(6.)).p(px(8.)).rounded(px(crate::design::geo().menu_row_r))
+        .bg(Theme::primary_fill_1()).flex().flex_col().gap(px(10.)).children(blocks);
+    if let Some(e) = problem.filter(|_| form.ty != FieldType::Formula) {
+        panel = panel.child(div().text_size(px(12.)).text_color(Theme::danger()).child(ui_text(e)));
+    }
+    let footer = if let Some(apply) = apply {
+        div().flex().items_center().justify_between().gap(px(8.)).child(collapse).child(apply)
+    } else {
+        div().flex().items_center().justify_end().child(collapse)
+    };
+    panel.child(footer)
+}
+
+fn type_picker_body(base: &Base, t: &Table, form: Option<&FieldForm>, picker: &TypePicker, host: TypeHost, current: FieldType, primary: bool, notes_ok: bool, list_max: f32, cx: &Context<TableView>) -> Div {
+    let (prefix, list_id) = if host == TypeHost::Form { ("tb-ff-types", "tb-ff-types-list") } else { ("tb-field-types", "tb-field-types-list") };
+    let query = picker.query.0.read(cx).text.trim().to_lowercase();
+    let checked = picker.open.unwrap_or(current);
+    let mut list = if host == TypeHost::Form {
+        inset_list(list_id)
+    } else {
+        div().id(list_id)
+    };
+    list = list.max_h(px(list_max)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle(list_id)).flex().flex_col();
+    let mut list = crate::design::scroll::make_room(list, list_id, if host == TypeHost::Form { crate::design::menu::PAD } else { 0. });
+    let mut count = 0;
+    for (title, types) in type_sections(current, &query) {
+        if let Some(title) = title { list = list.child(menu_title(label(title))); }
+        for ty in types {
+            count += 1;
+            let ok = type_ok(ty, primary, notes_ok, current);
+            list = list.child(type_row(prefix, ty, checked, picker.active, picker.open, primary, notes_ok, current)
+                .when(ok, |d| d.cursor_pointer().on_click(cx.listener(move |v, _, window, cx| pick_type(v, host, ty, window, cx)))));
+            if picker.open == Some(ty) && let Some(form) = form {
+                list = list.child(type_settings_panel(base, t, form, host, cx));
             }
         }
-        out = out.child(list.child(crate::design::scroll::bar("tb-ff-types", &crate::design::scroll::handle("tb-ff-types"), crate::design::geo().menu_r)));
     }
+    if count == 0 { list = list.child(div().px(px(12.)).py(px(10.)).text_size(px(12.)).text_color(Theme::text_placeholder()).child(label("没有匹配的字段类型"))); }
+    div().flex().flex_col().gap(px(4.)).child(type_search_bar(prefix, picker))
+        .child(list.child(crate::design::scroll::bar(prefix, &crate::design::scroll::handle(list_id), if host == TypeHost::Form { crate::design::geo().menu_r } else { 0. })))
+}
+
+/// 字段类型: the current type; the one chooser opens under it.
+fn type_box(base: &Base, t: &Table, f: &FieldForm, cx: &Context<TableView>) -> Div {
+    let open = f.picker.expanded;
+    let head = crate::design::Field::new("tb-ff-type").focused(open).cursor_pointer()
+        .child(icon(field_glyph(f.ty), 15., Theme::icon()))
+        .child(div().flex_1().min_w_0().child(label(f.ty.label())))
+        .child(icon("chevron-down", 13., Theme::icon()).map(|g| if open { g.with_transformation(Transformation::rotate(percentage(0.5))) } else { g }))
+        .on_click(cx.listener(|v, _, window, cx| {
+            let mut focus = None;
+            if let Some(f) = form(v) {
+                f.picker.expanded = !f.picker.expanded;
+                f.picker.active = if f.picker.expanded { Some(f.ty) } else { None };
+                f.picker.open = if f.picker.expanded && type_has_settings(f.ty) { Some(f.ty) } else { None };
+                f.picker.query.0.update(cx, |t, cx| t.set_text("", cx));
+                if f.picker.expanded { focus = Some(f.picker.query.0.clone()); }
+            }
+            if let Some(e) = focus { window.focus(&e.focus_handle(cx), cx); }
+            cx.notify();
+        }));
+    let mut out = div().flex().flex_col().gap(px(4.)).child(head);
+    if open { out = out.child(type_picker_body(base, t, Some(f), &f.picker, TypeHost::Form, f.ty, f.primary, f.notes_ok, 320., cx)); }
     block("字段类型", out)
 }
 
+/// 更改字段类型: the same chooser in a popup, settings unfolded under their row and applied here.
+pub(crate) fn type_menu(v: &TableView, base: &Base, t: &Table, menu: &TypeMenu, cx: &Context<TableView>) -> AnyElement {
+    let Some(field) = t.field(menu.field) else { return div().into_any_element() };
+    let primary = t.fields.first().is_some_and(|p| p.id == menu.field);
+    let notes_ok = notes::allowed(v, cx);
+    let list_max = (v.popup_room() - 52.).clamp(120., 520.);
+    let body = type_picker_body(base, t, menu.draft.as_ref(), &menu.picker, TypeHost::Menu, field.ty, primary, notes_ok, list_max, cx);
+    crate::design::Popover::new("tb-field-types").occlude().w(px(320.)).py(px(6.))
+        .on_mouse_down_out(cx.listener(|v, _, window, cx| if v.dropdown.is_none() { v.close_popup(window, cx) }))
+        .child(body).into_any_element()
+}
+
+/// 应用 from the unfolded settings: the draft becomes the field in one undo step.
+fn apply_type_menu(v: &mut TableView, cx: &mut Context<TableView>) {
+    let Some((pos, Popup::FieldType(mut menu))) = v.popup.take() else { return };
+    let Some(mut form) = menu.draft.take() else {
+        v.popup = Some((pos, Popup::FieldType(menu)));
+        return;
+    };
+    if form.apply_type(v, cx) {
+        cx.notify();
+    } else {
+        menu.picker.open = Some(form.ty);
+        menu.draft = Some(form);
+        v.popup = Some((pos, Popup::FieldType(menu)));
+        cx.notify();
+    }
+}
+
 /// 单选 / 多选's options, 人员's members: colour, name, remove; 添加 under them.
-fn options(f: &FieldForm, cx: &Context<TableView>) -> Div {
+fn options(f: &FieldForm, inline: bool, cx: &Context<TableView>) -> Div {
     let person = f.ty == FieldType::Person;
-    let mut list = crate::design::scroll::make_room(div().id("tb-ff-opts").max_h(px(228.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-opts")).flex().flex_col().gap(px(6.)), "tb-ff-opts", 0.);
+    let mut list = if inline {
+        div().id("tb-ff-opts").flex().flex_col().gap(px(6.))
+    } else {
+        crate::design::scroll::make_room(div().id("tb-ff-opts").max_h(px(228.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-opts")).flex().flex_col().gap(px(6.)), "tb-ff-opts", 0.)
+    };
     for (i, (o, row)) in f.opts.options.iter().zip(&f.rows).enumerate() {
         let (bg, fg) = tag_colors(o.color);
         list = list.child(div().flex_none().flex().items_center().gap(px(6.))
-            .when(!person, |d| d.child(div().id(("tb-ff-opt-color", i)).flex_none().size(px(18.)).rounded_full().bg(bg).flex().items_center().justify_center().cursor_control()
+            .when(!person, |d| d.child(div().id(("tb-ff-opt-color", i)).flex_none().size(px(18.)).rounded_full().bg(bg).flex().items_center().justify_center().cursor_pointer()
                 .child(icon("triangle-down", 8., fg))
                 .on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| f.palette = if f.palette == Some(i) { None } else { Some(i) })))))
             .child(text_input(row).flex_1().min_w_0())
@@ -330,7 +738,7 @@ fn options(f: &FieldForm, cx: &Context<TableView>) -> Div {
             let mut swatches = div().flex_none().p(px(8.)).rounded(px(crate::design::geo().menu_row_r)).bg(Theme::bg_body()).border_1().border_color(Theme::line_border()).flex().flex_wrap().gap(px(6.));
             for slot in 0..SLOTS as u8 {
                 let (bg, fg) = tag_colors(slot);
-                swatches = swatches.child(div().id(("tb-ff-swatch", slot as usize)).size(px(20.)).rounded(px(crate::design::geo().tool_r)).bg(bg).flex().items_center().justify_center().cursor_control()
+                swatches = swatches.child(div().id(("tb-ff-swatch", slot as usize)).size(px(20.)).rounded(px(crate::design::geo().tool_r)).bg(bg).flex().items_center().justify_center().cursor_pointer()
                     .when(o.color == slot, |d| d.child(icon("check", 12., fg)))
                     .on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| { if let Some(o) = f.opts.options.get_mut(i) { o.color = slot; } f.palette = None; }))));
             }
@@ -339,13 +747,14 @@ fn options(f: &FieldForm, cx: &Context<TableView>) -> Div {
     }
     let add = ghost_btn("tb-ff-opt-add", "plus", label(if person { "添加成员" } else { "添加选项" }))
         .on_click(cx.listener(|v, _, window, cx| add_option(v, window, cx)));
+    let list = if inline { list } else { list.child(crate::design::scroll::bar("tb-ff-opts", &crate::design::scroll::handle("tb-ff-opts"), 0.)) };
     block(if person { "成员" } else { "选项内容" }, div().p(px(8.)).rounded(px(crate::design::geo().menu_row_r)).bg(Theme::primary_fill_1()).flex().flex_col().gap(px(6.))
-        .when(!f.rows.is_empty(), |d| d.child(list.child(crate::design::scroll::bar("tb-ff-opts", &crate::design::scroll::handle("tb-ff-opts"), 0.))))
+        .when(!f.rows.is_empty(), |d| d.child(list))
         .child(div().flex().child(add)))
 }
 
 /// 公式: the source, whether it compiles, and what can go in it (fields, functions).
-fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Context<TableView>) -> Vec<Div> {
+fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, inline: bool, cx: &Context<TableView>) -> Vec<Div> {
     let entity = f.formula.0.clone();
     let append = move |v: &mut TableView, s: String, window: &mut Window, cx: &mut Context<TableView>| {
         let Some(e) = form(v).map(|f| f.formula.0.clone()) else { return };
@@ -363,11 +772,15 @@ fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Conte
     };
     let fns = formula::functions();
     let head = |s: String| div().flex_none().h(px(26.)).px(px(8.)).flex().items_center().text_size(px(12.)).text_color(Theme::text_caption()).child(s);
-    let mut list = crate::design::scroll::make_room(inset_list("tb-ff-ref").max_h(px(180.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-ref")), "tb-ff-ref", crate::design::menu::PAD);
+    let mut list = if inline {
+        inset_list("tb-ff-ref")
+    } else {
+        crate::design::scroll::make_room(inset_list("tb-ff-ref").max_h(px(180.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-ref")), "tb-ff-ref", crate::design::menu::PAD)
+    };
     list = list.child(head(label("字段引用")));
     for (i, fld) in t.fields.iter().enumerate().filter(|(_, fld)| f.orig.as_ref().is_none_or(|o| o.id != fld.id)) {
         let (name, add) = (fld.name.clone(), append);
-        list = list.child(div().id(("tb-ff-ref-field", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).cursor_default().hover(|s| s.bg(Theme::fill_hover()))
+        list = list.child(div().id(("tb-ff-ref-field", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
             .child(icon(field_glyph(fld.ty), 14., Theme::icon()))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(fld.name.clone())))
             .on_click(cx.listener(move |v, _, window, cx| add(v, format!("{{{name}}}"), window, cx))));
@@ -376,7 +789,7 @@ fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Conte
     for (i, d) in fns.iter().enumerate() {
         if d.group != group { group = d.group; list = list.child(head(format!("{}{}", label(d.group), label("函数")))); }
         let add = append;
-        list = list.child(div().id(("tb-ff-ref-fn", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_default().hover(|s| s.bg(Theme::fill_hover()))
+        list = list.child(div().id(("tb-ff-ref-fn", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
             .when(f.hint == Some(i), |x| x.bg(Theme::primary_fill_1()))
             .child(div().flex_none().font_family(crate::feishu_theme::MONO_FONT).text_size(px(12.)).child(d.name))
             .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.sig))
@@ -386,20 +799,21 @@ fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Conte
     let hint = f.hint.and_then(|i| fns.get(i)).map(|d| div().flex_none().flex().flex_col().gap(px(2.)).text_size(px(12.))
         .child(div().font_family(crate::feishu_theme::MONO_FONT).child(d.sig))
         .child(div().text_color(Theme::text_caption()).child(label(d.desc))));
-    out.push(block("字段与函数", div().flex().flex_col().gap(px(6.)).child(list.child(crate::design::scroll::bar("tb-ff-ref", &crate::design::scroll::handle("tb-ff-ref"), crate::design::geo().menu_r))).children(hint)));
+    let list = if inline { list } else { list.child(crate::design::scroll::bar("tb-ff-ref", &crate::design::scroll::handle("tb-ff-ref"), crate::design::geo().menu_r)) };
+    out.push(block("字段与函数", div().flex().flex_col().gap(px(6.)).child(list).children(hint)));
     out.push(number_format("字段格式", &f.opts, cx));
     out
 }
 
 /// The chosen type's settings.
-fn settings(f: &FieldForm, base: &Base, t: &Table, problem: &Option<String>, cx: &Context<TableView>) -> Vec<Div> {
+fn settings(f: &FieldForm, base: &Base, t: &Table, problem: &Option<String>, inline: bool, cx: &Context<TableView>) -> Vec<Div> {
     use FieldType::*;
     let o = &f.opts;
     let default = || block("默认值", text_input(&f.default));
     match f.ty {
         Text | Phone | Email | Url | Location | Barcode => vec![default()],
         Attachment | Checkbox | Note => vec![],
-        SingleSelect | MultiSelect | Person => vec![options(f, cx)],
+        SingleSelect | MultiSelect | Person => vec![options(f, inline, cx)],
         Number => vec![number_format("数字格式", o, cx), default()],
         Currency => {
             let cur = CURRENCIES.iter().position(|c| c.1 == o.currency);
@@ -424,7 +838,7 @@ fn settings(f: &FieldForm, base: &Base, t: &Table, problem: &Option<String>, cx:
         ],
         CreatedTime | ModifiedTime => vec![date_format(o, cx), switch_row("tb-ff-time", "显示时间", o.time, true, cx, |f, on| f.opts.time = on)],
         AutoNumber => vec![block("编号前缀", text_input(&f.prefix))],
-        Formula => formula_blocks(f, t, problem, cx),
+        Formula => formula_blocks(f, t, problem, inline, cx),
         // a file is one table now: 关联 and 查找引用 from an older file keep working, their settings shown, not changed
         Link => {
             let name = o.link_table.and_then(|id| base.table(id)).map(|x| x.name.clone()).unwrap_or_else(|| label("已删除的数据库"));
@@ -451,10 +865,16 @@ fn legacy_note() -> Div {
 pub(crate) fn render(_v: &TableView, base: &Base, t: &Table, form: &FieldForm, cx: &Context<TableView>) -> AnyElement {
     let problem = form.problem(base, t, cx);
     let bounds = form.bounds.clone();
-    let body = div().id("tb-ff-body").max_h(px(560.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-body")).px(px(PAD)).pb(px(4.)).flex().flex_col().gap(px(crate::design::geo().popover_gap))
+    let mut body = div().id("tb-ff-body").max_h(px(560.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-ff-body")).px(px(PAD)).pb(px(4.)).flex().flex_col().gap(px(crate::design::geo().popover_gap));
+    if let Some(pos) = form.back {
+        body = body.child(div().flex_none().flex().items_center().gap(px(2.)).child(
+            crate::design::Button::ghost("tb-ff-back").sized(crate::design::ButtonSize::Xs).icon("chevron-left").label(label("字段配置"))
+                .on_click(cx.listener(move |v, _, window, cx| panels::open(v, panels::Kind::Fields, pos, window, cx)))));
+    }
+    body = body
         .child(block("标题", text_input(&form.name)))
-        .child(type_box(form, cx))
-        .children(settings(form, base, t, &problem, cx));
+        .child(type_box(base, t, form, cx));
+    if !form.picker.expanded { body = body.children(settings(form, base, t, &problem, false, cx)); }
     let ok = problem.is_none();
     crate::design::Popover::new("tb-field-form").occlude().relative().w(px(W)).pt(px(PAD)).flex().flex_col().text_size(px(text_sm()))
         .on_mouse_down_out(cx.listener(|v, _, window, cx| if v.dropdown.is_none() { v.close_popup(window, cx) }))
@@ -462,6 +882,6 @@ pub(crate) fn render(_v: &TableView, base: &Base, t: &Table, form: &FieldForm, c
         .child(body.child(crate::design::scroll::bar("tb-ff-body", &crate::design::scroll::handle("tb-ff-body"), 0.)))
         .child(div().flex_none().p(px(PAD)).flex().justify_end().gap(px(8.))
             .child(plain_btn("tb-ff-cancel", label("取消")).on_click(cx.listener(|v, _, window, cx| v.close_popup(window, cx))))
-            .child(primary_btn("tb-ff-ok", label("确定")).disabled(!ok).when(ok, |d| d.on_click(cx.listener(|v, _, window, cx| confirm(v, window, cx))))))
+            .child(primary_btn("tb-ff-ok", label("确定")).when(!ok, |d| d.opacity(0.5).cursor_default()).when(ok, |d| d.on_click(cx.listener(|v, _, window, cx| confirm(v, window, cx))))))
         .into_any_element()
 }

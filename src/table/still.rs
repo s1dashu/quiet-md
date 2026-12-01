@@ -115,7 +115,7 @@ impl RenderOnce for Grid {
         let o = &th.still.view.opts;
         let shadow = crate::design::shadow::frame().into_iter().map(|mut s| { s.offset *= k; s.blur_radius *= k; s.spread_radius *= k; s }).collect();
         div().w_full().flex().flex_col()
-            .when_some(th.name.clone(), |d, name| d.child(div().flex_none().h(px(INLINE_HEAD_H * k)).flex().items_center().justify_between().text_size(px(text_sm() * k)).font_family(crate::theme::DOC_UI_FONT).text_color(Theme::text())
+            .when_some(th.name.clone(), |d, name| d.child(div().flex_none().h(px(THUMB_NAME_H * k)).flex().items_center().justify_between().text_size(px(text_sm() * k)).font_family(crate::theme::DOC_UI_FONT).text_color(Theme::text())
                 .child(div().flex_none().flex().items_center().gap(px(6. * k)).px(px(4. * k))
                     .child(img("illus/kinds/datatable.svg").flex_none().size(px(16. * k)))
                     .child(div().max_w(px(260. * k)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).child(name)))
@@ -335,8 +335,6 @@ fn lay_out(th: &Thumb, heights: &[f32], k: f32, room: Size<Pixels>, window: &Win
         if let Some(desc) = sorted { p.glyph_turned("arrow-right", x1 - pad - s(12.), mid, 12., Theme::primary(), grid::sort_turn(desc)); }
         p.rule(x1 - hair, px(0.), hair, hdr_h, line());
     }
-    // the add-field column after the last one
-    if !st.more_cols && total < w_room { p.glyph("plus", total + s((ADD_FIELD_W - 15.) / 2.), mid, 15., Theme::icon()); }
     p.rule(frozen_w - hair, px(0.), hair, hdr_h, frozen_line());
     p.rule(px(0.), hdr_h - hair, w_room, hair, header_line());
 

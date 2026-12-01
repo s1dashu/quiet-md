@@ -701,18 +701,23 @@ impl Base {
         free_name(want, |n| super::sqlite_name_ok(n) && !self.tables.iter().any(|t| Some(t.id) != except && t.name.eq_ignore_ascii_case(n)))
     }
 
-    /// A blank table: five 文本 columns (文本 1 … 文本 5, the first is the title), five empty rows, one 表格 view.
-    pub fn blank_table(&mut self, name: &str, now: i64) -> Table { self.blank_table_in(name, "文本", now) }
+    /// A blank table for tests and fixtures: five 文本 columns (文本 1 … 文本 5, the first is the title), five empty rows, one 表格 view.
+    pub fn blank_table(&mut self, name: &str, now: i64) -> Table { self.blank_table_n(name, "文本", now, 5) }
+
+    /// A new table as the app makes one: one 文本 column (the title) and one empty row, one 表格 view.
+    pub fn blank_table_one(&mut self, name: &str, now: i64) -> Table { self.blank_table_n(name, "文本", now, 1) }
 
     /// `blank_table` with its columns called `column` 1 … 5 (the interface language's word for 文本).
-    pub fn blank_table_in(&mut self, name: &str, column: &str, now: i64) -> Table {
+    pub fn blank_table_in(&mut self, name: &str, column: &str, now: i64) -> Table { self.blank_table_n(name, column, now, 5) }
+
+    fn blank_table_n(&mut self, name: &str, column: &str, now: i64, n: usize) -> Table {
         let name = self.free_table_name(name, None);
         let mut t = Table { id: self.new_id(), name, next_auto: 1, ..Default::default() };
-        for i in 1..=5 {
+        for i in 1..=n {
             t.fields.push(Field { id: self.new_id(), name: format!("{column} {i}"), ty: FieldType::Text, opts: FieldOpts::default(), desc: String::new() });
         }
         // the table isn't in the base yet: its ids only have to differ from each other
-        for ord in super::order::keys_between(None, None, 5) {
+        for ord in super::order::keys_between(None, None, n) {
             t.records.push(Record { id: self.ids.fresh(), created: now, modified: now, created_by: Some(self.writer.0.clone()), updated_by: Some(self.writer.0.clone()), auto: t.next_auto, ord, ..Default::default() });
             t.next_auto += 1;
         }
@@ -731,10 +736,10 @@ impl Base {
     /// A new file's content: one blank table.
     pub fn blank(now: i64) -> Base { Base::blank_named(now, "未命名数据表", "文本") }
 
-    /// `blank` with the table and its columns named in the interface language.
+    /// `blank` with the table and its columns named in the interface language; one column, one row.
     pub fn blank_named(now: i64, name: &str, column: &str) -> Base {
         let mut b = Base::default();
-        let t = b.blank_table_in(name, column, now);
+        let t = b.blank_table_n(name, column, now, 1);
         b.tables.push(t);
         b
     }

@@ -1268,7 +1268,9 @@ mod tests {
         assert!(doc.change_field(ids[3], Field { name: "ORDER by".into(), ..f }));
         sync(&mut doc, &path);
         // names only a hand-built base could have are mended on the way out
-        let mut odd = Base::blank(T0);
+        let mut odd = Base::default();
+        let seed = odd.blank_table("数据表", T0);
+        odd.tables.push(seed);
         odd.tables[0].name = "数据表".into();
         let again = odd.tables[0].clone();
         odd.tables.push(Table { id: 90, name: "数据表".into(), fields: again.fields.iter().map(|f| Field { id: 300 + f.id, ..f.clone() }).collect(), views: vec![], ..again.clone() });

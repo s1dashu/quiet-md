@@ -9275,7 +9275,8 @@ mod tests {
         let lib = Lib::new("table-folder");
         let mut s = lib.open();
         let outside = s.create_from(&doc("别处的笔记")).unwrap();
-        let table = s.create_table_in("书单", &crate::table::Base::blank(0), None).unwrap();
+        let base = { let mut b = crate::table::Base::default(); let t = b.blank_table("书单", 0); b.tables.push(t); b };
+        let table = s.create_table_in("书单", &base, None).unwrap();
         assert!(s.abs("书单.sqlite").fs_is_file() && s.folder_of_note(&table).is_none() && !s.can_have_children(&table));
         // the table's cells: a note beside it, one elsewhere
         let cells = |s: &Store, rel: &str| -> Vec<String> {
@@ -10261,7 +10262,8 @@ mod tests {
         s.create_markdown_in(&linked("笔记", &["乙.xml", "子夹/丙.xml", "../其他.xml"]), "", Some(&f)).unwrap();
         s.create_from_in(&linked("文件", &["../资料/子夹/丙.xml", "../其他.xml"]), Some(&f)).unwrap();
         // A 数据表 with its notes (its folder, `table_folder`), and one pointing out of it.
-        let table = s.create_table_in("书单", &crate::table::Base::blank(0), Some(&f)).unwrap();
+        let base = { let mut b = crate::table::Base::default(); let t = b.blank_table("书单", 0); b.tables.push(t); b };
+        let table = s.create_table_in("书单", &base, Some(&f)).unwrap();
         let tf = s.table_folder(&table).unwrap();
         s.create_from_in(&doc("三体"), Some(&tf)).unwrap();
         let rel = "资料/书单/书单.sqlite";
