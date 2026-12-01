@@ -142,7 +142,7 @@ impl Workspace {
         if self.focus_mode.on() || !self.can_focus(cx) { return }
         self.doc_menu = false;
         self.doc_sub = None;
-        self.focus_mode.saved = Some(Saved { sidebar_open: self.sidebar_open, sidebar_auto_hidden: self.sidebar_auto_hidden });
+        self.focus_mode.saved = Some(Saved { sidebar_open: self.sidebar_docked(), sidebar_auto_hidden: self.sidebar_auto_hidden });
         self.focus_mode.reveal = false;
         self.focus_mode.from = 0.;
         self.sidebar_open = false;
@@ -154,6 +154,7 @@ impl Workspace {
     pub fn leave_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(saved) = self.focus_mode.saved.take() else { return };
         self.sidebar_open = saved.sidebar_open;
+        self.sidebar_was_open = saved.sidebar_open;
         self.sidebar_auto_hidden = saved.sidebar_auto_hidden;
         self.focus_mode.reveal = false;
         self.focus_mode.lights.set(1.);

@@ -145,10 +145,7 @@ impl Workspace {
     }
 
     pub(crate) fn render_create_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (parent, pos) = self.create_menu.clone()?;
-        // A header "+" sits at the right edge, so its menu hangs by its right edge.
-        let header_new = self.folder_page.anchor("create-folder").is_some_and(|b| crate::design::hang(b, crate::design::Align::End, None).0 == pos);
-        let corner = if header_new { Anchor::TopRight } else { Anchor::TopLeft };
+        let (parent, pos, corner) = self.create_menu.clone()?;
         // Only a folder's "+" opens this menu: the sidebar's opens a folder straight away.
         let parent = Some(parent?);
         // Every 新建 menu ends with the 导入 rows, into the same place it makes things: the same

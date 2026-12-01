@@ -392,6 +392,7 @@ pub struct Workspace {
     pub font_anchors: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Bounds<Pixels>>>>,
     /// 快捷键's filter field.
     pub settings_filter: Entity<TextField>,
+    pub trash_filter: Entity<TextField>,
     native_sidebar: crate::native_header::NativeSidebar,
     pub store: SharedStore,
     /// Changed only through `set` / `edit` / `take`, which move its `generation` (entries.rs).
@@ -408,9 +409,9 @@ pub struct Workspace {
     pub sidebar_drag: bool,
     /// The sidebar was open at the last render: opening it in a narrow window
     /// widens the window, narrowing the window below it hides it again.
-    sidebar_was_open: bool,
-    /// The window width before that widening, until the window takes the new size.
-    widen_from: Option<f32>,
+    pub(crate) sidebar_was_open: bool,
+    /// In a narrow window, opening the sidebar floats it over the page as a drawer.
+    pub(crate) sidebar_overlay: bool,
     /// The keyboard's height last frame (iOS): when it grows, the caret is scrolled back into view.
     keyboard_inset: f32,
     /// Narrowing the window hid the sidebar (not the user): widening it until
@@ -419,8 +420,19 @@ pub struct Workspace {
     /// A main window opened unseen to take Markdown files from outside the library (#523): it closes
     /// once their own windows are up, and shows only for what belongs in it (`open_paths`).
     pub(crate) for_files: bool,
+    /// Sidebar open/close spring (`1.0` open, `0.0` hidden) when 动画 is 丰富.
+    pub(crate) sidebar_anim: crate::sidebar_drag::Fade,
+    pub(crate) docked_vis_w: f32,
+    sidebar_anim_at: Option<web_time::Instant>,
+    /// Settings sidebar row hover springs (matching main sidebar) & page-switch micro-fade when 动画 is 丰富.
+    pub(crate) settings_nav_idx: Option<usize>,
+    pub(crate) settings_nav_y: crate::sidebar_drag::Spring<1>,
+    pub(crate) settings_hover: Option<usize>,
+    pub(crate) settings_hover_fx: [crate::sidebar_drag::Fade; 7],
+    pub(crate) settings_page_anim: crate::sidebar_drag::Fade,
+    settings_anim_at: Option<web_time::Instant>,
     pub folder_current: Option<String>,
-    pub create_menu: Option<(Option<String>, Point<Pixels>)>,
+    pub create_menu: Option<(Option<String>, Point<Pixels>, Anchor)>,
     /// A breadcrumb's "…" open: the crumbs it folds, where its menu hangs.
     pub crumb_menu: Option<(Vec<crate::folders::Crumb>, Point<Pixels>, Anchor)>,
     pub folder_drag: crate::sidebar_drag::SidebarDrag,
@@ -587,8 +599,14 @@ impl Workspace {
             f.placeholder_color = Theme::text_disabled();
             f
         });
+        let trash_filter = cx.new(|cx| {
+            let mut f = TextField::new(crate::settings::tr("搜索回收站", "Search trash"), cx);
+            f.placeholder_color = Theme::text_disabled();
+            f
+        });
         let subs = vec![
             cx.subscribe(&settings_filter, |_, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { cx.notify(); }),
+            cx.subscribe(&trash_filter, |w, _, ev: &TextFieldEvent, cx| if matches!(ev, TextFieldEvent::Changed) { w.trash_menu = None; cx.notify(); }),
             cx.observe_window_bounds(window, |this, window, cx| crate::quick_note::remember(window, this.frame, cx)),
             // The system switched between light and dark (or the app's own look changed).
             cx.observe_window_appearance(window, |this, _, cx| if crate::settings::sync_dark(cx) { crate::settings::refresh_all(this, cx); }),
@@ -740,6 +758,7 @@ impl Workspace {
             font_menu: None,
             font_anchors: Default::default(),
             settings_filter,
+            trash_filter,
             store,
             entries: entries.into(),
             current: None,
@@ -748,12 +767,21 @@ impl Workspace {
             search_sel: None,
             sidebar_open,
             sidebar_width,
-            // a sidebar taken from the main window is already there: too narrow, it hides rather than widening the window (`render`)
-            sidebar_was_open: quick && sidebar_open,
-            widen_from: None,
+            // If the window opens narrow, start with the sidebar auto-hidden rather than popping a floating drawer over the page.
+            sidebar_was_open: sidebar_open,
+            sidebar_overlay: false,
             keyboard_inset: 0.,
             sidebar_auto_hidden: false,
             for_files: false,
+            sidebar_anim: crate::sidebar_drag::Fade::new(if sidebar_open { 1. } else { 0. }, 380., 39.),
+            docked_vis_w: if sidebar_open { sidebar_width } else { 0. },
+            sidebar_anim_at: None,
+            settings_nav_idx: None,
+            settings_nav_y: crate::sidebar_drag::Spring::new([0.]),
+            settings_hover: None,
+            settings_hover_fx: [crate::sidebar_drag::Fade::new(0., crate::sidebar_drag::HOVER_IN.0, crate::sidebar_drag::HOVER_IN.1); 7],
+            settings_page_anim: crate::sidebar_drag::Fade::new(1., 520., 46.),
+            settings_anim_at: None,
             sidebar_drag: false,
             folder_current: None,
             create_menu: None,
@@ -966,6 +994,7 @@ impl Workspace {
     }
 
     pub fn open(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_sidebar_overlay();
         self.try_open(id, window, cx);
     }
 
@@ -1194,6 +1223,18 @@ impl Workspace {
         self.create_doc(crate::settings::quick_new_markdown(), parent, window, cx);
     }
 
+    fn new_same_kind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let parent = self.creation_parent();
+        let meta = self.current.as_deref().and_then(|id| self.entries.iter().find(|e| e.id == id)).map(|e| &e.meta);
+        match meta.map(|m| (m.kind, m.markdown)) {
+            Some((crate::store::DocKind::Board, _)) => self.create_board(parent, window, cx),
+            Some((crate::store::DocKind::Table, _)) => self.create_table(parent, window, cx),
+            Some((_, true)) => self.create_doc(true, parent, window, cx),
+            Some((_, false)) => self.create_doc(false, parent, window, cx),
+            None => self.new_doc(window, cx),
+        }
+    }
+
     /// A 快速笔记 window's own note: at the top of the top-level folder Settings › 文档库
     /// picks (2.8), else the first open top-level folder.
     fn new_quick_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1371,6 +1412,18 @@ impl Workspace {
     }
 
     /// Switch the main pane to a page (the default one, 回收站, 设置) or back to the document.
+    /// True when the sidebar occupies docked layout width beside the main pane.
+    pub(crate) fn sidebar_docked(&self) -> bool { self.sidebar_open && !self.sidebar_overlay }
+
+    /// Dismiss the narrow-window floating sidebar drawer after picking a destination.
+    pub(crate) fn close_sidebar_overlay(&mut self) {
+        if self.sidebar_overlay {
+            self.sidebar_open = false;
+            self.row_menu = None;
+            self.create_menu = None;
+        }
+    }
+
     pub fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.cancel_shortcut_recording(cx);
         self.close_history(cx);
@@ -1380,6 +1433,9 @@ impl Workspace {
         if matches!(view, View::Settings | View::Trash) && !matches!(self.view, View::Settings | View::Trash) { self.settings_from = self.view; }
         if view == View::Trash {
             self.trash = self.store.list_trash();
+            if self.trash.is_empty() {
+                self.trash_filter.update(cx, |f, cx| f.set_text("", cx));
+            }
         }
         self.view = view;
         self.row_menu = None;
@@ -2027,9 +2083,17 @@ impl Workspace {
         // Too narrow for the path: it folds into one "…" (the path on hover),
         // and the title keeps the room. Left: the sidebar's buttons when it is
         // closed; right: the three actions.
+        let docked = self.sidebar_docked();
         // The sidebar's 更新 pill (a downloaded update), by its button while it is hidden.
-        let pill = if self.sidebar_open { None } else { crate::settings::update_pill(cx) };
-        let left = if self.sidebar_open { 18. } else { theme::TRAFFIC_LIGHTS_W + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { 72. } else { 0. } };
+        let pill = if cfg!(target_os = "macos") && !docked { crate::settings::update_pill(cx) } else { None };
+        let closed_left = theme::TRAFFIC_LIGHTS_W + 4. + 28. + 25.;
+        let win_pl = (closed_left - self.docked_vis_w).max(18.);
+        let win_div_a = ((closed_left - 18. - self.docked_vis_w) / (closed_left - 18.)).clamp(0., 1.);
+        let left = if cfg!(target_os = "macos") {
+            if docked { 18. } else { theme::TRAFFIC_LIGHTS_W + 4. + 28. + 4. + 28. + 25. + if pill.is_some() { 72. } else { 0. } }
+        } else {
+            win_pl
+        };
         let room = pane_w - left - crate::ui::header_right_inset() - 3. * HEADER_ACTIONS_H - 8. - 16.;
         if room < 360. && !crumbs.is_empty() {
             let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
@@ -2046,9 +2110,9 @@ impl Workspace {
             .items_center()
             .pr(px(crate::ui::header_right_inset()))
             // Clear of the traffic lights, which sit over the note when the sidebar is closed.
-            .pl(if self.sidebar_open { px(18.) } else { px(theme::TRAFFIC_LIGHTS_W) })
+            .pl(if cfg!(target_os = "macos") { if docked { px(18.) } else { px(theme::TRAFFIC_LIGHTS_W) } } else { px(win_pl) })
             .title_bar()
-            .when(!self.sidebar_open, |d| {
+            .when(cfg!(target_os = "macos") && !docked, |d| {
                 d.child(
                     crate::design::Button::ghost("open-sidebar")
                         .no_drag()
@@ -2059,6 +2123,12 @@ impl Workspace {
                 )
                 .when_some(pill, |d, p| d.child(div().ml(px(8.)).flex().child(p)))
                 .child(div().mx(px(12.)).child(divider()))
+            })
+            .when(!cfg!(target_os = "macos") && win_div_a > 0.01, |d| {
+                d.child(
+                    div().absolute().left(px(theme::TRAFFIC_LIGHTS_W + 4. + 28. + 12. - self.docked_vis_w)).top_0().bottom_0()
+                        .flex().items_center().opacity(win_div_a).child(divider()),
+                )
             })
             .child(
                 div()
@@ -2105,10 +2175,16 @@ impl Workspace {
                     .h(px(HEADER_ACTIONS_H)).flex_none()
                     .flex()
                     .items_center()
-                    .child(
-                        // Straight to a new document: no 新建 menu, as 导入 is rare.
-                        seg("doc-new", "plus").tip(crate::settings::tr("新建文档", "New document"), None).on_click(cx.listener(|w, _, window, cx| w.new_doc(window, cx))),
-                    )
+                    .child({
+                        let cur_meta = self.current.as_deref().and_then(|id| self.entries.iter().find(|e| e.id == id)).map(|e| &e.meta);
+                        let tip = match cur_meta.map(|m| (m.kind, m.markdown)) {
+                            Some((crate::store::DocKind::Board, _)) => crate::settings::tr("新建画板", "New whiteboard"),
+                            Some((crate::store::DocKind::Table, _)) => crate::settings::tr("新建数据库", "New database"),
+                            Some((_, true)) => crate::settings::tr("新建 Markdown", "New Markdown"),
+                            _ => crate::settings::tr("新建文档", "New document"),
+                        };
+                        seg("doc-new", "plus").tip(tip, None).on_click(cx.listener(|w, _, window, cx| w.new_same_kind(window, cx)))
+                    })
                     .child(
                         seg("doc-search", "search")
                             .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), TipSide::Below)
@@ -2173,7 +2249,6 @@ impl Render for Workspace {
         if let (Some(id), Some(ed)) = (&self.current, &self.editor) && ed.read(cx).table_file && let Some(p) = self.store.file_path(id) { ed.update(cx, |e, cx| e.table_file_at(&p, cx)); }
         // Full screen: the sidebar is solid (`Theme::window`) and the native glass stays hidden.
         crate::theme::set_fullscreen(window.is_fullscreen());
-        self.native_sidebar.sync(if self.sidebar_open && !crate::theme::fullscreen() { self.sidebar_w(window) } else { 0. }, window);
         // The pane keeps its minimum beside the sidebar: opening the sidebar in
         // a narrow window widens the window rather than squeezing the note, and
         // narrowing the window below that (half-screen snapping) hides the
@@ -2189,25 +2264,136 @@ impl Render for Workspace {
         let keyboard = f32::from(insets.ime.bottom);
         if keyboard > self.keyboard_inset + 0.5 && let Some(ed) = &self.editor { ed.update(cx, |e, cx| { e.autoscroll = true; cx.notify(); }); }
         self.keyboard_inset = keyboard;
-        if self.widen_from.is_some_and(|w| (w - vw).abs() > 0.5) { self.widen_from = None; }
-        // The web build's window is the page: never resized from here.
-        // Opened by hand: no longer waiting to come back by itself.
-        if self.sidebar_open { self.sidebar_auto_hidden = false; }
-        if !window.is_fullscreen() && !cfg!(target_family = "wasm") {
-            let need = DOC_MIN_W + self.sidebar_w(window);
-            if self.sidebar_open && vw < need - 0.5 {
-                if !self.sidebar_was_open { window.resize(size(px(need), vs.height)); self.widen_from = Some(vw); }
-                else if self.widen_from.is_none() { self.sidebar_open = false; self.sidebar_auto_hidden = true; }
-            } else if self.sidebar_auto_hidden && vw >= need - 0.5 {
+        // Narrow window: dragging below `need` hides a docked sidebar; opening
+        // the sidebar while narrow floats it as a drawer over the page instead
+        // of resizing the window. Widening back docks it again.
+        let full_sidebar_w = self.sidebar_w(window);
+        let need = DOC_MIN_W + full_sidebar_w - 0.5;
+        let narrow = !window.is_fullscreen() && vw < if self.sidebar_auto_hidden || self.sidebar_overlay { need + 16. } else { need };
+        if narrow {
+            if self.sidebar_open && !self.sidebar_overlay {
+                if !self.sidebar_was_open { self.sidebar_overlay = true; }
+                else { self.sidebar_open = false; self.sidebar_auto_hidden = true; }
+            }
+        } else {
+            if self.sidebar_overlay {
+                self.sidebar_overlay = false;
+            }
+            if self.sidebar_open {
+                self.sidebar_auto_hidden = false;
+            } else if self.sidebar_auto_hidden {
                 self.sidebar_open = true;
                 self.sidebar_auto_hidden = false;
             }
         }
         self.sidebar_was_open = self.sidebar_open;
+        let now = web_time::Instant::now();
+        let dt = self.sidebar_anim_at.replace(now).map_or(0., |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
+        let target = if self.sidebar_open { 1. } else { 0. };
+        self.sidebar_anim.to = target;
+        if crate::settings::motion_high() {
+            if self.sidebar_anim.step(dt) { window.request_animation_frame(); }
+            else { self.sidebar_anim_at = None; }
+        } else {
+            self.sidebar_anim.p = target;
+            self.sidebar_anim.v = 0.;
+            self.sidebar_anim_at = None;
+        }
+        let sidebar_t = self.sidebar_anim.unit();
+        let sidebar_vis_w = full_sidebar_w * sidebar_t;
+        if !self.sidebar_open && sidebar_vis_w <= 0.5 { self.sidebar_overlay = false; }
+        let docked_vis_w = if self.sidebar_overlay { 0. } else { sidebar_vis_w };
+        self.docked_vis_w = docked_vis_w;
+        self.native_sidebar.sync(if docked_vis_w > 0.5 && !crate::theme::fullscreen() { docked_vis_w } else { 0. }, window);
+        if matches!(self.view, View::Settings | View::Trash) {
+            if sidebar_vis_w <= 0.5 { self.settings_hover = None; }
+            let idx = crate::settings::nav_index((self.view == View::Settings).then_some(self.settings_page));
+            let row_y = idx as f32 * (crate::sidebar::ROW_H + crate::sidebar::ROW_GAP);
+            let switched = self.settings_nav_idx.is_some_and(|prev| prev != idx);
+            if self.settings_nav_idx.is_none() {
+                self.settings_nav_y = crate::sidebar_drag::Spring::new([row_y]);
+                self.settings_page_anim.p = 1.;
+                self.settings_page_anim.v = 0.;
+                self.settings_page_anim.to = 1.;
+            }
+            self.settings_nav_idx = Some(idx);
+            self.settings_nav_y.target = [row_y];
+            if crate::settings::motion_high() {
+                if switched {
+                    self.settings_page_anim.p = 0.;
+                    self.settings_page_anim.v = 0.;
+                    self.settings_page_anim.to = 1.;
+                }
+                let sdt = self.settings_anim_at.replace(now).map_or(0., |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
+                let mut moving = self.settings_nav_y.step(sdt) | self.settings_page_anim.step(sdt);
+                let any_hover = self.settings_hover.is_some_and(|h| h != idx);
+                for (i, fx) in self.settings_hover_fx.iter_mut().enumerate() {
+                    let want = if self.settings_hover == Some(i) && i != idx { 1. } else { 0. };
+                    if (fx.to - want).abs() > 0.001 {
+                        fx.retune(if want > 0.5 { crate::sidebar_drag::HOVER_IN } else if any_hover { crate::sidebar_drag::HOVER_SWITCH } else { crate::sidebar_drag::HOVER_OUT });
+                        fx.to = want;
+                    }
+                    moving |= fx.step(sdt);
+                }
+                if moving { window.request_animation_frame(); }
+                else { self.settings_anim_at = None; }
+            } else {
+                self.settings_nav_y.p = [row_y];
+                self.settings_nav_y.v = [0.];
+                for fx in &mut self.settings_hover_fx { fx.p = 0.; fx.v = 0.; fx.to = 0.; }
+                self.settings_page_anim.p = 1.;
+                self.settings_page_anim.v = 0.;
+                self.settings_page_anim.to = 1.;
+                self.settings_anim_at = None;
+            }
+        } else {
+            self.settings_nav_idx = None;
+            self.settings_hover = None;
+            for fx in &mut self.settings_hover_fx { fx.p = 0.; fx.v = 0.; fx.to = 0.; }
+            self.settings_anim_at = None;
+        }
         self.sync_focus(window, cx);
-        let sidebar = if self.sidebar_open { Some(if matches!(self.view, View::Settings | View::Trash) { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
+        let sidebar_body = (sidebar_vis_w > 0.5).then(|| {
+            if matches!(self.view, View::Settings | View::Trash) { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }
+        });
+        let (sidebar, sidebar_drawer) = match sidebar_body {
+            Some(inner) if self.sidebar_overlay => (
+                None,
+                Some(
+                    deferred(
+                        div().id("sidebar-drawer-scrim").absolute().inset_0().overflow_hidden().flex()
+                            .bg(gpui::black().opacity(0.08 * sidebar_t))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|w, _, _, cx| { w.sidebar_open = false; cx.notify(); }))
+                            .child(
+                                div().id("sidebar-drawer").w(px(full_sidebar_w)).h_full().flex_none()
+                                    .ml(px(sidebar_vis_w - full_sidebar_w))
+                                    .pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom }))
+                                    .bg(Theme::window())
+                                    .rounded_r(px(crate::design::geo().card_r))
+                                    .border_r_1().border_color(crate::design::color::border().opacity(sidebar_t))
+                                    .shadow(crate::design::shadow::popover().into_iter().map(|mut s| { s.color.a *= sidebar_t; s }).collect::<Vec<_>>())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(inner),
+                            ),
+                    )
+                    .with_priority(2)
+                    .into_any_element(),
+                ),
+            ),
+            Some(inner) => (
+                Some(if sidebar_t >= 0.999 {
+                    inner
+                } else {
+                    div().w(px(sidebar_vis_w)).h_full().flex_none().overflow_hidden().flex().justify_end()
+                        .child(div().w(px(full_sidebar_w)).h_full().flex_none().opacity(sidebar_t).child(inner))
+                        .into_any_element()
+                }),
+                None,
+            ),
+            None => (None, None),
+        };
         let row_menu = self.render_row_menu(window, cx);
-        let resize = self.sidebar_open.then(|| self.render_resize_handle(window, cx));
+        let resize = (!self.sidebar_overlay && self.sidebar_open && sidebar_t >= 0.999).then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(cx);
         let card_drag_overlay = self.render_card_drag_overlay(window, cx);
@@ -2237,7 +2423,7 @@ impl Render for Workspace {
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, cx).into_any_element() })
+                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { self.top_bar(f32::from(window.viewport_size().width) - docked_vis_w, cx).into_any_element() })
                 .children(self.render_history_banner(cx))
                 .child(
                     div()
@@ -2338,9 +2524,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &crate::focus::ToggleFocus, window, cx| w.toggle_focus(window, cx)))
             .on_action(cx.listener(|w, _: &ToggleSidebar, window, cx| {
                 // 专注模式 has no sidebar: asking for it leaves, with the sidebar shown
-                if w.focus_mode.on() { w.leave_focus(window, cx); w.set_sidebar(true, cx); return; }
+                if w.focus_mode.on() { w.leave_focus(window, cx); w.sidebar_was_open = false; w.set_sidebar(true, cx); return; }
                 let open = !w.sidebar_open;
-                w.set_sidebar(open, cx);
+                if w.sidebar_overlay || w.sidebar_auto_hidden { w.sidebar_open = open; cx.notify(); } else { w.set_sidebar(open, cx); }
             }))
             .on_action(cx.listener(|w, _: &FindInDoc, window, cx| w.find_in_doc(false, window, cx)))
             .on_action(cx.listener(|w, _: &ReplaceInDoc, window, cx| {
@@ -2365,8 +2551,30 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
-                // Esc leaves 设置 (unless its filter field has the caret).
-                if ev.keystroke.key == "escape" && w.view == View::Settings && !w.settings_filter.read(cx).is_focused(window) {
+                if ev.keystroke.key == "escape" && w.sidebar_overlay && w.sidebar_open {
+                    if w.row_menu.is_some() || w.create_menu.is_some() {
+                        w.row_menu = None;
+                        w.create_menu = None;
+                    } else {
+                        w.sidebar_open = false;
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                if ev.keystroke.key == "escape" && (w.trash_days_menu || w.trash_menu.is_some()) {
+                    w.trash_days_menu = false;
+                    w.trash_menu = None;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                // Esc leaves 设置 / 回收站 (unless its filter field has the caret).
+                if ev.keystroke.key == "escape"
+                    && w.confirm.is_none()
+                    && ((w.view == View::Settings && (w.settings_page != crate::settings::Page::Shortcuts || !w.settings_filter.read(cx).is_focused(window)))
+                        || (w.view == View::Trash && (w.trash.is_empty() || !w.trash_filter.read(cx).is_focused(window))))
+                {
                     w.close_settings(cx);
                     cx.stop_propagation();
                     return;
@@ -2387,6 +2595,17 @@ impl Render for Workspace {
             // the action on its way down while a menu is open (a switch row keeps the menu open, so
             // Esc is how it goes).
             .capture_action(cx.listener(|w, _: &crate::editor::keymap::Escape, _, cx| {
+                if w.sidebar_overlay && w.sidebar_open {
+                    if w.row_menu.is_some() || w.create_menu.is_some() {
+                        w.row_menu = None;
+                        w.create_menu = None;
+                    } else {
+                        w.sidebar_open = false;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if w.doc_menu || w.mode_menu {
                     w.mode_menu = false;
                     w.doc_menu = false;
@@ -2429,6 +2648,24 @@ impl Render for Workspace {
                     cx.notify();
                     return;
                 }
+                if ev.keystroke.key == "escape" && (w.trash_days_menu || w.trash_menu.is_some()) {
+                    w.trash_days_menu = false;
+                    w.trash_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if ev.keystroke.key == "escape" && w.sidebar_overlay && w.sidebar_open && !w.search_open && w.rename.is_none() {
+                    if w.row_menu.is_some() || w.create_menu.is_some() {
+                        w.row_menu = None;
+                        w.create_menu = None;
+                    } else {
+                        w.sidebar_open = false;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 // 专注模式: Esc leaves (the editor, when it has the caret, after its own uses of Esc)
                 if ev.keystroke.key == "escape" && w.focus_mode.on() && !w.search_open && !w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) {
                     w.leave_focus(window, cx); cx.stop_propagation(); return;
@@ -2451,8 +2688,20 @@ impl Render for Workspace {
             .children(sidebar.map(|s| if inset_top + inset_bottom > 0. { div().flex_none().h_full().pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s }))
             .child(note)
             .children(resize)
+            .children(sidebar_drawer)
+            // Windows / Linux: one window-pinned sidebar toggle at top-left so it never duplicates or jumps mid-animation.
+            .children((!cfg!(target_os = "macos") && !self.focus_mode.on()).then(|| {
+                let open = self.sidebar_open;
+                deferred(
+                    div().absolute().left(px(theme::TRAFFIC_LIGHTS_W + 4.)).top(px(inset_top)).h(px(HEADER_H)).flex().items_center()
+                        .child(crate::ui::header_icon("sidebar-toggle-pinned", "sidebar")
+                            .tip(if open { crate::settings::tr("收起侧栏", "Hide sidebar") } else { crate::settings::tr("展开侧栏", "Show sidebar") }, Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
+                            .on_click(cx.listener(|w, _, _, cx| { let open = !w.sidebar_open; if w.sidebar_overlay || w.sidebar_auto_hidden { w.sidebar_open = open; cx.notify(); } else { w.set_sidebar(open, cx); } }))),
+                )
+                .with_priority(2)
+            }))
             // 专注模式: the caption buttons come and go with the top strip
-            .children(crate::ui::window_controls(window).and_then(|c| if !self.focus_mode.on() { Some(c) } else { let o = self.focus_mode.opacity(); (o > 0.).then(|| c.opacity(o)) }))
+            .children(crate::ui::window_controls(window).and_then(|c| if !self.focus_mode.on() { Some(c) } else { let o = self.focus_mode.opacity(); (o > 0.).then(|| c.opacity(o)) }).map(|c| deferred(c).with_priority(2)))
             .children(row_menu)
             .children(doc_menu)
             .children(mode_menu)

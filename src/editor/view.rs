@@ -298,6 +298,17 @@ pub struct Editor {
     /// Heading just clicked in the catalogue.
     pub(super) cat_jump: Option<BlockId>,
     pub(super) cat_scroll: UniformListScrollHandle,
+    pub(super) cat_anim: crate::sidebar_drag::Fade,
+    pub(super) cat_anim_at: Option<web_time::Instant>,
+    pub(super) cat_was_floating: bool,
+    pub(super) cat_pinned_w: f32,
+    pub(super) cat_float_anim: crate::sidebar_drag::Fade,
+    pub(super) cat_pill_y: crate::sidebar_drag::Spring<3>,
+    pub(super) cat_pill_init: bool,
+    pub(super) cat_pill_at: Option<web_time::Instant>,
+    pub(super) cat_hover: Option<BlockId>,
+    pub(super) cat_hover_fx: std::collections::HashMap<BlockId, crate::sidebar_drag::Fade>,
+    pub(super) cat_hover_at: Option<web_time::Instant>,
     /// The outline's scrollbar (the shared one).
     pub(super) cat_bar: Rc<crate::design::ScrollBar>,
     pub(super) scrollbar: Rc<super::scrollbar::Scrollbar>,
@@ -548,6 +559,17 @@ impl Editor {
             cat_seen: ((usize::MAX, 0), TITLE),
             cat_jump: None,
             cat_scroll: UniformListScrollHandle::new(),
+            cat_anim: crate::sidebar_drag::Fade::new(0., 380., 39.),
+            cat_anim_at: None,
+            cat_was_floating: false,
+            cat_pinned_w: 0.,
+            cat_float_anim: crate::sidebar_drag::Fade::new(0., 380., 39.),
+            cat_pill_y: crate::sidebar_drag::Spring::new([0., 0., 0.]),
+            cat_pill_init: false,
+            cat_pill_at: None,
+            cat_hover: None,
+            cat_hover_fx: Default::default(),
+            cat_hover_at: None,
             cat_bar: Default::default(),
             scrollbar: Rc::default(),
             gap_hover: None,
@@ -721,7 +743,11 @@ impl Editor {
     /// user scrolled it until the caret moves again.
     pub(super) fn wheel_stops_glide(&mut self) {
         self.tw_centred = false;
-        if self.glide.take().is_some() && matches!(self.reveal, Some((super::render::Reveal::Caret, _))) {
+        self.cat_jump = None;
+        if matches!(self.reveal, Some((super::render::Reveal::Block(_), _))) {
+            self.reveal = None;
+            self.glide = None;
+        } else if self.glide.take().is_some() && matches!(self.reveal, Some((super::render::Reveal::Caret, _))) {
             self.reveal = None;
         }
     }

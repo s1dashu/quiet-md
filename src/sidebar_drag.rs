@@ -100,13 +100,14 @@ impl Fade {
         if (self.p - self.to).abs() < 0.002 && self.v.abs() < 0.02 { self.p = self.to; self.v = 0.; false } else { true }
     }
     pub(crate) fn unit(&self) -> f32 { self.p.clamp(0., 1.) }
+    pub(crate) fn retune(&mut self, (k, c): (f32, f32)) { self.k = k; self.c = c; }
 }
 
 const SHOW: Fade = Fade::new(1., 260., 30.);
-const HOVER_IN: (f32, f32) = (1100., 66.);
-const HOVER_OUT: (f32, f32) = (300., 35.);
+pub(crate) const HOVER_IN: (f32, f32) = (1100., 66.);
+pub(crate) const HOVER_OUT: (f32, f32) = (300., 35.);
 /// The row the pointer just left for another one: gone in about 80 ms.
-const HOVER_SWITCH: (f32, f32) = (2500., 100.);
+pub(crate) const HOVER_SWITCH: (f32, f32) = (2500., 100.);
 pub(crate) const QUICK: Fade = Fade::new(0., 520., 46.);
 const VANISH: Fade = Fade::new(0., 900., 60.);
 
@@ -759,7 +760,14 @@ impl Workspace {
         let picked = pick.filter(|id| dragged.as_ref() != Some(id)).and_then(|id| position(id.as_str()).map(|i| (id, drawn[i])));
         match (picked, &mut fd.pill) {
             (Some((id, p)), Some(pill)) => {
-                if pill.id != id && high { pill.travel = true; }
+                if pill.id != id && high {
+                    pill.travel = true;
+                    let dy = p[1] - pill.pos.p[1];
+                    if dy.abs() > 240. {
+                        pill.pos.p[1] = p[1] - dy.signum() * 240.;
+                        pill.pos.v[1] = 0.;
+                    }
+                }
                 pill.id = id; pill.pos.target = p;
                 if !pill.travel { pill.pos.p = p; pill.pos.v = [0.; 3]; }
             }
@@ -893,7 +901,7 @@ impl Workspace {
                 } else { vec![id.to_string()] };
                 // Unfolded again: what was opened in it moves to its latest visit (`HELD`).
                 for f in folders { if opening { crate::folder_page::release_visits(Some(&f)); self.expanded.insert(f); } else { self.expanded.remove(&f); } }
-            } else if !self.open_folder(id, window, cx) { return; }
+            } else { if !self.open_folder(id, window, cx) { return; } self.close_sidebar_overlay(); }
             self.folder_drag.kick(id, 3.5);
             cx.notify();
         } else { self.open(id, window, cx); }

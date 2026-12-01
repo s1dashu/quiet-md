@@ -1,7 +1,7 @@
 use gpui::*;
 use gpui::prelude::FluentBuilder;
 use std::collections::BTreeMap;
-use crate::{app::Workspace, settings::tr, theme::Theme};
+use crate::{app::Workspace, design::{color, geo}, settings::tr};
 
 pub struct Shortcuts { base: Vec<KeyBinding>, custom: BTreeMap<String, String> }
 impl Global for Shortcuts {}
@@ -522,11 +522,12 @@ impl Workspace {
         let key = self.shortcut_strokes.join(" ");
         let id = self.shortcut_recording.as_deref().unwrap_or("");
         let replaced = conflicts(cx.global::<Shortcuts>(), id, &key).iter().map(|n| label(n).unwrap_or(n).to_string()).collect::<Vec<_>>();
+        let g = geo();
         div().flex().flex_col().gap(px(6.)).py(px(6.))
-            .child(div().text_size(px(12.)).text_color(Theme::text_caption()).child(if is_global(id) {
+            .child(div().text_size(px(g.text_xs)).text_color(color::muted_foreground()).child(if is_global(id) {
                 tr("按下组合键，回车保存 · Esc 取消 · 退格重录", "Press a shortcut, Enter to save · Esc to cancel · Backspace to edit")
             } else { tr("连续输入最多四组，回车保存 · Esc 取消 · 退格修改", "Record up to four strokes, Enter to save · Esc to cancel · Backspace to edit") }))
-            .when(!replaced.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(Theme::text_caption()).child(format!("{}{}", tr("保存后将取消以下快捷键绑定：", "Saving will unbind: "), replaced.join("、")))))
+            .when(!replaced.is_empty(), |d| d.child(div().text_size(px(g.text_xs)).text_color(color::muted_foreground()).child(format!("{}{}", tr("保存后将取消以下快捷键绑定：", "Saving will unbind: "), replaced.join("、")))))
             .child(div().flex().gap(px(8.))
                 .when(!key.is_empty(), |d| d.child(crate::settings::link_button("shortcut-save", tr("保存", "Save")).on_click(cx.listener(|w, _, _, cx| w.save_recorded_shortcut(cx)))))
                 .child(crate::settings::link_button("shortcut-cancel", tr("取消", "Cancel")).on_click(cx.listener(|w, _, _, cx| { w.cancel_shortcut_recording(cx); cx.notify(); }))))
@@ -546,6 +547,7 @@ impl Workspace {
     }
 
     pub(crate) fn shortcut_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let g_tok = geo();
         let q = self.settings_filter.read(cx).text.trim().to_lowercase();
         let customized = cx.try_global::<Shortcuts>().map(|s| s.custom.keys().filter(|k| !is_global(k)).cloned().collect::<Vec<_>>()).unwrap_or_default();
         let mut groups: Vec<Vec<AnyElement>> = (0..GROUPS.len()).map(|_| vec![]).collect();
@@ -559,14 +561,14 @@ impl Workspace {
             let shown_key = if recording { self.shortcut_strokes.join(" ") } else { key.clone() };
             groups[g].push(div().group("shortcut-row").w_full().px(px(16.)).py(px(7.)).flex().flex_col().gap(px(2.))
                 .child(div().w_full().min_h(px(28.)).flex().items_center().gap(px(12.))
-                    .child(div().flex_1().min_w_0().text_size(px(13.)).line_height(px(20.)).child(title))
+                    .child(div().flex_1().min_w_0().text_size(px(g_tok.text)).line_height(px(g_tok.text * 1.375)).text_color(color::foreground()).child(title))
                     .when(is_custom && !recording, |d| d.child(crate::settings::link_button(SharedString::from(format!("reset-{reset}")), tr("恢复默认", "Reset"))
                         .on_click(cx.listener(move |w, _, _, cx| w.reset_shortcut(&reset, cx)))))
                     .when(!recording && !key.is_empty(), |d| d.child(clear_button(SharedString::from(format!("clear-{clear}"))).on_click(cx.listener(move |w, _, _, cx| w.clear_shortcut(&clear, cx)))))
                     .child(crate::settings::keycap(SharedString::from(id.clone()), &shown_key, recording)
                         .on_click(cx.listener(move |w, _, window, cx| w.start_recording(&rec, window, cx)))))
                 .when(recording, |d| d.child(self.shortcut_recorder(cx)))
-                .children(error.map(|e| div().text_size(px(12.)).line_height(px(17.)).text_color(Theme::danger()).child(e)))
+                .children(error.map(|e| div().text_size(px(g_tok.text_xs)).line_height(px(g_tok.text_xs * 1.4)).text_color(color::destructive()).child(e)))
                 .into_any_element());
         }
         let empty = groups.iter().all(|g| g.is_empty());
@@ -584,12 +586,12 @@ impl Workspace {
                 .or_else(|| (!key.is_empty()).then(|| crate::quick_note::hotkey_error(n)).flatten());
             div().group("shortcut-row").w_full().px(px(16.)).py(px(7.)).flex().flex_col().gap(px(2.))
                 .child(div().w_full().min_h(px(28.)).flex().items_center().gap(px(12.))
-                    .child(div().flex_1().min_w_0().text_size(px(13.)).line_height(px(20.)).child(title))
+                    .child(div().flex_1().min_w_0().text_size(px(g_tok.text)).line_height(px(g_tok.text * 1.375)).text_color(color::foreground()).child(title))
                     .when(key != default && !recording, |d| d.child(crate::settings::link_button(SharedString::from(format!("{id}-reset")), tr("恢复默认", "Reset")).on_click(cx.listener(move |w, _, _, cx| w.reset_shortcut(id, cx)))))
                     .when(!recording && !key.is_empty(), |d| d.child(clear_button(SharedString::from(format!("{id}-clear"))).on_click(cx.listener(move |w, _, _, cx| w.clear_shortcut(id, cx)))))
                     .child(crate::settings::keycap(SharedString::from(format!("{id}-key")), &if recording { self.shortcut_strokes.join(" ") } else { key }, recording).on_click(cx.listener(move |w, _, window, cx| w.start_recording(id, window, cx)))))
                 .when(recording, |d| d.child(self.shortcut_recorder(cx)))
-                .children(error.map(|e| div().text_size(px(12.)).line_height(px(17.)).text_color(Theme::danger()).child(e)))
+                .children(error.map(|e| div().text_size(px(g_tok.text_xs)).line_height(px(g_tok.text_xs * 1.4)).text_color(color::destructive()).child(e)))
                 .into_any_element()
         };
         let global_group = crate::settings::group("shortcuts-global", Some(tr("全局", "Global")), vec![
@@ -597,9 +599,9 @@ impl Workspace {
             global_row(LAST_ID, 2, tr("打开上次使用的文档", "Open last used document"), last, LAST_DEFAULT, cx),
         ]);
         div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
-            .children(general_error.map(|e| div().px(px(4.)).text_size(px(12.)).line_height(px(18.)).text_color(Theme::danger()).child(e)))
+            .children(general_error.map(|e| div().px(px(4.)).text_size(px(g_tok.text_xs)).line_height(px(g_tok.text_xs * 1.5)).text_color(color::destructive()).child(e)))
             .when(show_global, |d| d.child(global_group))
-            .when(empty, |d| d.child(div().py(px(40.)).flex().justify_center().text_size(px(13.)).text_color(Theme::text_caption()).child(tr("没有匹配的快捷键", "No matching shortcuts"))))
+            .when(empty, |d| d.child(div().py(px(40.)).flex().justify_center().text_size(px(g_tok.text)).text_color(color::muted_foreground()).child(tr("没有匹配的快捷键", "No matching shortcuts"))))
             .children(groups.into_iter().enumerate().filter(|(_, rows)| !rows.is_empty()).map(|(g, rows)| crate::settings::group(("shortcuts-group", g), Some(tr(GROUPS[g].0, GROUPS[g].1)), rows)))
             .into_any_element()
     }

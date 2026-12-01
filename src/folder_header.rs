@@ -15,7 +15,7 @@ pub(crate) const TB_MORE: &str = "tb-more";
 
 impl Workspace {
     fn main_w(&self, window: &Window) -> f32 {
-        f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }
+        f32::from(window.viewport_size().width) - if self.sidebar_docked() { self.sidebar_w(window) } else { 0. }
     }
 
     /// Folder `folder`'s header; in 批量管理 the whole row is its toolbar. Its "…" and "+" are its
@@ -49,14 +49,19 @@ impl Workspace {
         // its "+", last and in sight: the 新建 menu every "+" opens, 导入 at its end (`render_create_menu`)
         let primary = {
             let parent = Some(folder.to_string());
-            let open = self.create_menu.as_ref().is_some_and(|(_, pos)| self.folder_page.anchor("create-folder").is_some_and(|b| hang(b, Align::End, None).0 == *pos));
+            let open = self.create_menu.as_ref().is_some_and(|(_, _, c)| matches!(c, Anchor::TopRight | Anchor::BottomRight));
             icon_btn("folder-new", "plus").relative().selected(open).child(self.folder_page.track("create-folder"))
                 .when(!open, |d| d.tip(tr("新建", "New"), Some(crate::shortcuts::hint("workspace::NewDoc", "⌘ + N"))))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| { let Some(b) = w.folder_page.anchor("create-folder") else { return }; let pos = hang(b, Align::End, None).0; w.create_menu = if w.create_menu.is_some() { None } else { Some((parent.clone(), pos)) }; cx.notify(); }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| {
+                    cx.stop_propagation();
+                    let Some(b) = w.folder_page.anchor("create-folder") else { return };
+                    let (pos, corner) = hang(b, Align::End, None);
+                    w.create_menu = if open { None } else { Some((parent.clone(), pos, corner)) };
+                    cx.notify();
+                }))
         };
         let right = div().relative().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
-            .child(primary).child(display).child(search).child(more).child(self.folder_page.track("tb-right"));
+            .child(display).child(primary).child(search).child(more).child(self.folder_page.track("tb-right"));
         crate::trash::page_header_with(self, left, 18., cx).child(div().w(px(16.)).flex_none()).child(right).into_any_element()
     }
 
