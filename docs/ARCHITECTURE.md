@@ -149,6 +149,7 @@ Whiteboard and history modules in core:
 | `folder_page.rs` (with `folder_header.rs`, `thumb_style.rs`, `thumb_text.rs`) / `folder_card.rs` / `trash.rs` | A folder's page (header, cards or list, thumbnails), its folder cards and dragging into them, and the trash |
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |
+| `focus.rs` / `side.rs` | 专注模式 (the document alone in its window) and 在右侧打开: a second document beside the page, read-only (docs/design/FOCUS_MODE.md, docs/design/SIDE_PANE.md) |
 | `theme.rs` | `craft` scale, semantic `Theme::*` colors, named display colors, type scale and note panel dimensions |
 | `design/` | Quiet's design system (shadcn/ui: Nova's colours, Vega's geometry). `mod.rs` holds the tokens (neutral ramp, semantic colours with light and dark values, option colours, radii, sizes, type, the shadows' elevation ladder); `button`, `menu`, `field`, `control`, `badge`, `dialog`, `card`, `toast` (each window's stack of toasts) the components, all shown live in the 组件库 panel (`gallery/`, `quiet_md --components`). Used across the app's controls, menus and dialogs (`table/style.rs` forwards to it for the 数据库) |
 | `ui.rs` / `input.rs` | Shared menu shells and rows, white pill buttons, hints and single-line input |

@@ -327,8 +327,8 @@ pub enum Confirm {
     EmptyTrash,
     /// 设置 › 文档库 → 清理未使用资源: the sweep's file names and sizes (#237).
     RemoveUnused(Vec<(String, u64)>),
-    /// 隐藏引用列表 (with 不再提示) / 显示引用列表.
-    Refs { show: bool, no_ask: bool },
+    /// 隐藏引用列表 (with 不再提示) / 显示引用列表; `id`: the document, when not the page's.
+    Refs { show: bool, no_ask: bool, id: Option<String> },
     /// The open document could not be written before it was to be replaced
     /// (another document, 新建, 退出): 重试 / 放弃修改, then carry on.
     SaveFailed,
@@ -443,6 +443,10 @@ pub struct Workspace {
     pub on_top: bool,
     /// 专注模式 (the 「…」 menu, ⌘.): the document alone in the window; not remembered.
     pub focus_mode: crate::focus::Focus,
+    /// 在右侧打开 (`side.rs`): the document beside the page, and the width its pane was dragged
+    /// to (None: its share of the note).
+    pub(crate) side: Option<crate::side::Side>,
+    pub(crate) side_width: Option<f32>,
     /// Last-frame bounds of the open submenu (clicks there keep the menu open).
     pub doc_sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub doc_info: Option<DocInfo>,
@@ -765,6 +769,8 @@ impl Workspace {
             doc_menu: false,
             on_top: false,
             focus_mode: Default::default(),
+            side: None,
+            side_width: None,
             doc_sub: None,
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
@@ -1102,7 +1108,7 @@ impl Workspace {
             EditorEvent::OpenFile(path) => this.open_in_own_window(path, window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
-            EditorEvent::HideRefs => this.ask_refs(false, cx),
+            EditorEvent::HideRefs => this.ask_refs(false, None, cx),
             // from inside the editor's own update: leave once that finishes
             EditorEvent::FocusEscape => cx.defer_in(window, |w, window, cx| w.leave_focus(window, cx)),
             EditorEvent::HistoryEscape => {
@@ -1162,6 +1168,7 @@ impl Workspace {
         self.schedule_view_state(cx);
         if let Some(previous) = &self.current
             && self.document_peers(previous, window, cx).is_empty() { self.store.forget_loaded(previous); }
+        let left = self.current.clone();
         self.editor = Some(editor);
         self.current = Some(id.to_string());
         // Pasted images, 数据库 and 画板 belong to this document's top-level folder, and it has its own look.
@@ -1176,6 +1183,8 @@ impl Workspace {
         self.doc_menu = false;
         self.doc_sub = None;
         self.mode_menu = false;
+        // The pane showed this document: the page's goes to the pane (`side.rs`).
+        self.follow_side(left, id, window, cx);
         cx.notify();
         true
     }
@@ -1299,6 +1308,8 @@ impl Workspace {
                     w.editor = None;
                     w.editor_sub = None;
                 }
+                // The pane's document went with them.
+                if w.side.as_ref().is_some_and(|s| done.deleted.contains(&s.id)) { w.drop_side(cx); }
                 w.sync_peers(cx, &listed.entries, Some(&listed.trash));
                 w.entries.set(listed.entries); w.trash = listed.trash;
                 if w.folder_current.as_ref().is_some_and(|id| done.deleted.contains(id)) {
@@ -1846,7 +1857,7 @@ impl Workspace {
     }
 
     /// A 反向引用 line: open that document at its `ordinal`th block.
-    fn open_at(&mut self, id: &str, ordinal: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_at(&mut self, id: &str, ordinal: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !self.try_open(id, window, cx) {
             return;
         }
@@ -1866,17 +1877,18 @@ impl Workspace {
         });
     }
 
-    /// 隐藏引用列表 / 显示引用列表: confirm first (hiding can skip it with 不再提示).
-    pub(crate) fn ask_refs(&mut self, show: bool, cx: &mut Context<Self>) {
+    /// 隐藏引用列表 / 显示引用列表: confirm first (hiding can skip it with 不再提示). `id`: the
+    /// document, when it is not the page's (the one 在右侧打开).
+    pub(crate) fn ask_refs(&mut self, show: bool, id: Option<String>, cx: &mut Context<Self>) {
         if !show && self.store.settings().refs_hide_no_ask {
-            return self.set_refs_hidden(true, cx);
+            return self.set_refs_hidden(id, true, cx);
         }
-        self.confirm = Some(Confirm::Refs { show, no_ask: false });
+        self.confirm = Some(Confirm::Refs { show, no_ask: false, id });
         cx.notify();
     }
 
-    pub(crate) fn set_refs_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
-        let Some(id) = self.current.clone() else { return };
+    pub(crate) fn set_refs_hidden(&mut self, id: Option<String>, hidden: bool, cx: &mut Context<Self>) {
+        let Some(id) = id.or_else(|| self.current.clone()) else { return };
         if self.store.update_meta(&id, |m| m.refs_hidden = hidden).is_ok()
             && let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id)
         {
@@ -2160,7 +2172,7 @@ impl Render for Workspace {
         // Opened by hand: no longer waiting to come back by itself.
         if self.sidebar_open { self.sidebar_auto_hidden = false; }
         if !window.is_fullscreen() && !cfg!(target_family = "wasm") {
-            let need = DOC_MIN_W + self.sidebar_w(window);
+            let need = DOC_MIN_W + self.sidebar_w(window) + self.side_need(window);
             if self.sidebar_open && vw < need - 0.5 {
                 if !self.sidebar_was_open { window.resize(size(px(need), vs.height)); self.widen_from = Some(vw); }
                 else if self.widen_from.is_none() { self.sidebar_open = false; self.sidebar_auto_hidden = true; }
@@ -2175,6 +2187,7 @@ impl Render for Workspace {
         let row_menu = self.render_row_menu(window, cx);
         let resize = self.sidebar_open.then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
+        let side_overlay = self.render_side_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(cx);
         let card_drag_overlay = self.render_card_drag_overlay(window, cx);
         let file_drop = self.render_file_drop(window, cx);
@@ -2197,32 +2210,60 @@ impl Render for Workspace {
         let forced_update = crate::update::prompt(window, cx);
         let mode_menu = self.render_mode_menu(cx);
         let main = match self.view {
-            View::Doc => div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, cx).into_any_element() })
-                .children(self.render_history_banner(cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .child(
-                            div()
-                                .relative()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .children(self.editor.clone()),
-                        )
-                        .children(self.render_shortcuts(cx)),
-                )
-                .into_any_element(),
+            // A document shown 在右侧打开 (`side.rs`) takes a column of its own, with a header; the
+            // page's header and drawers stay over the page.
+            View::Doc => {
+                let (split, beside) = match self.side_split(window) {
+                    Some((page_w, _)) => (Some(page_w), self.render_side(cx)),
+                    None => (None, None),
+                };
+                let column = div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(if self.focus_mode.on() { self.focus_bar(cx) } else { self.top_bar(split.unwrap_or_else(|| f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }), cx).into_any_element() })
+                    .children(self.render_history_banner(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .children(self.editor.clone()),
+                            )
+                            .children(self.render_shortcuts(cx)),
+                    );
+                match split {
+                    Some(page_w) => div().relative().flex_1().min_w_0().h_full().flex()
+                        .child(column.w(px(page_w)).flex_none())
+                        .children(beside)
+                        .into_any_element(),
+                    None => column.into_any_element(),
+                }
+            }
             View::Default => self.render_empty(cx),
-            View::Folder => self.render_folder(window, cx),
+            // A pane shown 在右侧打开 stands beside a folder's page as beside a document's
+            // (`side_split`): walking the folders keeps the pane, not hidden.
+            View::Folder => {
+                let (split, beside) = match self.side_split(window) {
+                    Some((page_w, _)) => (Some(page_w), self.render_side(cx)),
+                    None => (None, None),
+                };
+                match split {
+                    Some(page_w) => div().relative().flex_1().min_w_0().h_full().flex()
+                        .child(div().h_full().flex_none().w(px(page_w)).child(self.render_folder(window, cx)))
+                        .children(beside)
+                        .into_any_element(),
+                    None => self.render_folder(window, cx),
+                }
+            }
             View::Trash => self.render_trash(cx),
             View::Settings => self.render_settings(cx),
         };
@@ -2435,6 +2476,7 @@ impl Render for Workspace {
             .children(import_apps)
             .children(search)
             .children(resize_overlay)
+            .children(side_overlay)
             .children(folder_drag_overlay)
             .when(self.file_history.busy || self.store.file_task_busy(), |d| d.child(deferred(div().id("file-history-pending").absolute().inset_0().occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

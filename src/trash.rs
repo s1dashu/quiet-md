@@ -436,13 +436,13 @@ impl Workspace {
             Confirm::Purge(id) => self.purge_doc(&id, cx),
             Confirm::EmptyTrash => self.empty_trash(cx),
             Confirm::RemoveUnused(files) => self.remove_unused_assets(files, window, cx),
-            Confirm::Refs { show, no_ask } => {
+            Confirm::Refs { show, no_ask, id } => {
                 if no_ask {
                     let mut s = self.store.settings();
                     s.refs_hide_no_ask = true;
                     let _ = self.store.save_settings(&s);
                 }
-                self.set_refs_hidden(!show, cx);
+                self.set_refs_hidden(id, !show, cx);
             }
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window, cx),
@@ -599,7 +599,7 @@ impl Workspace {
             ),
         };
         let no_ask = match c {
-            Confirm::Refs { show: false, no_ask } => Some(*no_ask),
+            Confirm::Refs { show: false, no_ask, .. } => Some(*no_ask),
             _ => None,
         };
         let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action);

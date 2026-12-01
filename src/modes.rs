@@ -126,10 +126,15 @@ impl Workspace {
 
     pub fn set_info_row(&mut self, info: crate::store::InfoRow) {
         let Some(id) = self.current.clone() else { return };
+        self.set_info_row_of(&id, info);
+    }
+
+    /// The 文档信息 row of `id`, a document not on the page too (the one 在右侧打开).
+    pub(crate) fn set_info_row_of(&mut self, id: &str, info: crate::store::InfoRow) {
         if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
             e.meta.info = info;
         }
-        let _ = self.store.update_meta(&id, |m| m.info = info);
+        let _ = self.store.update_meta(id, |m| m.info = info);
     }
 
     /// The mode menu: a native menu with two-line rows (name over a

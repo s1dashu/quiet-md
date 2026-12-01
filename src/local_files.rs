@@ -5,6 +5,7 @@
 
 use fdl_core::vfs::PathExt as _;
 use crate::app::Workspace;
+use crate::editor::view::Editor;
 use crate::settings::tr;
 use crate::ui::ToastKind;
 use gpui::*;
@@ -132,7 +133,18 @@ impl Workspace {
     /// here; any other file opens in its app, and a folder, or a file that
     /// would run a program, shows in the Finder.
     pub(crate) fn open_relative(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.current.as_deref().and_then(|id| self.store.file_path(id)) else { return };
+        self.open_relative_from(self.current.clone(), url, false, window, cx)
+    }
+
+    /// The pane's links resolve against the pane's own document, and a document opens where the
+    /// link was followed — the pane, never taking the page's document away.
+    pub(crate) fn open_relative_side(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.side.as_ref().map(|s| s.id.clone());
+        self.open_relative_from(from, url, true, window, cx)
+    }
+
+    fn open_relative_from(&mut self, from: Option<String>, url: &str, side: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = from.as_deref().and_then(|id| self.store.file_path(id)) else { return };
         // A move may have just rewritten the link on disk.
         let url = &self.follow_moved_links(cx).and_then(|m| m.get(url).cloned()).unwrap_or_else(|| url.to_string());
         let wiki = url.strip_prefix("quiet-wiki:");
@@ -168,19 +180,40 @@ impl Workspace {
         let Some(id) = id else { return };
         self.entries.set(self.store.list());
         self.sort();
-        if self.try_open(&id, window, cx) && !anchor.is_empty() && let Some(ed) = &self.editor {
-            let key = anchor.to_lowercase();
-            ed.update(cx, |e, cx| {
-                let mut found = None;
-                e.core.doc.for_each_block(|b| {
-                    if found.is_none() && matches!(b.kind, crate::model::BlockKind::Heading { .. }) {
-                        let label = b.text.text.trim().to_lowercase();
-                        if label == key || label.replace(' ', "-") == key { found = Some(b.id); }
-                    }
-                });
-                if let Some(id) = found { e.scroll_to_block(id, cx); }
-            });
+        // The pane's document: where the link was followed — the pane, a link to the page's own
+        // document opening on the page (`open_side`'s own refusals).
+        if side {
+            if self.side.as_ref().is_some_and(|s| self.store.same_file(&s.id, &id)) { self.side_scroll_anchor(&anchor, cx); return; }
+            match self.open_side(&id, window, cx) {
+                Some(true) => self.side_scroll_anchor(&anchor, cx),
+                None => self.open(&id, window, cx),
+                Some(false) => {}
+            }
+            return;
         }
+        if self.try_open(&id, window, cx) && !anchor.is_empty() && let Some(ed) = &self.editor {
+            Self::scroll_anchor(ed, &anchor, cx);
+        }
+    }
+
+    /// The pane's document to the block a `#anchor` names, when it is one of its headings.
+    fn side_scroll_anchor(&mut self, anchor: &str, cx: &mut Context<Self>) {
+        if anchor.is_empty() { return }
+        if let Some(ed) = self.side_editor() { Self::scroll_anchor(&ed, anchor, cx); }
+    }
+
+    fn scroll_anchor(ed: &Entity<Editor>, anchor: &str, cx: &mut Context<Self>) {
+        let key = anchor.to_lowercase();
+        ed.update(cx, |e, cx| {
+            let mut found = None;
+            e.core.doc.for_each_block(|b| {
+                if found.is_none() && matches!(b.kind, crate::model::BlockKind::Heading { .. }) {
+                    let label = b.text.text.trim().to_lowercase();
+                    if label == key || label.replace(' ', "-") == key { found = Some(b.id); }
+                }
+            });
+            if let Some(id) = found { e.scroll_to_block(id, cx); }
+        });
     }
 
 }

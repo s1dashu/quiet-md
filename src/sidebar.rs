@@ -14,9 +14,9 @@ use gpui::{prelude::FluentBuilder, *};
 const ROW_MENU_W: f32 = crate::design::menu_w::SM;
 const ROW_ITEM: f32 = crate::design::menu::ROW_H;
 const ROW_DIVIDER: f32 = crate::design::menu::SEP_H;
-const ROW_ITEMS: usize = 9;
+const ROW_ITEMS: usize = 10;
 const ROW_DIVIDERS: usize = 2;
-const DOWNLOAD_INDEX: usize = 5;
+const DOWNLOAD_INDEX: usize = 6;
 const DIVIDERS_BEFORE_DOWNLOAD: usize = 1;
 
 const fn row_menu_height(items: usize, dividers: usize) -> f32 {
@@ -27,8 +27,9 @@ const fn row_sub_top(menu_top: f32) -> f32 {
     menu_top + DOWNLOAD_INDEX as f32 * ROW_ITEM + DIVIDERS_BEFORE_DOWNLOAD as f32 * ROW_DIVIDER
 }
 
-const _: () = assert!(row_menu_height(ROW_ITEMS, ROW_DIVIDERS) == 313.);
-const _: () = assert!(row_sub_top(0.) == 168.5);
+// 九项 313: 在右侧打开 is the tenth row, above 下载.
+const _: () = assert!(row_menu_height(ROW_ITEMS, ROW_DIVIDERS) == 313. + ROW_ITEM);
+const _: () = assert!(row_sub_top(0.) == 168.5 + ROW_ITEM);
 
 /// Sidebar geometry (measured from the window edge), shared by the
 /// document sidebar and 设置's: selection pills start 14pt in, every row is
@@ -742,6 +743,7 @@ impl Workspace {
         let (dup, mv, path, pin, dl, ren, del) = (doc.clone(), m.id.clone(), doc.clone(), doc.clone(), doc.clone(), m.id.clone(), m.id.clone());
         let pdf = doc.clone();
         let new_window = doc.clone();
+        let (side, can_side) = (doc.clone(), self.can_open_side(&doc));
         let sub_doc = m.id.clone();
         let sub_bounds = self.row_sub_bounds.clone();
         // The row menu leaves out the cloud entries 在新标签页打开, 分享,
@@ -769,6 +771,16 @@ impl Workspace {
                         cx.defer(move |cx| crate::quick_note::open_document(Some(id), opener, cx));
                         cx.notify();
                     })),
+            )
+            .child(
+                // Read beside the page (`side.rs`); one still in iCloud opens on the page, which downloads it.
+                item("rm-side", "sidebar", crate::settings::tr("在右侧打开", "Open to the right")).disabled(!can_side)
+                    .on_hover(set_sub(false))
+                    .when(can_side, |d| d.on_click(cx.listener(move |w, _, window, cx| {
+                        w.row_menu = None;
+                        if w.open_side(&side, window, cx).is_none() { w.open(&side, window, cx); }
+                        cx.notify();
+                    }))),
             )
             .child(
                 item("rm-copy", "copy", crate::settings::text("创建副本"))

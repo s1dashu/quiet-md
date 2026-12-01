@@ -291,6 +291,28 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     eprintln!("devtools: frame {}", at.as_deref().unwrap_or("none"));
                     continue
                 }
+                // `beside <title>`: the document shown to the right of the page has that title (`none`: nothing is shown there); else stop as `showing` does.
+                "beside" => {
+                    let want = rest.trim();
+                    let shown = handle.update(cx, |root, window, cx| {
+                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let w = ws.read(cx);
+                        w.side_split(window)?;
+                        Some(crate::settings::display_title(&w.side.as_ref()?.editor.read(cx).core.doc.title.text))
+                    }).ok().flatten();
+                    if shown.as_deref().unwrap_or("none") == want { eprintln!("devtools: beside {want:?}"); continue }
+                    eprintln!("devtools: beside: wanted {want:?}, shown: {shown:?}");
+                    std::process::exit(3);
+                }
+                // `split`: logs the page's and the pane's widths (`split <page> <pane>`; `split none` without one).
+                "split" => {
+                    let at = handle.update(cx, |root, window, cx| {
+                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        ws.read(cx).side_split(window).map(|(page, pane)| format!("{} {}", page.round(), pane.round()))
+                    }).ok().flatten();
+                    eprintln!("devtools: split {}", at.as_deref().unwrap_or("none"));
+                    continue
+                }
                 // `caret`: logs where the caret's line sits on the page (`caret <y> of <height>`).
                 "caret" => {
                     let at = handle.update(cx, |root, _, cx| {

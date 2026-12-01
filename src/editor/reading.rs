@@ -23,11 +23,16 @@ impl Editor {
     }
 
     /// A change asked for while the page is read-only: 阅读模式 offers 编辑 (as the "E" key does); a
-    /// 版本历史 snapshot has no editing to switch to, only 返回当前.
+    /// 版本历史 snapshot has no editing to switch to, only 返回当前; the document 在右侧打开 is
+    /// edited on the page (`side.rs` takes the "E" key and 编辑 there the same way).
     pub(super) fn read_only_toast(&mut self, cx: &mut Context<Self>) {
         let t = if self.preview {
             crate::design::Toast::new(ToastKind::Info, crate::settings::tr("正在查看历史版本", "Viewing an earlier version"))
                 .description(crate::settings::tr("返回当前版本后可以编辑", "Return to the current version to edit"))
+        } else if self.reference {
+            let me = cx.entity().downgrade();
+            crate::design::Toast::new(ToastKind::Info, crate::settings::tr("右侧文档为只读", "The document beside the page is read-only"))
+                .action(crate::settings::tr("移到左侧编辑", "Edit it on the left"), move |_, cx| { let _ = me.update(cx, |_, cx| cx.emit(EditorEvent::Mode(false))); })
         } else {
             let me = cx.entity().downgrade();
             crate::design::Toast::new(ToastKind::Info, crate::settings::tr("当前为阅读模式", "Reading mode is on"))

@@ -195,7 +195,9 @@ impl Workspace {
         self.close_doc_menu(cx);
         // the document's text is hidden under an open board
         if self.editor.as_ref().is_some_and(|e| e.read(cx).board_open()) { return; }
-        if let Some(ed) = &self.editor {
+        // The keys in the document 在右侧打开: its find (`side.rs`).
+        let ed = self.side.as_ref().filter(|_| self.side_in_keys(window, cx)).map(|s| s.editor.clone()).or_else(|| self.editor.clone());
+        if let Some(ed) = ed {
             ed.update(cx, |e, cx| e.open_find(replace, window, cx));
         }
     }
@@ -265,7 +267,7 @@ impl Workspace {
                 Item::Refs => menu_item("dm-refs", "list", crate::settings::text("显示引用列表"), false, false)
                     .switch(refs_shown)
                     .on_hover(hover_sub(None))
-                    .on_click(cx.listener(move |w, _, _, cx| w.ask_refs(!refs_shown, cx))).into_any_element(),
+                    .on_click(cx.listener(move |w, _, _, cx| w.ask_refs(!refs_shown, None, cx))).into_any_element(),
                 Item::OnTop => menu_item("dm-on-top", crate::on_top::ICON, crate::settings::tr("窗口保持在最前", "Keep Window on Top"), false, false)
                     .switch(on_top)
                     .tip_right(crate::settings::tr("窗口会一直显示在其他应用的窗口之上", "Stays above other apps' windows"), None)

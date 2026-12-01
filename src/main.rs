@@ -57,6 +57,7 @@ mod native_header;
 mod native_header;
 mod on_top;
 mod focus;
+mod side;
 mod printing;
 mod search;
 mod siyuan;
