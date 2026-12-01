@@ -248,6 +248,9 @@ impl Writer<'_> {
                     let _ = write!(out, "<div class=\"board\">{}</div>", bd.svg_in(&crate::store::Store::active_dir()));
                 }
             }
+            BlockKind::MindMap(mm) => {
+                let _ = write!(out, "<div class=\"mindmap\">{}</div>", fdl_core::mindmap::to_svg(mm));
+            }
             BlockKind::Countdown(c) => {
                 // The add-on's face as of the export.
                 let left = c.remaining(crate::time::now_ms());

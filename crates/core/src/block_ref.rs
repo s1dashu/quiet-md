@@ -66,6 +66,7 @@ pub fn kind_name(k: &BlockKind) -> String {
         BlockKind::Countdown(_) => "countdown".into(),
         BlockKind::File(_) => "file".into(),
         BlockKind::Board(_) => "board".into(),
+        BlockKind::MindMap(_) => "mindmap".into(),
         BlockKind::DataTable(_) => "datatable".into(),
         BlockKind::Raw { tag, .. } => format!("raw:{tag}"),
     }
@@ -78,6 +79,7 @@ pub fn text_of(b: &Block) -> String {
         BlockKind::Image { caption, src, .. } => caption.clone().unwrap_or_else(|| src.clone()),
         BlockKind::File(f) => f.name.clone(),
         BlockKind::Board(bd) => bd.plain_text(),
+        BlockKind::MindMap(mm) => mm.plain_text(),
         BlockKind::DataTable(t) => t.src.clone(),
         _ => shown(&b.text),
     }

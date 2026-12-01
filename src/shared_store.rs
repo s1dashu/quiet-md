@@ -557,6 +557,7 @@ impl SharedStore {
     /// A top-level folder's own row is a folder, never a 正文: it takes no child page this way.
     pub fn can_have_children(&self, id: &str) -> bool { top_of_row(id).is_none() && self.on(id, |s| s.can_have_children(id)).unwrap_or(false) }
     pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_board_in(title, board, parent)) }
+    pub fn create_mindmap_in(&mut self, title: &str, map: &fdl_core::mindmap::MindMap, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_mindmap_in(title, map, parent)) }
     #[cfg(not(target_family = "wasm"))]
     pub fn create_table_in(&mut self, title: &str, base: &crate::table::Base, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_table_in(title, base, parent)) }
     #[cfg(target_family = "wasm")]

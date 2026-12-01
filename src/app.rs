@@ -1065,11 +1065,12 @@ impl Workspace {
             e.cat_pinned = pinned;
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             e.board_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Board);
+            e.mindmap_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::MindMap);
             e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::store::DocKind::Table);
             if let Some(m) = &meta {
                 e.created = m.created;
                 e.info = m.info;
-                if !e.board_file && !e.table_file { e.set_read_only(m.reading, cx); }
+                if !e.board_file && !e.mindmap_file && !e.table_file { e.set_read_only(m.reading, cx); }
                 // a build without 数据库 shows a table file's page as a placeholder, not to be edited
             }
             e
@@ -1149,6 +1150,7 @@ impl Workspace {
                     let _ = this.store.set_catalogue(&id, *pinned);
                 }
             }
+            EditorEvent::CardBackspaceEmpty => {}
         }));
         // Opening a document puts the caret in it, unless the user is typing a search.
         // Not on iOS, where a focused editor brings up the keyboard: a tap in the text does.
@@ -1156,7 +1158,7 @@ impl Workspace {
             { let f = editor.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         // A 画板 opens straight into its board, over the whole window.
-        editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_table_file(window, cx); });
+        editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_mindmap_file(window, cx); e.open_table_file(window, cx); });
         self.hold_visit(id);
         if let Some(m) = self.store.touch(id)
             && let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
@@ -1670,7 +1672,7 @@ impl Workspace {
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_task = None;
         // 数据库 write their own files; a cell still being edited goes in first (leaving the page drops its view)
-        if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); }
+        if let Some(ed) = self.editor.clone() && ed.update(cx, |e, cx| { e.commit_tables(cx); e.flush_mindmap_pending(cx) }) { self.unsaved = true; }
         crate::table::flush_all(cx);
         // 版本历史 preview: the editor holds an older snapshot, so writing it
         // would overwrite the live document with history.
@@ -1927,7 +1929,7 @@ impl Workspace {
         // crumb back to it, and the board is the page
         let board_block = self.editor.as_ref().is_some_and(|e| e.read(cx).board_block_open());
         let table_block = self.editor.as_ref().is_some_and(|e| e.read(cx).table_block_open());
-        let table_file = self.editor.as_ref().is_some_and(|e| e.read(cx).table_file);
+        let table_file = self.editor.as_ref().is_some_and(|e| { let e = e.read(cx); e.table_file || e.mindmap_file });
         let save_error = match &self.status {
             SaveStatus::Failed(error) => Some(error.clone()),
             _ => None,
@@ -2282,7 +2284,10 @@ impl Render for Workspace {
             // margins, the backlinks): the page has them again, its caret where it was (VS Code's editor
             // group, clicked after the Explorer).
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
-                if w.view == View::Doc && w.sidebar_keys(window) && let Some(ed) = &w.editor { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+                if w.view == View::Doc && w.sidebar_keys(window) && let Some(ed) = &w.editor {
+                    let f = ed.read(cx).mindmap_view().map(|m| m.read(cx).focus.clone()).unwrap_or_else(|| ed.read(cx).focus.clone());
+                    window.focus(&f, cx);
+                }
             }))
             // Files from the Finder dropped on a folder's page are imported there.
             .when(matches!(self.view, View::Default | View::Folder), |d| d
@@ -2302,7 +2307,7 @@ impl Render for Workspace {
             // the click that brings the window back (#59). Runs before the
             // root takes focus; anything inside that takes focus did so first.
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
-                if w.view == View::Doc && w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) { window.prevent_default(); }
+                if w.view == View::Doc && w.editor.as_ref().is_some_and(|e| e.read(cx).holds_focus(window, cx)) { window.prevent_default(); }
             }))
             .relative()
             .size_full()
@@ -2338,10 +2343,14 @@ impl Render for Workspace {
                 w.sidebar_open = !w.sidebar_open;
                 cx.notify();
             }))
-            .on_action(cx.listener(|w, _: &FindInDoc, window, cx| w.find_in_doc(false, window, cx)))
+            .on_action(cx.listener(|w, _: &FindInDoc, window, cx| {
+                if w.editor.as_ref().is_some_and(|e| e.update(cx, |e, cx| e.open_mindmap_find(false, window, cx))) { return; }
+                w.find_in_doc(false, window, cx);
+            }))
             .on_action(cx.listener(|w, _: &ReplaceInDoc, window, cx| {
                 let replace = !w.reading();
-                w.find_in_doc(replace, window, cx)
+                if w.editor.as_ref().is_some_and(|e| e.update(cx, |e, cx| e.open_mindmap_find(replace, window, cx))) { return; }
+                w.find_in_doc(replace, window, cx);
             }))
             .on_action(cx.listener(|w, _: &crate::modes::EditMode, window, cx| w.set_mode(false, window, cx)))
             .on_action(cx.listener(|w, _: &crate::modes::ReadMode, window, cx| w.set_mode(true, window, cx)))

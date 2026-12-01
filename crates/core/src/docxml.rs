@@ -975,6 +975,11 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str(&esc(&bd.scene_json()));
             s.push_str("</whiteboard>\n");
         }
+        BlockKind::MindMap(mm) => {
+            s.push_str("<mindmap>");
+            s.push_str(&esc(&mm.file_json()));
+            s.push_str("</mindmap>\n");
+        }
         BlockKind::DataTable(t) => {
             s.push_str(&format!("<datatable src=\"{}\"", esc_attr(&t.src)));
             if let Some(n) = &t.table { s.push_str(&format!(" table=\"{}\"", esc_attr(n))); }

@@ -89,7 +89,7 @@ pub fn keepable(blocks: Vec<Block>) -> Vec<Block> {
                 out.extend(keepable(b.children));
                 continue;
             }
-            BlockKind::File(_) | BlockKind::Board(_) | BlockKind::DataTable(_) | BlockKind::Countdown(_) | BlockKind::SubPageList | BlockKind::Raw { .. } => continue,
+            BlockKind::File(_) | BlockKind::Board(_) | BlockKind::MindMap(_) | BlockKind::DataTable(_) | BlockKind::Countdown(_) | BlockKind::SubPageList | BlockKind::Raw { .. } => continue,
             BlockKind::Table(t) => for c in t.rows.iter_mut().flatten() { c.blocks = keepable(std::mem::take(&mut c.blocks)); },
             _ => {}
         }
@@ -247,6 +247,7 @@ impl Writer<'_> {
                 }
                 None => bd.plain_text().lines().map(escape).collect::<Vec<_>>().join("<br>"),
             },
+            BlockKind::MindMap(mm) => mm.plain_text().lines().map(escape).collect::<Vec<_>>().join("<br>"),
             // A 数据表: the shown view as a Markdown table.
             BlockKind::DataTable(t) => crate::table::block_markdown(&self.opts.library_dir.map(Path::to_path_buf).unwrap_or_else(crate::store::Store::active_dir), t),
             BlockKind::File(f) => self.file_link(f).map(|url| format!("[{}]({url})", escape(&f.name))).unwrap_or_else(|| escape(&f.name)),

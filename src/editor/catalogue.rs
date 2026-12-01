@@ -199,6 +199,11 @@ impl Editor {
 
     /// Recomputes the outline and the page margins for this frame.
     pub(super) fn update_catalogue(&mut self) {
+        if self.embedded_card {
+            let o = f32::from(self.pane_size().width);
+            self.layout = PageLayout { ml: 12., mr: 12., content: (o - 24.).max(80.), cat: CatMode::None };
+            return;
+        }
         if self.cat_generation != Some(self.core.generation) {
             self.cat_generation = Some(self.core.generation);
             self.cat_entries = Rc::new(entries(&self.core.doc));

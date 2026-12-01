@@ -8,6 +8,7 @@ mod agent_connect;
 #[cfg(unix)]
 mod big_alloc;
 mod board;
+mod mindmap;
 #[cfg(unix)]
 #[global_allocator]
 static ALLOC: big_alloc::Alloc = big_alloc::Alloc;
@@ -222,6 +223,7 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::image::bind_keys(cx);
     board::bind_keys(cx);
     app::bind_keys(cx);
+    mindmap::bind_keys(cx);
     settings::load();
     settings::apply_appearance(&settings::prefs().appearance);
     settings::sync_dark(cx);

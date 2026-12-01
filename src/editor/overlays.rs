@@ -23,12 +23,13 @@ const TABLE_HANDLE_DX: f32 = 44.5;
 const TABLE_HANDLE_DY: f32 = 16.5 + 13.;
 /// The selection toolbar's items (design::toolbar): T▾, |, ≡▾, |, six marks and 转为公式, A▾, |, 更多; Markdown
 /// documents drop ≡▾ and A▾ (and the rule after ≡▾).
-fn toolbar_widths(md: bool) -> Vec<f32> {
+fn toolbar_widths(md: bool, cloze: bool) -> Vec<f32> {
     use crate::design::toolbar::w;
     let mut v = vec![w::DROPDOWN, w::SEPARATOR];
     if !md { v.extend([w::DROPDOWN, w::SEPARATOR]) }
     v.extend([w::TOGGLE; 7]);
     if !md { v.push(w::SPLIT) }
+    if cloze { v.push(w::TOGGLE) }
     v.extend([w::SEPARATOR, w::BUTTON]);
     v
 }
@@ -107,6 +108,7 @@ pub fn kind_icon(k: &BlockKind) -> &'static str {
         BlockKind::SubPageList => "list-tree",
         BlockKind::Countdown(_) => "timer",
         BlockKind::Board(_) => "board",
+        BlockKind::MindMap(_) => "mindmap",
         BlockKind::DataTable(_) => "doc-table",
         BlockKind::File(_) => "paperclip",
     }
@@ -123,6 +125,7 @@ pub fn kind_color(k: &BlockKind) -> Hsla {
         BlockKind::Raw { .. } => menus::NEUTRAL,
         BlockKind::Countdown(_) => menus::ORANGE,
         BlockKind::Board(_) => menus::GREEN,
+        BlockKind::MindMap(_) => menus::INDIGO,
         BlockKind::File(_) => menus::WATHET,
         _ => menus::BLUE,
     })
@@ -1172,11 +1175,14 @@ impl Editor {
         // above the first line box (below the last one when there is no room).
         let viewport = self.list.viewport_bounds();
         let view_top = viewport.top();
-        let pane_left = self.rel(point(viewport.left() + px(8.), px(0.))).x;
-        let pane_right = self.rel(point(viewport.right() - px(8.), px(0.))).x;
+        let (pane_left, pane_right) = if self.embedded_card {
+            (px(8.), (window.viewport_size().width - px(8.)).max(px(8.)))
+        } else {
+            (self.rel(point(viewport.left() + px(8.), px(0.))).x, self.rel(point(viewport.right() - px(8.), px(0.))).x)
+        };
         // Keep the bar inside the pane on both sides: a selection near the right
         // edge used to push it, and its dropdowns, past the window (#95).
-        let (at_x, tw) = toolbar_layout(&toolbar_widths(self.markdown));
+        let (at_x, tw) = toolbar_layout(&toolbar_widths(self.markdown, self.mindmap_cloze));
         let x = (hp.x - px(tw / 2.)).max(pane_left).min((pane_right - px(tw)).max(pane_left));
         let above = sp.y - px(45.) >= view_top;
         let pos = if above { point(x, sp.y - px(45.)) } else { point(x, ep.y + elh + px(5.)) };
@@ -1281,6 +1287,23 @@ impl Editor {
                     ),
             )
             .when(!self.markdown, |d| d.child(self.color_split("tb-color", matches!(dropdown, Some(Menu::Color)), cx)))
+            .when(self.mindmap_cloze, |d| {
+                let active = self.mark_active(fdl_core::mindmap::is_outline_cloze_mark);
+                d.child(
+                    Toggle::new("tb-cloze")
+                        .icon("cloze")
+                        .pressed(active)
+                        .tip_above(crate::settings::tr("挖空 / 取消挖空", "Toggle Cloze"), Some("⌥⌘K"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|e, _, window, cx| {
+                                cx.stop_propagation();
+                                e.menu = None;
+                                e.toggle_cloze_selection(window, cx);
+                            }),
+                        ),
+                )
+            })
             .child(sep())
             .child(
                 Button::ghost("tb-more")

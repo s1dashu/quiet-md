@@ -110,6 +110,9 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
         BlockKind::Board(bd) => {
             for line in bd.plain_text().lines().filter(|l| !l.trim().is_empty()) { let _ = write!(out, "<p>{}</p>", esc(line)); }
         }
+        BlockKind::MindMap(mm) => {
+            for line in mm.plain_text().lines().filter(|l| !l.trim().is_empty()) { let _ = write!(out, "<p>{}</p>", esc(line)); }
+        }
         BlockKind::Countdown(_) | BlockKind::SubPageList => {}
         BlockKind::Raw { xml, .. } => match crate::docxml::raw_summary(xml) {
             (text, Some(link)) if crate::paste::link_ok(&link) => {

@@ -47,6 +47,8 @@ pub enum EditorEvent {
     HistoryEscape,
     /// Esc in 专注模式 with nothing else to cancel: leave it.
     FocusEscape,
+    /// Backspace on an empty embedded Knowledge Card body: restore the node back to normal.
+    CardBackspaceEmpty,
     /// A 数据库 made, trashed or restored a note for a 笔记 cell: the library's lists are read again.
     LibraryChanged,
     /// A note edited in a 数据库's record panel was saved: its row follows.
@@ -281,6 +283,10 @@ pub struct Editor {
     pub(super) layout: super::catalogue::PageLayout,
     /// 文档目录 pinned open (per document).
     pub cat_pinned: bool,
+    /// Embedded inline inside a MindMap Knowledge Card body (compact padding, no title header, Esc closes).
+    pub embedded_card: bool,
+    /// Enable MindMap inline cloze toggle button (`⌥⌘K`) and crisp indigo cloze underline styling.
+    pub mindmap_cloze: bool,
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
@@ -322,6 +328,7 @@ pub struct Editor {
     pub(super) img: super::image::ImageUi,
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
+    pub(super) mindmaps: super::mindmap::MindMapUi,
     pub(super) datatables: super::datatable::DataTablesUi,
     /// A standalone 数据库 (`.sqlite`): its table fills the pane.
     pub table_file: bool,
@@ -342,6 +349,8 @@ pub struct Editor {
     /// A standalone 画板 (`.excalidraw`): its one board is open over the
     /// window, and leaving it leaves the file.
     pub board_file: bool,
+    /// A standalone 思维导图 (`.mindmap`): opens straight into `MindMapView`.
+    pub mindmap_file: bool,
     pub(super) ro_doc: Option<crate::model::Document>,
     /// 版本历史 preview: this snapshot is not the live document. Only the
     /// hint text differs from 阅读模式.
@@ -532,6 +541,8 @@ impl Editor {
             page_width,
             layout: Default::default(),
             cat_pinned: false,
+            embedded_card: false,
+            mindmap_cloze: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
             cat_generation: None,
@@ -564,6 +575,7 @@ impl Editor {
             read_only: false,
             markdown: false,
             board_file: false,
+            mindmap_file: false,
             ro_doc: None,
             preview: false,
             history_drawer: false,
@@ -572,6 +584,7 @@ impl Editor {
             restore_top: None,
             cd,
             boards: Default::default(),
+            mindmaps: Default::default(),
             datatables: Default::default(),
             table_file: false,
             btn,
@@ -1389,6 +1402,48 @@ impl Editor {
         self.changed(window, cx);
     }
 
+    /// Toggle MindMap inline cloze styling on the current text selection, preserving existing highlight hues.
+    pub fn toggle_cloze_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use fdl_core::mindmap::{OUTLINE_CLOZE_BG, OUTLINE_CLOZE_HIGHLIGHT_BG, is_outline_cloze_mark};
+        let (s, e) = self.core.ordered();
+        if s == e {
+            let fh = self.focus.clone();
+            window.focus(&fh, cx);
+            return;
+        }
+        let already_cloze = self.mark_active(is_outline_cloze_mark);
+        if already_cloze {
+            self.core.apply_marks(|m| {
+                if let Some(bg) = m.bg_color.as_ref().map(|c| c.0.as_str()) {
+                    m.bg_color = match bg {
+                        b if b == OUTLINE_CLOZE_BG => None,
+                        b if b == OUTLINE_CLOZE_HIGHLIGHT_BG => Some(ColorName("light-yellow".to_string())),
+                        "green" => Some(ColorName("light-green".to_string())),
+                        "blue" => Some(ColorName("light-blue".to_string())),
+                        "red" => Some(ColorName("light-red".to_string())),
+                        _ => m.bg_color.clone(),
+                    };
+                }
+                m.underline = false;
+            });
+        } else {
+            self.core.apply_marks(|m| {
+                let next_bg = match m.bg_color.as_ref().map(|c| c.0.as_str()) {
+                    Some("light-green" | "green") => "green",
+                    Some("light-blue" | "blue") => "blue",
+                    Some("light-red" | "red") => "red",
+                    Some("light-yellow" | "yellow" | "orange") => OUTLINE_CLOZE_HIGHLIGHT_BG,
+                    _ => OUTLINE_CLOZE_BG,
+                };
+                m.bg_color = Some(ColorName(next_bg.to_string()));
+                m.underline = true;
+            });
+        }
+        self.changed_preserving_viewport(window, cx);
+        let fh = self.focus.clone();
+        window.focus(&fh, cx);
+    }
+
     /// True when every selected character has the mark (toolbar active state).
     pub fn mark_active(&self, get: fn(&Marks) -> bool) -> bool {
         let us = self.core.units();
@@ -1841,6 +1896,18 @@ impl Editor {
         if self.cropping() {
             return self.cancel_crop(cx);
         }
+        if self.embedded_card
+            && self.core.cell_sel.is_none()
+            && !self.core.in_block_mode()
+            && self.core.sel.is_collapsed()
+            && self.core.sel.head.offset == 0
+            && self.core.doc.blocks.len() == 1
+            && self.core.doc.blocks[0].kind == BlockKind::Text
+            && self.core.doc.blocks[0].children.is_empty()
+            && self.core.doc.blocks[0].text.text.is_empty()
+        {
+            return cx.emit(EditorEvent::CardBackspaceEmpty);
+        }
         if self.core.cell_sel.is_some() {
             self.core.table_clear_cells();
         } else if self.core.in_block_mode() {
@@ -2036,6 +2103,9 @@ impl Editor {
             self.menu = None;
         } else if self.find.is_some() {
             return self.close_find(window, cx);
+        } else if self.embedded_card && self.core.cell_sel.is_none() {
+            // 导图卡片原地精编: Esc immediately commits & closes the inline card editor.
+            return cx.emit(EditorEvent::FocusEscape);
         } else if self.focus_mode && self.core.cell_sel.is_none() && !self.core.in_block_mode() && (self.read_only || self.core.sel.is_collapsed()) {
             // 专注模式: the first Esc leaves it instead of selecting the block
             return cx.emit(EditorEvent::FocusEscape);

@@ -1283,6 +1283,25 @@ impl Core {
         true
     }
 
+    /// 思维导图: block `id`'s map replaced, as one undo step per session. False when nothing changed.
+    pub fn set_mindmap(&mut self, id: BlockId, map: crate::mindmap::MindMap, join: bool) -> bool {
+        if !matches!(self.kind_of(id), Some(BlockKind::MindMap(m)) if **m != map) {
+            return false;
+        }
+        if join {
+            self.generation += 1;
+            self.redo.clear();
+            self.dirty = true;
+        } else {
+            self.checkpoint(EditKind::Other);
+            self.break_coalescing();
+        }
+        if let Some(b) = self.block_mut(id) {
+            b.kind = BlockKind::MindMap(std::sync::Arc::new(map));
+        }
+        true
+    }
+
     /// 数据表: which table and view block `id` shows, and its height. False when nothing changed.
     pub fn set_table_ref(&mut self, id: BlockId, t: crate::table::TableRef) -> bool {
         if !matches!(self.kind_of(id), Some(BlockKind::DataTable(old)) if *old != t) { return false; }

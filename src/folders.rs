@@ -68,6 +68,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 新建 › 思维导图: a standalone `.mindmap` file in `parent`, opened at once.
+    pub(crate) fn create_mindmap(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_menu = None;
+        let p = parent.clone();
+        if !self.save_before(cx, move |w, window, cx| w.create_mindmap(p.clone(), window, cx)) { return; }
+        let file_before = self.store.track_file_changes();
+        let title = tr("未命名思维导图", "Untitled Mind Map");
+        match self.store.create_mindmap_in(title, &fdl_core::mindmap::MindMap::starter(title), parent.as_deref()) {
+            Ok(id) => {
+                self.search_open = false;
+                self.doc_info = None;
+                self.entries.set(self.store.list());
+                self.sort();
+                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.search.update(cx, |s, cx| s.set_text("", cx));
+                self.open(&id, window, cx);
+            }
+            Err(e) => self.status = crate::app::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::settings::diagnostic(&e.to_string()))),
+        }
+        self.remember_files(file_before, tr("新建思维导图", "New mind map"));
+        cx.notify();
+    }
+
     /// 新建 › 数据库: a standalone `.sqlite` file in `parent`, opened at once.
     pub(crate) fn create_table(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.create_menu = None;
@@ -166,7 +189,7 @@ impl Workspace {
     pub(crate) fn create_rows(&self, parent: Option<String>, cx: &mut Context<Self>) -> Vec<crate::design::MenuItem> {
         // each kind its own solid, coloured mark (assets/illus/kinds), so a glance tells them apart
         let row = |id: &'static str, kind: &'static str, label: &'static str| crate::design::MenuItem::new(id).leading(img(format!("illus/kinds/{kind}.svg")).flex_none().size(px(18.))).label(label);
-        let (doc_parent, md_parent, board_parent, table_parent, folder_parent) = (parent.clone(), parent.clone(), parent.clone(), parent.clone(), parent);
+        let (doc_parent, md_parent, board_parent, mindmap_parent, table_parent, folder_parent) = (parent.clone(), parent.clone(), parent.clone(), parent.clone(), parent.clone(), parent);
         let mut out = vec![
             row("create-document", "doc", tr("文档", "Document")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_doc(false, doc_parent.clone(), window, cx) })),
             row("create-markdown", "markdown", "Markdown").on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_doc(true, md_parent.clone(), window, cx) })),
@@ -174,6 +197,7 @@ impl Workspace {
         // 数据库 above 画板 (the maintainer, 2026-11-25: the more finished of the two first).
         out.push(row("create-table", "datatable", crate::settings::text("数据库")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_table(table_parent.clone(), window, cx) })));
         out.push(row("create-board", "board", crate::settings::text("画板")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_board(board_parent.clone(), window, cx) })));
+        out.push(row("create-mindmap", "mindmap", tr("思维导图", "Mind Map")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_mindmap(mindmap_parent.clone(), window, cx) })));
         out.push(row("create-folder", "folder", tr("文件夹", "Folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(folder_parent.clone(), window, cx) })));
         out
     }

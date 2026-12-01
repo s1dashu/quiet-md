@@ -11,10 +11,11 @@ use crate::store::DocKind;
 use std::path::Path;
 
 /// The files a folder lists, by extension in any case: their kind, and whether Markdown.
-pub const LIBRARY_FILES: [(&str, DocKind, bool); 6] = [
+pub const LIBRARY_FILES: [(&str, DocKind, bool); 7] = [
     ("xml", DocKind::Doc, false),
     ("md", DocKind::Doc, true), ("markdown", DocKind::Doc, true), ("mdown", DocKind::Doc, true),
     ("excalidraw", DocKind::Board, false),
+    ("mindmap", DocKind::MindMap, false),
     ("sqlite", DocKind::Table, false),
 ];
 
@@ -172,7 +173,7 @@ fn glob(p: &[char], s: &[char]) -> bool {
 /// tables; the rest by name. A file still only in iCloud is taken by its name (reading
 /// it would download it).
 pub fn ours(path: &Path, kind: DocKind, markdown: bool) -> bool {
-    if markdown || kind == DocKind::Board || crate::vfs::is_dataless(path) { return true }
+    if markdown || matches!(kind, DocKind::Board | DocKind::MindMap) || crate::vfs::is_dataless(path) { return true }
     match kind {
         DocKind::Doc => {
             use std::io::Read;

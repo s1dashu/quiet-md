@@ -1,5 +1,6 @@
 mod bidi;
 mod board;
+mod mindmap;
 mod datatable;
 mod button;
 mod caption;

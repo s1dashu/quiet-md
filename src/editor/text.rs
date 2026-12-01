@@ -291,6 +291,8 @@ pub struct TextSpec {
     pub dim_marks: bool,
     /// Links are underlined while the caret is in their block.
     pub link_underline: bool,
+    /// Render mindmap cloze marks (`OUTLINE_CLOZE_BG`) with crisp indigo underline instead of orange fill.
+    pub cloze_underline: bool,
     /// Document text: drawn in the theme's body font (fields keep the UI font).
     pub doc_font: bool,
     /// A family of its own (headings, the title), else the body's.
@@ -333,6 +335,7 @@ impl TextSpec {
             letter_spacing: 0.,
             dim_marks: false,
             link_underline: false,
+            cloze_underline: false,
             doc_font: true,
             font: None,
             italic: false,
@@ -854,10 +857,14 @@ pub fn build_runs(
                 hl_italic = *it;
             }
             let in_marked = marked.is_some_and(|mr| mr.start <= a && b <= mr.end && mr.start < mr.end);
+            let is_cloze_mark = spec.cloze_underline && fdl_core::mindmap::is_outline_cloze_mark(m);
             // `a { text-decoration: underline }`: links stay underlined, not
             // only while being edited.
             let link_line = m.link.is_some() && !m.underline && !in_marked && !crate::settings::feishu() && theme::style().flag("a.underline");
-            let underline = if link_line {
+            let underline = if is_cloze_mark && !in_marked {
+                let col: Hsla = rgb(if crate::theme::dark() { 0x7d7aff } else { 0x5856d5 }).into();
+                Some(UnderlineStyle { thickness: px(1.5), color: Some(col), wavy: false })
+            } else if link_line {
                 Some(UnderlineStyle { thickness: px(1.), color: Some(theme::style().color("a.underline-color").unwrap_or(color)), wavy: false })
             } else if in_marked || m.underline || (spec.link_underline && m.link.is_some()) {
                 Some(UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false })
@@ -888,7 +895,13 @@ pub fn build_runs(
             if m.code && !spec.mono {
                 font.weight = if m.bold { bold_weight() } else { FontWeight::NORMAL };
             }
-            let background_color = m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(|c| if spec.dim_marks { c.opacity(0.7) } else { c });
+            let background_color = if is_cloze_mark && m.bg_color.as_ref().is_some_and(|c| c.0 == fdl_core::mindmap::OUTLINE_CLOZE_BG) {
+                None
+            } else if is_cloze_mark && m.bg_color.as_ref().is_some_and(|c| c.0 == fdl_core::mindmap::OUTLINE_CLOZE_HIGHLIGHT_BG) {
+                theme::bg_color("light-yellow").map(|c| if spec.dim_marks { c.opacity(0.7) } else { c })
+            } else {
+                m.bg_color.as_ref().and_then(|c| theme::bg_color(&c.0)).map(|c| if spec.dim_marks { c.opacity(0.7) } else { c })
+            };
             let fonts = match &spec.font_runs { Some(f) => f(&text.text[a..b]), None => vec![(b - a, font)] };
             for (len, font) in fonts {
                 runs.push(TextRun {

@@ -89,6 +89,9 @@ impl Store {
         let new = if m.kind == DocKind::Board {
             let board = doc.blocks.iter().find_map(|b| match &b.kind { crate::model::BlockKind::Board(bd) => Some(bd.clone()), _ => None }).unwrap_or_default();
             self.create_board_in(&doc.title.text, &board, parent)?
+        } else if m.kind == DocKind::MindMap {
+            let map = doc.blocks.iter().find_map(|b| match &b.kind { crate::model::BlockKind::MindMap(mm) => Some(mm.clone()), _ => None }).unwrap_or_default();
+            self.create_mindmap_in(&doc.title.text, &map, parent)?
         } else if m.markdown {
             // A Markdown file copies as Markdown, into the library even from a 本机文件.
             let front = self.front_matter_of(id);
