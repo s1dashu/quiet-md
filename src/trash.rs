@@ -7,11 +7,11 @@ use crate::app::{Confirm, ConfirmCancel, ConfirmOk, Workspace};
 use crate::settings::display_title;
 use crate::search::doc_icon;
 use crate::store::{TRASH_DAYS, TrashEntry};
-use crate::design::{MenuItem, MenuLabel, MenuSeparator, Popover};
+use crate::design::{Card, Field, FieldSize, Item, MenuItem, MenuLabel, MenuSeparator, Popover, Separator, color, geo};
 pub(crate) use crate::ui::{ToastKind, list_header_text, row_hover, row_line};
 use crate::design::{Button, ButtonSize, Checkbox, Dialog};
-use crate::theme::{self, Theme};
-use crate::ui::{ROW_RADIUS, TipExt, TitleBarExt, icon, ui_text};
+use crate::theme;
+use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 
 pub const TRASH_MENU_W: f32 = crate::design::menu_w::SM;
@@ -29,31 +29,24 @@ fn remaining(deleted: u64, days: u64) -> String {
     if left < 86_400 { crate::settings::text("即将彻底删除").into() } else { crate::localized_count!(left.div_ceil(86_400), "{} 天", "{} day", "{} days", left.div_ceil(86_400)) }
 }
 
-/// The page header, as tall as the document's so the header pills sit in
-/// the same place: a 17pt semibold view title, and the open-sidebar
-/// button when the sidebar is hidden.
-pub(crate) fn page_header(ws: &Workspace, title: &'static str, left: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
-    page_header_with(ws, div().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(crate::settings::label(title)), left, cx)
-}
-
-/// `page_header` with any title element (a folder page puts its breadcrumbs there).
+/// The page header for folder views: as tall as the document's so the header
+/// pills sit in the same place, with the open-sidebar button when the sidebar is hidden.
 pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    let closed_left = theme::TRAFFIC_LIGHTS_W + 4. + 28. + 25.;
+    let win_pl = (closed_left - ws.docked_vis_w).max(left);
+    let win_div_a = ((closed_left - left - ws.docked_vis_w) / (closed_left - left).max(1.)).clamp(0., 1.);
     div()
         .id("page-header")
+        .relative()
         .h(px(crate::app::HEADER_H))
         .flex_none()
         .flex()
         .items_center()
         // Clear of the traffic lights, like the document header.
-        .pl(if ws.sidebar_open { px(left) } else { px(theme::TRAFFIC_LIGHTS_W) })
+        .pl(if cfg!(target_os = "macos") { if ws.sidebar_docked() { px(left) } else { px(theme::TRAFFIC_LIGHTS_W) } } else { px(win_pl) })
         .pr(px(crate::ui::header_right_inset()))
         .title_bar()
-        // 回收站 (设置's sidebar): 展开侧栏, as 设置's own header; a folder's page: the toggle. Either
-        // way then the document header's rule, so the text after it starts where a document's
-        // path does (a plain title 4 further in: a path's links carry 4 of padding).
-        .when(!ws.sidebar_open && ws.view == crate::app::View::Trash, |d| d.child(ws.header_navigation(cx))
-            .child(div().ml(px(12.)).mr(px(16.)).child(crate::design::Separator::new().vertical().h(px(18.)))))
-        .when(!ws.sidebar_open && ws.view != crate::app::View::Trash, |d| {
+        .when(cfg!(target_os = "macos") && !ws.sidebar_docked(), |d| {
             d.child(
                 Button::ghost("open-sidebar")
                     .no_drag()
@@ -62,7 +55,13 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
                     .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
                     .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
             )
-            .child(div().mx(px(12.)).child(crate::design::Separator::new().vertical().h(px(18.))))
+            .child(div().mx(px(12.)).child(Separator::new().vertical().h(px(18.))))
+        })
+        .when(!cfg!(target_os = "macos") && win_div_a > 0.01, |d| {
+            d.child(
+                div().absolute().left(px(theme::TRAFFIC_LIGHTS_W + 4. + 28. + 12. - ws.docked_vis_w)).top_0().bottom_0()
+                    .flex().items_center().opacity(win_div_a).child(Separator::new().vertical().h(px(18.))),
+            )
         })
         .child(title)
         .child(div().flex_1())
@@ -80,6 +79,7 @@ pub(crate) fn illus_for(path: &'static str) -> SharedString {
 }
 
 pub(crate) fn empty_state(illus: &'static str, text: &'static str) -> Div {
+    let g = geo();
     div()
         .flex_1()
         .flex()
@@ -88,7 +88,7 @@ pub(crate) fn empty_state(illus: &'static str, text: &'static str) -> Div {
         .justify_center()
         .pb(px(64.))
         .child(img(illus_for(illus)).size(px(120.)))
-        .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(text))
+        .child(div().mt(px(16.)).text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(text))
 }
 
 impl Workspace {
@@ -101,125 +101,142 @@ impl Workspace {
     }
 
     pub(crate) fn render_trash(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        // 清空回收站: a labelled button, only when there is something to empty.
-        let empty = (!self.trash.is_empty()).then(|| Button::ghost("trash-empty").no_drag().mr(px(8.)).icon("bin").label(crate::settings::text("清空回收站"))
-            .on_click(cx.listener(|w, _, _, cx| { w.trash_menu = None; w.confirm = Some(Confirm::EmptyTrash); cx.notify(); })));
-        // 自动删除: how long a page waits, a dropdown beside 清空回收站 (#410).
+        let g = geo();
+        // 自动删除: a standard settings card row above the list so the page title stays uncluttered.
         let days = self.store.trash_days();
         let open = self.trash_days_menu;
-        let auto = Button::ghost("trash-days").no_drag().mr(px(4.)).selected(open)
-            .label(crate::localized_count!(days, "{} 天后自动删除", "Delete after {} day", "Delete after {} days", days)).icon_end("chevron-down")
-            .relative().child(self.folder_page.track("trash-days"))
+        let auto = Field::select_value("trash-days", crate::localized_count!(days, "{} 天后", "After {} day", "After {} days", days))
+            .open(open)
+            .relative()
+            .child(self.folder_page.track("trash-days"))
             .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.trash_menu = None; w.trash_days_menu = !open; cx.notify(); }));
-        let header = page_header(self, "回收站", 26., cx).child(auto).children(empty).child(
-            crate::ui::header_icon("trash-search", "search")
-                .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), crate::ui::TipSide::Below)
-                .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(crate::app::FocusSearch), cx))),
+        let policy_card = Card::new("trash-policy").w_full().overflow_hidden().child(
+            Item::new(crate::settings::tr("自动删除", "Auto-delete"))
+                .description(Some(crate::localized_format!("删除的文档保留 {} 天后自动清除。", "Deleted documents are kept for {} days.", days)))
+                .child(auto),
         );
-        let mut page = div().flex_1().min_w_0().h_full().flex().flex_col().child(header);
-        if self.trash.is_empty() {
-            return page.child(empty_state("illus/empty-trash.svg", crate::settings::text("回收站暂无内容"))).into_any_element();
-        }
-        // The list: 13pt tertiary headers over a hairline,
-        // 15pt titles, 13pt secondary cells.
-        let col = |w: Option<f32>, label: &'static str| {
-            div()
-                .when_some(w, |d, w| d.w(px(w)).flex_none())
-                .when(w.is_none(), |d| d.flex_1().min_w_0())
-                .pl(px(20.))
-                .text_size(px(13.))
-                .line_height(px(24.))
-                .text_color(list_header_text())
-                .child(crate::settings::label(label))
-        };
-        // A row is lit while hovered or holding its menu; the lines touching it hide.
-        let lit = |i: usize| self.trash.get(i).is_some_and(|t| {
-            self.folder_page.list_hover.as_ref().is_some_and(|h| *h == format!("trash-row-{}", t.id))
-                || self.trash_menu.as_ref().is_some_and(|(m, _, _)| *m == t.id)
+        // Title-row controls (only when there are trashed documents): quick filter + 清空回收站.
+        let actions = (!self.trash.is_empty()).then(|| {
+            div().flex_none().flex().items_center().gap(px(8.))
+                .child(Field::new("trash-search").sized(FieldSize::Sm).w(px(180.))
+                    .child(crate::design::icon("search", 14., color::muted_foreground()))
+                    .child(div().flex_1().min_w_0().child(self.trash_filter.clone())))
+                .child(Button::outline("trash-empty").sized(ButtonSize::Sm).icon("bin").label(crate::settings::text("清空回收站"))
+                    .on_click(cx.listener(|w, _, _, cx| { w.trash_menu = None; w.trash_days_menu = false; w.confirm = Some(Confirm::EmptyTrash); cx.notify(); })))
+                .into_any_element()
         });
-        let table_header = div()
-            .h(px(33.))
-            .flex_none()
-            .mx(px(24.))
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(row_line(lit(0)))
-            .child(col(None, "标题"))
-            .child(col(Some(168.), "位置"))
-            .child(col(Some(168.), "剩余时间"))
-            .child(div().w(px(48.)).flex_none());
         let scroll = crate::design::scroll::handle("trash-list");
-        let mut list = div().id("trash-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).px(px(24.)).pb(px(24.));
-        for (i, t) in self.trash.iter().enumerate() {
-            let (id, id2) = (t.id.clone(), t.id.clone());
-            let menu_open = self.trash_menu.as_ref().is_some_and(|(m, _, _)| *m == t.id);
-            let title = display_title(&t.title);
-            let slot = format!("trash-more-{}", t.id);
-            let (record, lookup, slot2) = (self.more_bounds.clone(), self.more_bounds.clone(), slot.clone());
-            let more = Button::ghost(SharedString::from(slot.clone()))
-                .sized(ButtonSize::Xs)
-                .icon("ellipsis")
-                .selected(menu_open)
-                .relative()
-                .child(canvas(move |b, _, _| { record.borrow_mut().insert(slot.clone(), b); }, |_, _, _, _| {}).absolute().inset_0())
-                .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    // hung from the measured button, never the pointer
-                    let Some(b) = lookup.borrow().get(&slot2).copied() else { return };
-                    let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
-                    w.trash_menu = Some((id.clone(), pos, corner));
-                    cx.notify();
-                }));
-            let key = SharedString::from(format!("trash-row-{}", t.id));
-            list = list.child(
-                div()
-                    .id(key.clone())
-                    .h(px(56.))
+        let list_section: AnyElement = if self.trash.is_empty() {
+            div().w_full().pt(px(32.)).child(empty_state("illus/empty-trash.svg", crate::settings::text("回收站暂无内容"))).into_any_element()
+        } else {
+            let q = self.trash_filter.read(cx).text.trim().to_lowercase();
+            let items: Vec<&TrashEntry> = self.trash.iter().filter(|t| {
+                q.is_empty()
+                    || display_title(&t.title).to_lowercase().contains(&q)
+                    || self.trash_location(t).to_lowercase().contains(&q)
+            }).collect();
+            if items.is_empty() {
+                div().py(px(40.)).flex().justify_center().text_size(px(g.text)).text_color(color::muted_foreground())
+                    .child(crate::settings::tr("没有匹配的文档", "No matching documents"))
+                    .into_any_element()
+            } else {
+                let col = |w: Option<f32>, label: &'static str| {
+                    div()
+                        .when_some(w, |d, w| d.w(px(w)).flex_none())
+                        .when(w.is_none(), |d| d.flex_1().min_w_0())
+                        .text_size(px(g.text_xs))
+                        .line_height(px(18.))
+                        .text_color(color::muted_foreground())
+                        .child(crate::settings::label(label))
+                };
+                let table_header = div()
+                    .w_full()
+                    .px(px(g.item_px))
+                    .py(px(8.))
                     .flex()
                     .items_center()
-                    .when(i > 0, |d| d.border_t_1().border_color(row_line(lit(i - 1) || lit(i))))
-                    .hover(row_hover)
-                    .on_hover(cx.listener(move |w, on: &bool, _, cx| if w.folder_page.hover_row(&key, *on) { cx.notify() }))
-                    .when(menu_open, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
-                            w.trash_menu = Some((id2.clone(), ev.position, Anchor::TopLeft));
+                    .gap(px(12.))
+                    .child(col(None, "标题"))
+                    .child(col(Some(144.), "位置"))
+                    .child(col(Some(96.), "剩余时间"))
+                    .child(div().w(px(32.)).flex_none());
+                let mut card = Card::new("trash-card").w_full().overflow_hidden().child(table_header);
+                for t in items {
+                    let (id, id2) = (t.id.clone(), t.id.clone());
+                    let menu_open = self.trash_menu.as_ref().is_some_and(|(m, _, _)| *m == t.id);
+                    let title = display_title(&t.title);
+                    let slot = format!("trash-more-{}", t.id);
+                    let (record, lookup, slot2) = (self.more_bounds.clone(), self.more_bounds.clone(), slot.clone());
+                    let more = Button::ghost(SharedString::from(slot.clone()))
+                        .sized(ButtonSize::Xs)
+                        .icon("ellipsis")
+                        .selected(menu_open)
+                        .relative()
+                        .child(canvas(move |b, _, _| { record.borrow_mut().insert(slot.clone(), b); }, |_, _, _, _| {}).absolute().inset_0())
+                        .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            // hung from the measured button, never the pointer
+                            let Some(b) = lookup.borrow().get(&slot2).copied() else { return };
+                            let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
+                            w.trash_days_menu = false;
+                            w.trash_menu = Some((id.clone(), pos, corner));
                             cx.notify();
-                        }),
-                    )
-                    .child(
+                        }));
+                    let key = SharedString::from(format!("trash-row-{}", t.id));
+                    card = card.child(Separator::new()).child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .pl(px(24.))
+                            .id(key)
+                            .w_full()
+                            .min_h(px(48.))
+                            .px(px(g.item_px))
+                            .py(px(8.))
                             .flex()
                             .items_center()
-                            .child(match &t.icon {
-                                Some(e) => div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(e.clone()),
-                                None => doc_icon(),
-                            })
-                            .child(div().min_w_0().text_size(px(15.)).line_height(px(22.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title))),
-                    )
-                    .child(
-                        div()
-                            .w(px(168.))
-                            .flex_none()
-                            .pl(px(16.))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(icon("folder", 16., Theme::icon()))
-                            .child(div().min_w_0().text_size(px(13.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(self.trash_location(t)))),
-                    )
-                    .child(div().w(px(168.)).flex_none().pl(px(20.)).text_size(px(13.)).text_color(Theme::text_caption()).child(remaining(t.deleted, days)))
-                    .child(div().w(px(48.)).flex_none().flex().justify_end().pr(px(12.)).child(more)),
-            );
-        }
-        // the shared scrollbar, down to the window's corner (the rows keep 24 from the side: room enough)
-        page = page.child(table_header).child(list.child(crate::design::scroll::bar_corners("trash-list", &scroll, 0., crate::design::scroll::WINDOW_R)));
-        page.into_any_element()
+                            .gap(px(12.))
+                            .when(menu_open, |d| d.bg(color::accent()))
+                            .when(!menu_open, |d| d.hover(|s| s.bg(color::accent_hover())))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
+                                    w.trash_days_menu = false;
+                                    w.trash_menu = Some((id2.clone(), ev.position, Anchor::TopLeft));
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(match &t.icon {
+                                        Some(e) => div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(e.clone()),
+                                        None => doc_icon(),
+                                    })
+                                    .child(div().min_w_0().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title))),
+                            )
+                            .child(
+                                div()
+                                    .w(px(144.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(icon("folder", 14., color::muted_foreground()))
+                                    .child(div().min_w_0().text_size(px(g.text_xs)).text_color(color::muted_foreground()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(self.trash_location(t)))),
+                            )
+                            .child(div().w(px(96.)).flex_none().text_size(px(g.text_xs)).text_color(color::muted_foreground()).child(remaining(t.deleted, days)))
+                            .child(div().w(px(32.)).flex_none().flex().justify_end().child(more)),
+                    );
+                }
+                card.into_any_element()
+            }
+        };
+        let body = div().w_full().flex().flex_col().gap(px(g.section_gap))
+            .child(policy_card)
+            .child(list_section)
+            .into_any_element();
+        self.settings_shell("trash-list", &scroll, crate::settings::label("回收站"), actions, body, cx)
     }
 
     pub(crate) fn render_trash_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -313,6 +330,7 @@ impl Workspace {
     fn empty_trash(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<String> = self.trash.iter().map(|t| t.id.clone()).collect();
         let success = crate::settings::text("已清空回收站");
+        self.trash_filter.update(cx, |f, cx| f.set_text("", cx));
         self.purge_trash(ids, success, cx);
     }
 

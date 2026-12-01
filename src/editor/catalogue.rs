@@ -26,7 +26,7 @@ const EDITOR_MIN: f32 = 520.;
 /// RESPONSE_MAX.
 const RESPONSE_MAX: f32 = 265.;
 /// Catalogue padding-top; the pin row (PIN_HEIGHT 40) sits below it.
-const CAT_TOP: f32 = 54.;
+const CAT_TOP: f32 = 8.;
 const PIN_H: f32 = 40.;
 /// Item height: a 22px line plus 8px padding-bottom.
 const ROW_H: f32 = 30.;
@@ -211,7 +211,89 @@ impl Editor {
         let o = f32::from(self.pane_size().width);
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
         let shown = !crate::settings::prefs().hide_outline && !self.focus_mode && !self.cat_entries.is_empty();
-        self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), self.cat_pinned);
+        let max = self.column_max();
+        let cat = shown.then_some(self.cat_width.1);
+        let mut layout = page_layout(o, max, cat, self.cat_pinned);
+        if layout.cat == CatMode::None {
+            self.cat_anim.p = 0.;
+            self.cat_anim.v = 0.;
+            self.cat_float_anim.p = 0.;
+            self.cat_float_anim.v = 0.;
+            self.cat_anim_at = None;
+            self.cat_was_floating = false;
+            self.cat_pill_init = false;
+            self.cat_pill_at = None;
+            self.cat_hover = None;
+            self.cat_hover_fx.clear();
+            self.cat_hover_at = None;
+        } else {
+            let now = web_time::Instant::now();
+            let dt = self.cat_anim_at.replace(now).map_or(0., |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
+            let target = if matches!(layout.cat, CatMode::Forced | CatMode::Pinned(_)) { 1. } else { 0. };
+            // When opening from Unpinned directly into Forced, snap float_anim to 1 so it opens as a card;
+            // when crossing Pinned <-> Forced while open, spring float_anim smoothly between 0 and 1.
+            let was_closed = self.cat_anim.p <= 0.01 && self.cat_anim.v.abs() < 0.02;
+            let float_target = match layout.cat {
+                CatMode::Forced => 1.,
+                CatMode::Pinned(_) => 0.,
+                CatMode::Unpinned => if self.cat_was_floating { 1. } else { 0. },
+                CatMode::None => 0.,
+            };
+            self.cat_anim.to = target;
+            self.cat_float_anim.to = float_target;
+            if crate::settings::motion_high() {
+                if was_closed && layout.cat == CatMode::Forced {
+                    self.cat_float_anim.p = 1.;
+                    self.cat_float_anim.v = 0.;
+                }
+                let moving_open = self.cat_anim.step(dt);
+                let moving_float = self.cat_float_anim.step(dt);
+                if moving_open || moving_float { window.request_animation_frame(); }
+                else { self.cat_anim_at = None; }
+            } else {
+                self.cat_anim.p = target;
+                self.cat_anim.v = 0.;
+                self.cat_float_anim.p = float_target;
+                self.cat_float_anim.v = 0.;
+                self.cat_anim_at = None;
+            }
+            let cat_t = self.cat_anim.unit();
+            let float_t = self.cat_float_anim.unit();
+            if layout.cat == CatMode::Forced {
+                self.cat_was_floating = true;
+            } else if let CatMode::Pinned(u) = layout.cat {
+                self.cat_was_floating = false;
+                self.cat_pinned_w = u.min(RESPONSE_MAX) - 4.;
+            } else if cat_t <= 0.01 {
+                self.cat_was_floating = false;
+                self.cat_float_anim.p = 0.;
+                self.cat_float_anim.v = 0.;
+                self.cat_float_anim.to = 0.;
+                self.cat_pill_init = false;
+                self.cat_pill_at = None;
+                self.cat_hover = None;
+                self.cat_hover_fx.clear();
+                self.cat_hover_at = None;
+            }
+            if !self.cat_was_floating && (self.cat_anim_at.is_some() || (cat_t > 0.001 && cat_t < 0.999)) {
+                let closed = page_layout(o, max, cat, false);
+                let opened = page_layout(o, max, cat, true);
+                if matches!(opened.cat, CatMode::Pinned(_)) {
+                    let k = cat_t * (1. - float_t);
+                    layout.ml = closed.ml + (opened.ml - closed.ml) * k;
+                    layout.mr = closed.mr + (opened.mr - closed.mr) * k;
+                    layout.content = closed.content + (opened.content - closed.content) * k;
+                }
+            } else if layout.cat == CatMode::Forced && max.is_none() && float_t < 0.999 {
+                // Lifting from Pinned -> Forced in full-width mode: glide document left from docked margin to PAD.
+                let docked_ml = self.cat_width.1 + GAP;
+                let k = 1. - float_t;
+                layout.ml = layout.ml + (docked_ml - layout.ml) * k;
+                layout.mr = layout.mr + (PAD - layout.mr) * k;
+                layout.content = (o - layout.ml - layout.mr).max(1.);
+            }
+        }
+        self.layout = layout;
     }
 
     /// The outline's width with every row whole (semibold, as the current row
@@ -225,8 +307,8 @@ impl Editor {
             let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
             INDENT * (e.level - 1) as f32 + f32::from(window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width)
         }).fold(0., f32::max);
-        // the 4 inset, the 16 fold arrow, the list's 11 trailing, and 2 to spare the ellipsis
-        cat_width(widest + 33.)
+        // the 4 inset, 6 pill left, 14 fold arrow, 6 pill right, the list's 11 trailing, and 2 to spare
+        cat_width(widest + 43.)
     }
 
     /// Scroll-spy: the last heading at most 90px below the viewport top. A
@@ -294,8 +376,14 @@ impl Editor {
     fn jump_to_heading(&mut self, id: BlockId, cx: &mut Context<Self>) {
         self.cat_active = Some(id);
         self.cat_jump = Some(id);
+        self.glide = None;
         if id == TITLE {
-            self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+            if crate::settings::motion_high() {
+                self.reveal = Some((super::render::Reveal::Block(TITLE), 0));
+            } else {
+                self.reveal = None;
+                self.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+            }
         } else {
             self.core.unfold_to(id);
             if self.core.dirty {
@@ -312,22 +400,35 @@ impl Editor {
         if mode == CatMode::None {
             return None;
         }
-        let floating = mode == CatMode::Forced;
+        let cat_t = self.cat_anim.unit();
+        let float_t = self.cat_float_anim.unit();
+        let floating = mode == CatMode::Forced
+            || (mode == CatMode::Unpinned && self.cat_was_floating && cat_t > 0.01)
+            || (matches!(mode, CatMode::Pinned(_)) && float_t > 0.01);
+        let pinned_anim = matches!(mode, CatMode::Pinned(_)) || (mode == CatMode::Unpinned && !self.cat_was_floating && cat_t > 0.01 && self.cat_pinned_w > 0.);
         let pinned = self.cat_pinned;
+        let elev = cat_t * float_t;
+        // Keep the pin button at the exact same screen coordinate (14, top + 10)
+        // across collapsed (left: 0), pinned (left: 0) and floating (left: 8, 1px border).
         let pin = crate::design::Button::ghost(SharedString::from(format!("cat-pin-{pinned}")))
             .sized(crate::design::ButtonSize::Xs)
             .absolute()
             // where it is in the margin, as the panel floats out of it
-            .left(px(if floating { 14. - FLOAT_X } else { 14. }))
-            .top(px(10.))
+            .left(if floating { px(14. - FLOAT_X * float_t - 1.) } else { px(14.) })
+            .top(if floating { px(9.) } else { px(10.) })
             .child(icon(if pinned { "catalogue-collapse" } else { "catalogue-list" }, 16., crate::design::color::muted_foreground()))
             .tip_label(if pinned { crate::settings::text("收起目录") } else { crate::settings::text("展开目录") }.into(), TipSide::Above)
             .on_click(cx.listener(move |ed, _, _, cx| ed.set_cat_pinned(!pinned, cx)));
 
         let pane = self.pane_size();
+        let forced_w = self.cat_width.1.min(f32::from(pane.width) - 2. * FLOAT_X) - 4.;
         let list_w = match mode {
-            CatMode::Pinned(u) => Some(u.min(RESPONSE_MAX) - 4.),
-            CatMode::Forced => Some(self.cat_width.1.min(f32::from(pane.width) - 2. * FLOAT_X) - 4.),
+            CatMode::Pinned(u) => {
+                let pw = u.min(RESPONSE_MAX) - 4.;
+                Some(pw + (forced_w - pw) * float_t)
+            }
+            _ if floating => Some(forced_w),
+            _ if pinned_anim => Some(self.cat_pinned_w),
             _ => None,
         };
         // Below the cover while it is in view.
@@ -335,26 +436,38 @@ impl Editor {
             let at = self.list.logical_scroll_top();
             if at.item_ix == 0 { (super::cover::cover_height(window) - f32::from(at.offset_in_item)).max(0.) } else { 0. }
         });
-        let body = list_w.map(|w| self.catalogue_list(w, f32::from(pane.height) - top - PIN_H - 40., window, cx));
-        Some(
-            div()
-                .id("catalogue")
-                .absolute()
-                .left(px(if floating { FLOAT_X } else { 0. }))
-                .top(px(top))
-                .pl(px(4.))
-                .pt(px(PIN_H))
-                .block_mouse_except_scroll()
-                .cursor(CursorStyle::Arrow)
-                .when(list_w.is_none(), |d| d.w(px(42.)).h(px(PIN_H)).pt_0())
-                // Glass over the text: the popover's face, translucent, with its ring and drop, so
-                // the list reads as a layer above the page, not as text over text.
-                .when(floating, |d| d.bg(crate::design::alpha(crate::design::color::popover(), 0.95)).rounded(px(crate::design::R)).shadow(crate::design::shadow::popover()))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(pin)
-                .children(body)
-                .into_any_element(),
-        )
+        let body = list_w.map(|w| {
+            let inner = self.catalogue_list(w, f32::from(pane.height) - top - PIN_H - 40., window, cx);
+            if cat_t >= 0.999 { inner } else { div().w(px(w)).when(!floating, |d| d.ml(px(-14. * (1. - cat_t)))).opacity(cat_t).child(inner).into_any_element() }
+        });
+        let float_w = 42. + (forced_w + 6. - 42.) * cat_t;
+        let el = div()
+            .id("catalogue")
+            .absolute()
+            .left_0()
+            .top(px(top))
+            .pl(px(4.))
+            .pt(px(PIN_H))
+            .block_mouse_except_scroll()
+            .cursor(CursorStyle::Arrow)
+            .when(list_w.is_none(), |d| d.w(px(42.)).h(px(PIN_H)).pt_0())
+            // Glass over the text: the popover's face, translucent, with its ring and drop, so
+            // the list reads as a layer above the page, not as text over text.
+            .when(floating, |d| {
+                d.left(px(FLOAT_X * float_t))
+                    .pl(px(4. * (1. - float_t)))
+                    .when(cat_t < 0.999, |d| d.w(px(float_w)).overflow_hidden())
+                    .bg(crate::design::alpha(crate::design::color::popover(), 0.95 * elev))
+                    .rounded(px(crate::design::R))
+                    .border_1()
+                    .border_color(crate::design::color::border().opacity(elev))
+                    .shadow(crate::design::shadow::popover().into_iter().map(|mut s| { s.color.a *= elev; s }).collect::<Vec<_>>())
+            })
+            .when(mode == CatMode::Forced, |d| d.on_mouse_down_out(cx.listener(|ed, _, _, cx| ed.set_cat_pinned(false, cx))))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(pin)
+            .children(body);
+        Some(if floating { deferred(el).with_priority(2).into_any_element() } else { el.into_any_element() })
     }
 
     fn catalogue_list(&mut self, width: f32, max_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -375,23 +488,81 @@ impl Editor {
             }
             rows.push((e.clone(), parent));
         }
-        let active = self.cat_active;
-        if active != self.cat_shown_active {
-            self.cat_shown_active = active;
-            if let Some(ix) = rows.iter().position(|(e, _)| Some(e.id) == active) {
-                self.cat_scroll.scroll_to_item(ix, ScrollStrategy::Top);
-            }
-        }
-        let collapsed = self.cat_collapsed.clone();
-        let mut style = window.text_style();
-        style.font_family = theme::ui_family().into();
-        let entity = cx.entity();
         let n = rows.len();
-        let rows = Rc::new(rows);
         let h = (n as f32 * ROW_H + 22.).min(max_h.max(ROW_H));
         let scrolls = n as f32 * ROW_H + 22. > h;
         // a list that scrolls runs out to the side, its rows `room_for` clear of the shared scrollbar's lane
         let text_w = if scrolls { width - crate::design::scroll::room_for(0.) } else { width - 11. };
+        let active = self.cat_active;
+        let active_ix = rows.iter().position(|(e, _)| Some(e.id) == active);
+        if active != self.cat_shown_active {
+            self.cat_shown_active = active;
+            if let Some(ix) = active_ix {
+                self.cat_scroll.scroll_to_item(ix, ScrollStrategy::Top);
+            }
+        }
+        if let Some(ix) = active_ix {
+            let rx = 6. + INDENT * (rows[ix].0.level - 1) as f32;
+            let rw = (text_w - rx).max(1.);
+            let target = [rx, ix as f32 * ROW_H, rw];
+            if !self.cat_pill_init {
+                self.cat_pill_y = crate::sidebar_drag::Spring::new(target);
+                self.cat_pill_init = true;
+            } else {
+                let dy = target[1] - self.cat_pill_y.p[1];
+                if dy.abs() > 240. {
+                    self.cat_pill_y.p[1] = target[1] - dy.signum() * 240.;
+                    self.cat_pill_y.v[1] = 0.;
+                }
+            }
+            self.cat_pill_y.target = target;
+            if crate::settings::motion_high() {
+                let now = web_time::Instant::now();
+                let dt = self.cat_pill_at.replace(now).map_or(0., |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
+                if self.cat_pill_y.step(dt) { window.request_animation_frame(); }
+                else { self.cat_pill_at = None; }
+            } else {
+                self.cat_pill_y.p = target;
+                self.cat_pill_y.v = [0.; 3];
+                self.cat_pill_at = None;
+            }
+        } else {
+            self.cat_pill_init = false;
+            self.cat_pill_at = None;
+        }
+        let high = crate::settings::motion_high();
+        if high {
+            let now = web_time::Instant::now();
+            let hdt = self.cat_hover_at.replace(now).map_or(0., |t| now.saturating_duration_since(t).as_secs_f32()).min(0.05);
+            let hovered = self.cat_hover.filter(|hid| Some(*hid) != active && rows.iter().any(|(e, _)| e.id == *hid));
+            if let Some(hid) = hovered {
+                self.cat_hover_fx.entry(hid).or_insert_with(|| {
+                    crate::sidebar_drag::Fade::new(0., crate::sidebar_drag::HOVER_IN.0, crate::sidebar_drag::HOVER_IN.1)
+                });
+            }
+            let any_hover = hovered.is_some();
+            let mut moving = false;
+            for (&hid, fx) in &mut self.cat_hover_fx {
+                let want = if hovered == Some(hid) { 1. } else { 0. };
+                if (fx.to - want).abs() > 0.001 {
+                    fx.retune(if want > 0.5 { crate::sidebar_drag::HOVER_IN } else if any_hover { crate::sidebar_drag::HOVER_SWITCH } else { crate::sidebar_drag::HOVER_OUT });
+                    fx.to = want;
+                }
+                moving |= fx.step(hdt);
+            }
+            self.cat_hover_fx.retain(|_, fx| fx.p > 0.002 || fx.to > 0.5 || fx.v.abs() > 0.005);
+            if moving { window.request_animation_frame(); }
+            else { self.cat_hover_at = None; }
+        } else {
+            self.cat_hover_fx.clear();
+            self.cat_hover_at = None;
+        }
+        let hover_fx = Rc::new(self.cat_hover_fx.clone());
+        let collapsed = self.cat_collapsed.clone();
+        let mut style = window.text_style();
+        style.font_family = theme::ui_family().into();
+        let entity = cx.entity();
+        let rows = Rc::new(rows);
         let list = uniform_list("catalogue-list", n, move |range, window, _| {
             range
                 .map(|ix| {
@@ -400,30 +571,47 @@ impl Editor {
                     let title = e.id == TITLE;
                     let size = if title { 14. } else { 13. };
                     let indent = INDENT * (e.level - 1) as f32;
-                    let avail = text_w - indent - 16.;
+                    let avail = text_w - 6. - indent - 14. - 6.;
                     let runs = crate::editor_ui::ui_runs(&e.text, &TextStyle { font_size: px(size).into(), ..style.clone() }, &[], style.color);
                     let full_w = window.text_system().shape_line(e.text.clone(), px(size), &runs, None).width;
                     // The outline: quiet secondary rows, the current one in full text colour.
                     let on = Some(e.id) == active;
                     let color = if on { Theme::text() } else { Theme::text_caption() };
-                    let (id, ent, ent2) = (e.id, entity.clone(), entity.clone());
+                    let rx = 6. + indent;
+                    let rw = (text_w - rx).max(1.);
+                    let (id, ent, ent2, ent3) = (e.id, entity.clone(), entity.clone(), entity.clone());
+                    let hover_a = if high && !on { hover_fx.get(&id).map_or(0., |f| f.unit()) } else { 0. };
                     let group = SharedString::from(format!("cat-row-{ix}"));
-                    let row = div()
+                    let item = div()
                         .id(("cat-row", ix))
                         .group(group.clone())
-                        .w(px(text_w))
-                        .h(px(ROW_H))
-                        .pb(px(8.))
-                        .pl(px(indent))
+                        .ml(px(rx))
+                        .w(px(rw))
+                        .h(px(ROW_H - 4.))
+                        .pr(px(6.))
                         .flex()
+                        .items_center()
+                        .rounded(px(6.))
                         .cursor_pointer()
+                        .when(!on && !high, |d| d.hover(|s| s.bg(Theme::sidebar_hover())))
+                        .when(!on && high && hover_a > 0.005, |d| d.bg(Theme::sidebar_hover().opacity(hover_a)))
+                        .on_hover(move |hovered: &bool, _, cx| {
+                            let h = *hovered;
+                            ent3.update(cx, |ed, cx| {
+                                let next = if h { Some(id) } else if ed.cat_hover == Some(id) { None } else { ed.cat_hover };
+                                if next != ed.cat_hover {
+                                    ed.cat_hover = next;
+                                    cx.notify();
+                                }
+                            });
+                        })
                         .child(
                             div()
                                 .id(("cat-fold", ix))
                                 .flex_none()
-                                .w(px(16.))
+                                .w(px(14.))
                                 .h(px(22.))
-                                .px(px(3.))
+                                .px(px(2.))
                                 .py(px(6.))
                                 .when(*parent, |d| {
                                     d.child(
@@ -462,7 +650,8 @@ impl Editor {
                                 .child(ui_text(e.text.clone())),
                         )
                         .on_click(move |_, _, cx| ent.update(cx, |ed, cx| ed.jump_to_heading(id, cx)));
-                    if f32::from(full_w) > avail { row.tip_label(e.text.to_string(), TipSide::Right) } else { row }
+                    let item = if f32::from(full_w) > avail { item.tip_label(e.text.to_string(), TipSide::Right) } else { item };
+                    div().w(px(text_w)).h(px(ROW_H)).pb(px(4.)).child(item)
                 })
                 .collect()
         })
@@ -474,7 +663,32 @@ impl Editor {
         .pb(px(if scrolls { 44. } else { 22. }));
         // A list that scrolls keeps the wheel: the page under it stays put.
         let handle = self.cat_scroll.0.borrow().base_handle.clone();
-        div().relative().w(px(width)).when(scrolls, |d| d.on_scroll(|_, _, cx| cx.stop_propagation())).child(list).child(self.cat_bar.render(&handle)).into_any_element()
+        let pill = active_ix.map(|_| {
+            let handle = handle.clone();
+            let [px_x, py_y, pw] = self.cat_pill_y.p;
+            let color = Theme::sidebar_selected();
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    // Read offset in paint after `uniform_list` prepaint has clamped overscroll and run `scroll_to_item`.
+                    let py = py_y + f32::from(handle.offset().y);
+                    if py > -ROW_H && py < f32::from(bounds.size.height) {
+                        let b = Bounds::new(point(bounds.left() + px(px_x), bounds.top() + px(py)), size(px(pw), px(ROW_H - 4.)));
+                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                            window.paint_quad(fill(b, color).corner_radii(px(6.)));
+                        });
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
+        div().relative().overflow_hidden().w(px(width))
+            .when(scrolls, |d| d.on_scroll(|_, _, cx| cx.stop_propagation()))
+            .children(pill)
+            .child(list)
+            .child(self.cat_bar.render(&handle))
+            .into_any_element()
     }
 }
 

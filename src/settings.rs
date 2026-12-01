@@ -441,6 +441,7 @@ pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
 pub(crate) fn refresh_all(this: &mut Workspace, cx: &mut Context<Workspace>) {
     fn refresh(ws: &mut Workspace, cx: &mut Context<Workspace>) {
         ws.settings_filter.update(cx, |f, cx| { f.placeholder_color = Theme::text_disabled(); f.set_placeholder(tr("搜索快捷键", "Search shortcuts"), cx) });
+        ws.trash_filter.update(cx, |f, cx| { f.placeholder_color = Theme::text_disabled(); f.set_placeholder(tr("搜索回收站", "Search trash"), cx) });
         ws.search.update(cx, |f, _| f.placeholder_color = Theme::text_disabled());
         if let Some(editor) = &ws.editor {
             editor.update(cx, |e, cx| { e.cache.borrow_mut().clear(); e.refresh_theme(); cx.notify(); });
@@ -515,6 +516,10 @@ impl Page {
 /// The sidebar list, one evenly spaced run (seven rows need no unlabelled
 /// groups); `None` is 回收站 (its own view, shown with this sidebar).
 const NAV: [Option<Page>; 7] = [Some(Page::General), Some(Page::Appearance), Some(Page::Agents), Some(Page::Shortcuts), Some(Page::Library), None, Some(Page::About)];
+
+pub(crate) fn nav_index(page: Option<Page>) -> usize {
+    NAV.iter().position(|p| *p == page).unwrap_or(0)
+}
 
 // ---- controls (switch on the accent, 30pt buttons, grouped rows)
 
@@ -1441,6 +1446,7 @@ impl Workspace {
         self.theme_menu = None;
         self.lang_menu = None;
         self.pref_menu = None;
+        self.trash_days_menu = false;
         self.settings_scroll.set_offset(point(px(0.), px(0.)));
         self.shortcut_error = None;
         if self.view != View::Settings { self.show_view(View::Settings, cx); }
@@ -1451,28 +1457,43 @@ impl Workspace {
         crate::devtools::rows_begin(window);
         let current = (self.view == View::Settings).then_some(self.settings_page);
         let in_trash = self.view == View::Trash;
-        let nav_row = |page: Option<Page>, cx: &mut Context<Self>| {
+        let high = motion_high();
+        let nav_row = |idx: usize, page: Option<Page>, cx: &mut Context<Self>| {
             let on = if page.is_some() { page == current } else { in_trash };
             let (title, icon) = page.map_or((tr("回收站", "Trash"), "bin"), |p| (p.title(), p.icon()));
+            let hover_a = if high && !on { self.settings_hover_fx[idx].unit() } else { 0. };
             div().id(SharedString::from(format!("settings-nav-{page:?}"))).h(px(sb::ROW_H)).flex().items_center().pl(px(6.)).pr(px(4.)).rounded(px(sb::ROW_R))
                 .relative().children(crate::devtools::row_probe(title))
                 .text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).cursor_pointer()
-                .when(on, |d| d.bg(Theme::sidebar_selected()).text_color(Theme::text()))
-                .when(!on, |d| d.text_color(Theme::sidebar_text()).hover(|s| s.bg(Theme::sidebar_hover())))
+                .when(on, |d| d.text_color(Theme::text()))
+                .when(!on, |d| d.text_color(Theme::sidebar_text())
+                    .when(!high, |d| d.hover(|s| s.bg(Theme::sidebar_hover())))
+                    .when(high && hover_a > 0.005, |d| d.bg(Theme::sidebar_hover().opacity(hover_a))))
+                .on_hover(cx.listener(move |w, hovered: &bool, _, cx| {
+                    let next = if *hovered { Some(idx) } else if w.settings_hover == Some(idx) { None } else { w.settings_hover };
+                    if next != w.settings_hover { w.settings_hover = next; cx.notify(); }
+                }))
                 .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(ui::icon(icon, sb::ROW_ICON, Theme::icon())))
                 .child(title)
-                .on_click(cx.listener(move |w, _, _, cx| match page { Some(p) => w.open_settings(p, cx), None => w.show_view(View::Trash, cx) }))
+                .on_click(cx.listener(move |w, _, _, cx| { match page { Some(p) => w.open_settings(p, cx), None => w.show_view(View::Trash, cx) } w.close_sidebar_overlay(); cx.notify(); }))
         };
         div().w(px(self.sidebar_w(window))).h_full().flex_none().flex().flex_col().text_color(Theme::text()).font_family(theme::ui_family())
-            // The document sidebar's header, 返回 where 添加文件夹 is: the toggle doesn't move.
-            .child(self.sidebar_header(crate::ui::header_icon("settings-back", "arrow-left").relative().child(self.folder_page.track("settings-back")).tip(tr("返回", "Back"), Some("Esc"))
-                .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx))), cx))
+            // Keep the collapse toggle in the same spot as the document sidebar; 返回 sits in the footer where 设置 was.
+            .child(self.sidebar_header(div(), cx))
             // The document sidebar's rhythm: 设置 sits where the first folder's heading does, a
             // row right under the bar, and the rows follow `ROW_GAP` apart.
-            .child(div().px(px(sb::SB_X)).flex().flex_col().gap(px(sb::ROW_GAP))
+            .child(div().flex_1().min_h_0().px(px(sb::SB_X)).flex().flex_col().gap(px(sb::ROW_GAP))
                 .child(div().h(px(sb::ROW_H)).flex().items_center().pl(px(4.))
                     .child(div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(tr("设置", "Settings"))))
-                .children(NAV.iter().map(|p| nav_row(*p, cx)).collect::<Vec<_>>()))
+                .child(div().relative().flex().flex_col().gap(px(sb::ROW_GAP))
+                    .child(div().absolute().left_0().right_0().top(px(self.settings_nav_y.p[0])).h(px(sb::ROW_H)).rounded(px(sb::ROW_R)).bg(Theme::sidebar_selected()))
+                    .children(NAV.iter().enumerate().map(|(i, p)| nav_row(i, *p, cx)).collect::<Vec<_>>())))
+            .child(sb::footer_slot(
+                sb::footer_row("settings-back", "arrow-left", tr("返回", "Back"))
+                    .child(self.folder_page.track("settings-back"))
+                    .tip(tr("返回", "Back"), Some("Esc"))
+                    .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx))),
+            ))
             .into_any_element()
     }
 
@@ -1493,12 +1514,35 @@ impl Workspace {
     /// Back to where 设置 was opened from: the document, a folder's page or
     /// the default page (that one too when what it was is gone).
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.close_sidebar_overlay();
         let back = match self.settings_from {
             View::Doc if self.editor.is_some() && self.current.is_some() => View::Doc,
             View::Folder if self.folder_current.is_some() => View::Folder,
             _ => View::Default,
         };
         self.show_view(back, cx);
+    }
+
+    /// The settings shell: a drag-only title bar, then the scrolled, centred
+    /// `COLUMN_W` column with the 22pt page title, optional right-hand controls
+    /// and body. Shared by every Settings page and 回收站.
+    pub(crate) fn settings_shell(&self, id: &'static str, scroll: &ScrollHandle, title: impl Into<SharedString>, actions: Option<AnyElement>, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
+            // The bar only drags the window; the page title heads the centred column.
+            .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
+                .when(cfg!(target_os = "macos") && !self.sidebar_docked(), |d| d.pl(px(theme::TRAFFIC_LIGHTS_W)).child(self.header_navigation(cx))))
+            .child(div().id(id).flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).child(crate::design::scroll::bar_corners(id, scroll, 0., crate::design::scroll::WINDOW_R))
+                .child({
+                    let t = self.settings_page_anim.unit();
+                    div().w_full().flex().flex_col().items_center().px(px(32.)).pb(px(64.))
+                        .when(t < 0.999, |d| d.opacity(0.6 + 0.4 * t))
+                        .child(div().w_full().max_w(px(COLUMN_W)).flex().flex_col().gap(px(28.))
+                            .child(div().flex().items_center().gap(px(16.))
+                                .child(div().flex_1().min_w_0().px(px(4.)).text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(title.into()))
+                                .children(actions))
+                            .child(body))
+                }))
+            .into_any_element()
     }
 
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1511,18 +1555,8 @@ impl Workspace {
             Page::Agents => crate::agent_connect::page(cx),
             Page::About => self.about_page(cx),
         };
-        div().flex_1().min_w_0().h_full().flex().flex_col().bg(Theme::bg_body()).text_color(Theme::text()).font_family(theme::ui_family())
-            // The bar only drags the window; the page title heads the centred column.
-            .child(div().h(px(crate::app::HEADER_H)).flex_none().flex().items_center().title_bar()
-                .when(!self.sidebar_open, |d| d.pl(px(theme::TRAFFIC_LIGHTS_W)).child(self.header_navigation(cx))))
-            .child(div().id("settings-content").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_scroll).child(crate::design::scroll::bar_corners("settings-content", &self.settings_scroll, 0., crate::design::scroll::WINDOW_R))
-                .child(div().w_full().flex().flex_col().items_center().px(px(32.)).pb(px(64.))
-                    .child(div().w_full().max_w(px(if page == Page::Shortcuts { 760. } else { COLUMN_W })).flex().flex_col().gap(px(28.))
-                        .child(div().flex().items_center().gap(px(16.))
-                            .child(div().flex_1().min_w_0().px(px(4.)).text_size(px(22.)).line_height(px(28.)).font_weight(FontWeight::SEMIBOLD).child(page.title()))
-                            .when(page == Page::Shortcuts, |d| d.child(self.shortcut_actions(cx))))
-                        .child(body))))
-            .into_any_element()
+        let actions = (page == Page::Shortcuts).then(|| self.shortcut_actions(cx));
+        self.settings_shell("settings-content", &self.settings_scroll, page.title(), actions, body, cx)
     }
 
     fn general_page(&self, cx: &mut Context<Self>) -> AnyElement {

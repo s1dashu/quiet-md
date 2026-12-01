@@ -493,7 +493,7 @@ impl Editor {
                     ),
             )
             .child(body);
-        Some(el.into_any_element())
+        Some(deferred(el).with_priority(3).into_any_element())
     }
 }
 

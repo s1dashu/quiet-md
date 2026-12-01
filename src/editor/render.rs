@@ -1574,18 +1574,63 @@ impl Editor {
                 }
             },
             Reveal::Find(p) => (p.block, caret_rect(p)),
+            Reveal::Block(id) if id == TITLE => {
+                let (est_at, _, view_h) = self.list.estimated_scroll_metrics();
+                let ready = !crate::settings::motion_high() || tries > 0 || est_at <= view_h * 1.5;
+                (id, ready.then(Bounds::default))
+            }
             Reveal::Block(id) => (id, self.block_bounds.borrow().get(&id).copied()),
         };
+        let at = self.list.scroll_px_offset_for_scrollbar().y;
         let Some(t) = target else {
-            if tries < 3
-                && let Some(ix) = self.item_of(block)
-            {
-                self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
-                self.reveal = Some((req, tries + 1));
-                // A caret off the page lands in the middle in one go, not a glide from the top.
-                self.tw_snap = true;
-                // `refresh` is a no-op while drawing.
-                window.request_animation_frame();
+            if let Some(ix) = self.item_of(block) {
+                let top = self.list.logical_scroll_top();
+                let from_ix = top.item_ix;
+                let high = crate::settings::motion_high();
+                let block_jump = matches!(req, Reveal::Block(_));
+                if block_jump && high && tries == 0 && ix != from_ix && view.size.height > px(1.) {
+                    // Jump directly to a consistent pixel distance (~0.45-0.5 viewport) before the target
+                    // using estimated metrics so neither direction depends on item count or unmeasured 0px blocks.
+                    self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+                    let (est_at, content, view_h) = self.list.estimated_scroll_metrics();
+                    let max_off = (content - view_h).max(px(0.));
+                    let near = if ix > from_ix {
+                        (est_at.min(max_off) - view_h * 0.5).max(px(0.))
+                    } else {
+                        (est_at + view_h * 0.45).min(max_off)
+                    };
+                    self.list.scroll_to_estimated_offset(near);
+                    self.glide = None;
+                    self.reveal = Some((req, 1));
+                    window.request_animation_frame();
+                } else if block_jump && high && tries > 0 && tries < 30 && (from_ix != ix || top.offset_in_item > px(0.)) {
+                    // Target is just outside the painted viewport (leading overdraw measures without painting);
+                    // glide smoothly using estimated offsets so unmeasured 0px items above scroll_top never teleport.
+                    let (cur_est, content, view_h) = self.list.estimated_scroll_metrics();
+                    let still = self.glide.map_or(0, |(_, before, n)| if (cur_est - before).abs() < px(0.25) { n + 1 } else { 0 });
+                    if still >= 3 {
+                        self.glide = None;
+                    } else {
+                        let dt = self.glide.map_or(1. / 60., |(t, _, _)| t.elapsed().as_secs_f32().min(0.05));
+                        let k = 1. - (-dt / 0.095).exp();
+                        let mag = (view_h * 0.45 * k).clamp(px(14.), px(42.));
+                        let step = if from_ix < ix { mag } else { -mag };
+                        let next = (cur_est + step).clamp(px(0.), (content - view_h).max(px(0.)));
+                        self.list.scroll_to_estimated_offset(next);
+                        self.glide = Some((web_time::Instant::now(), cur_est, still));
+                        self.reveal = Some((req, tries + 1));
+                        window.request_animation_frame();
+                    }
+                } else if tries < 3 || (block_jump && tries == 30) {
+                    self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+                    self.reveal = Some((req, tries + 1));
+                    // A caret off the page lands in the middle in one go, not a glide from the top.
+                    if !block_jump {
+                        self.tw_snap = true;
+                    }
+                    // `refresh` is a no-op while drawing.
+                    window.request_animation_frame();
+                }
             }
             return;
         };
@@ -1609,13 +1654,22 @@ impl Editor {
             Reveal::Find(_) if crate::settings::typewriter() && !self.read_only => t.center().y - (view.top() + view.size.height * TYPEWRITER_LINE),
             Reveal::Find(_) if t.top() >= view.top() + px(250.) && t.bottom() <= view.bottom() - margin => px(0.),
             Reveal::Find(_) => t.top() - (view.top() + view.size.height / 2.),
-            Reveal::Block(_) => t.top() - view.top() - px(24.),
+            Reveal::Block(id) if id == TITLE => {
+                let cur_est = self.list.estimated_scroll_metrics().0;
+                if cur_est < px(1.) { px(0.) } else { -cur_est }
+            }
+            Reveal::Block(_) => {
+                let d = t.top() - view.top() - px(24.);
+                if d.abs() < px(1.) { px(0.) } else { d }
+            }
         };
-        let at = self.list.scroll_px_offset_for_scrollbar().y;
+        let block_jump = matches!(req, Reveal::Block(_));
+        let (cur_est, est_content, est_view) = self.list.estimated_scroll_metrics();
+        let track_y = if block_jump { cur_est } else { at };
         // The page's start or end held the last glide steps: the line goes no
         // further. (Some frames draw before a step lands: one still frame is no stop.)
-        let still = self.glide.map_or(0, |(_, before, n)| if (at - before).abs() < px(0.25) { n + 1 } else { 0 });
-        let held = tw && still >= 3;
+        let still = self.glide.map_or(0, |(_, before, n)| if (track_y - before).abs() < px(0.25) { n + 1 } else { 0 });
+        let held = (tw || block_jump) && still >= 3;
         // The caret's line is (or is on its way to) the middle: a resize keeps it there.
         if matches!(req, Reveal::Caret) { self.tw_centred = tw; }
         // A window resize, the sidebar or 专注模式 reflowed the page: no glide.
@@ -1623,19 +1677,29 @@ impl Editor {
         if d == px(0.) || held {
             self.glide = None;
         } else {
-            // 丰富 glides there (the rest of the way shrinks by e^(−t/60ms),
-            // re-aimed each frame as the text moves); 克制 jumps, and so does a
-            // jump of more than a page (a big paste, undo far away).
-            let step = match tw && crate::settings::motion_high() && !snap && d.abs() <= view.size.height {
-                true => {
-                    let dt = self.glide.map_or(1. / 60., |(t, _, _)| t.elapsed().as_secs_f32().min(0.05));
-                    let s = d * (1. - (-dt / 0.06).exp());
-                    if s.abs() < px(1.) { d } else { s }
-                }
-                false => d,
+            // 丰富 glides there (the rest of the way shrinks exponentially,
+            // re-aimed each frame as the text moves); 克制 jumps.
+            let max_d = if block_jump { view.size.height * 1.5 } else { view.size.height };
+            let high = crate::settings::motion_high();
+            let smooth = ((tw && !snap) || block_jump) && high && d.abs() <= max_d;
+            let step = if smooth {
+                let dt = self.glide.map_or(1. / 60., |(t, _, _)| t.elapsed().as_secs_f32().min(0.05));
+                let tau = if block_jump { 0.095 } else { 0.06 };
+                let s = d * (1. - (-dt / tau).exp());
+                if s.abs() < px(0.5) { d } else { s }
+            } else if block_jump && high {
+                // Measured far jump (> 1.5 viewports): land ~0.45 viewport short, then glide smoothly into place.
+                d - d.signum() * (view.size.height * 0.45)
+            } else {
+                d
             };
-            self.list.scroll_by(step);
-            self.glide = (step != d).then(|| (web_time::Instant::now(), at, still));
+            if block_jump {
+                let next = (cur_est + step).clamp(px(0.), (est_content - est_view).max(px(0.)));
+                self.list.scroll_to_estimated_offset(next);
+            } else {
+                self.list.scroll_by(step);
+            }
+            self.glide = (step != d).then(|| (web_time::Instant::now(), track_y, still));
             if self.glide.is_some() { self.reveal = Some((req, 0)); }
             window.request_animation_frame();
         }
@@ -1987,11 +2051,11 @@ impl Editor {
             )
             .child(self.page_scrollbar())
             .children(file_line)
-            .children(catalogue)
             .children(overlays)
             .children(col_overlay)
             .children(table_overlay)
             .children(block_overlay)
+            .children(catalogue)
             .children(image_layer)
             .children(zoom_badge)
             .children(marquee)

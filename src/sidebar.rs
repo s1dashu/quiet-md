@@ -120,7 +120,7 @@ impl Workspace {
     /// page's header buttons. The toggle sits in the same spot in every sidebar; hidden, it waits
     /// by the traffic lights.
     pub(crate) fn sidebar_header(&self, first: impl IntoElement, cx: &mut Context<Self>) -> Div {
-        div()
+        let bar = div()
             .h(px(crate::app::HEADER_H))
             .mb(px(-LIST_LIFT))
             .flex_none()
@@ -128,14 +128,31 @@ impl Workspace {
             .items_center()
             .pl(px(theme::TRAFFIC_LIGHTS_W))
             .pr(px(SB_X + 4.))
-            .title_bar()
-            .child(div().flex_1())
-            .children(crate::settings::update_pill(cx))
-            .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
-                .child(first)
-                .child(crate::ui::header_icon("collapse-sidebar", "sidebar")
-                    .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
-                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(false, cx)))))
+            .title_bar();
+        if cfg!(target_os = "macos") {
+            let toggle = crate::ui::header_icon("collapse-sidebar", "sidebar")
+                .tip(crate::settings::tr("收起侧栏", "Hide sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
+                .on_click(cx.listener(|w, _, _, cx| {
+                    if w.sidebar_overlay || w.sidebar_auto_hidden { w.sidebar_open = false; cx.notify(); } else { w.set_sidebar(false, cx); }
+                }));
+            bar.child(div().flex_1())
+                .children(crate::settings::update_pill(cx))
+                .child(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(first).child(toggle))
+        } else {
+            // Windows / Linux: reserve space for the single window-pinned sidebar toggle at top-left,
+            // and fade out right-hand header controls before they slide into it (t <= 0.35 -> opacity 0).
+            let right_a = ((self.sidebar_anim.unit() - 0.35) / 0.65).clamp(0., 1.);
+            bar.child(div().w(px(28.)).ml(px(4.)).flex_none())
+                .child(div().flex_1())
+                .when(right_a > 0.01, |d| {
+                    d.child(
+                        div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP))
+                            .when(right_a < 0.999, |d| d.opacity(right_a))
+                            .children(crate::settings::update_pill(cx))
+                            .child(first),
+                    )
+                })
+        }
     }
 
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -516,8 +533,7 @@ impl Workspace {
         let id = e.id.clone();
         let slot = format!("add-{key}-{}", e.id);
         let (record, lookup) = (self.more_bounds.clone(), self.more_bounds.clone());
-        let anchor = |b: Bounds<Pixels>| crate::design::hang(b, crate::design::Align::Start, None).0;
-        let open = self.create_menu.as_ref().is_some_and(|(p, pos)| p.as_deref() == Some(e.id.as_str()) && self.more_bounds.borrow().get(&slot).is_some_and(|b| anchor(*b) == *pos));
+        let open = self.create_menu.as_ref().is_some_and(|(p, _, c)| p.as_deref() == Some(e.id.as_str()) && matches!(c, Anchor::TopLeft | Anchor::BottomLeft));
         Button::ghost(SharedString::from(format!("add-{key}-{}", e.id)))
             .sized(ButtonSize::Xs)
             .on_wash()
@@ -531,8 +547,9 @@ impl Workspace {
             .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 w.row_menu = None;
-                let Some(pos) = lookup.borrow().get(&slot).copied().map(anchor) else { return };
-                w.create_menu = if open { None } else { Some((Some(id.clone()), pos)) };
+                let Some(b) = lookup.borrow().get(&slot).copied() else { return };
+                let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, None);
+                w.create_menu = if open { None } else { Some((Some(id.clone()), pos, corner)) };
                 cx.notify();
             }))
     }
@@ -551,7 +568,7 @@ impl Workspace {
         let heading = key == "doc" && crate::shared_store::top_of_row(&e.id).is_some();
         let lib_batch = self.batch.is_some() && key == "doc";
         let float = key == "doc" && !lib_batch && self.rename.as_ref().is_none_or(|r| r.id != e.id);
-        let menu_open = self.row_menu.as_ref().is_some_and(|m| m.id == e.id && !m.batch && m.from.as_deref().is_some_and(|f| f.starts_with("sidebar:"))) || (folder && self.create_menu.as_ref().is_some_and(|(p, _)| p.as_deref() == Some(e.id.as_str())));
+        let menu_open = self.row_menu.as_ref().is_some_and(|m| m.id == e.id && !m.batch && m.from.as_deref().is_some_and(|f| f.starts_with("sidebar:"))) || (folder && self.create_menu.as_ref().is_some_and(|(p, _, _)| p.as_deref() == Some(e.id.as_str())));
         let give = if float { (if folder { 52. } else { 28. }) * if menu_open { 1. } else { self.folder_drag.reveal(&e.id) } } else { 0. };
         let selected = (self.view == View::Doc && (self.current.as_deref() == Some(e.id.as_str()) || (note.is_some() && self.current.as_deref() == note))) || (self.view == View::Folder && self.folder_current.as_deref() == Some(e.id.as_str()));
         let renaming = self.rename.as_ref().filter(|r| r.id == e.id).map(|r| r.field.clone());
