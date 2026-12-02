@@ -1,12 +1,7 @@
-//! A directory on a remote machine over the system's ssh (SSH 目录): 添加远程目录…
-//! pulls its `.md` files into a working copy under the system temp dir and
-//! opens that folder as a top-level one, so everything about a library — the
-//! sidebar, listing, editing, search — works as usual; Quiet edits Markdown
-//! files natively (`Meta::markdown`). Each saved Markdown file is written back
-//! to its remote directory off the window's thread. The mirror is session-only:
-//! it is never written to `folders.json`, so a later launch cannot see or edit
-//! it, and the OS may reclaim the temp folder. Only `.md` files sync: a Quiet
-//! document created in a mirrored folder stays local.
+//! A directory on a remote host over ssh (SSH 目录): 添加远程目录… pulls its
+//! `.md` files into a session-only working copy under the system temp dir and
+//! opens it as a top-level folder. Saves write back over ssh; the mount is
+//! never written to `folders.json`. Only `.md` files sync.
 
 use crate::app::Workspace;
 use crate::input::TextField;
@@ -28,8 +23,8 @@ impl Workspace {
     /// 添加远程目录…: host alias and remote path; the pull runs once both are in.
     pub(crate) fn open_remote_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
-        let host = cx.new(|cx| TextField::new(tr("主机（~/.ssh/config 里的名字）", "Host (a name from ~/.ssh/config)"), cx));
-        let dir = cx.new(|cx| TextField::new(tr("远程目录，如 ~/project/docs", "Remote directory, e.g. ~/project/docs"), cx));
+        let host = cx.new(|cx| TextField::new(tr("主机", "Host"), cx));
+        let dir = cx.new(|cx| TextField::new(tr("远程目录", "Remote directory"), cx));
         let focus = host.focus_handle(cx);
         window.focus(&focus, cx);
         self.remote_dialog = Some(RemoteDialog { host, dir, aliases: remote_ssh::host_aliases() });
@@ -64,7 +59,7 @@ impl Workspace {
         });
         if let Some((key, name)) = dup {
             if self.store.set_active_top(&key) { cx.defer(crate::settings::top_switched); }
-            let msg = format!("{} · {}", tr("已添加过这个远程目录，已切换到它", "This remote folder was already added; switched to it"), name);
+            let msg = format!("{} · {}", tr("已切换到该远程目录", "Switched to that remote folder"), name);
             self.show_toast_kind(ToastKind::Info, &msg, cx);
             return;
         }
@@ -125,9 +120,7 @@ impl Workspace {
         let picked = d.host.read(cx).text.trim().to_string();
         let aliases = if d.aliases.is_empty() { None } else {
             let host = d.host.clone();
-            let g = crate::design::geo();
-            Some(div().mt(px(g.label_gap)).flex().flex_wrap().gap(px(6.))
-                .child(div().text_size(px(g.text_xs)).text_color(crate::design::color::muted_foreground()).child(tr("可选", "Pick")))
+            Some(div().mt(px(crate::design::geo().label_gap)).flex().flex_wrap().gap(px(6.))
                 .children(d.aliases.iter().map(|a| {
                     let (a, host) = (a.clone(), host.clone());
                     let on = picked == a;
@@ -156,7 +149,7 @@ impl Workspace {
             .relative()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .title(tr("添加远程目录", "Add a Remote Folder"))
-            .description(tr("主机来自 ~/.ssh/config。目录里的 Markdown 文件拉到本地打开，和普通文件夹一样编辑；保存时写回远程。", "The host comes from ~/.ssh/config. The directory's Markdown files are pulled local and edited like any folder; saving writes them back."))
+            .description(tr("目录里的 Markdown 文件拉到本地编辑，保存时写回远程。", "Markdown files are pulled local and written back on save."))
             .closable(cx.listener(|w, _, _, cx| w.close_remote_dialog(cx)))
             .child(form)
             .footer(footer);
