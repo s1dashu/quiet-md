@@ -22,7 +22,7 @@ pub(crate) fn open_select(v: &mut TableView, cell: CellId, pos: Point<Pixels>, w
     v.aux.update(cx, |t, cx| { t.size = text_sm(); t.line_height = 20.; t.set_placeholder(crate::settings::label("查找或创建选项"), cx); t.set_text("", cx); });
     window.focus(&v.aux.focus_handle(cx), cx);
     v.rename = None;
-    v.open_popup(pos, Popup::Select { rec: cell.0, field: cell.1, editing: None }, cx);
+    v.open_popup(pos, Popup::Select { rec: cell.0, field: cell.1, editing: None, active: None }, cx);
 }
 
 pub(crate) fn open_date(v: &mut TableView, cell: CellId, pos: Point<Pixels>, cx: &mut Context<TableView>) {
@@ -41,8 +41,23 @@ pub(crate) fn open_links(v: &mut TableView, cell: CellId, pos: Point<Pixels>, wi
 /// Keys in the popup's search box.
 pub(crate) fn aux_event(v: &mut TableView, ev: TextFieldEvent, window: &mut Window, cx: &mut Context<TableView>) {
     match (&v.popup, ev) {
-        (Some((_, Popup::Select { rec, field, editing: None })), TextFieldEvent::Submit) => {
-            let (rec, fid, name) = (*rec, *field, v.aux.read(cx).text.trim().to_string());
+        (Some((_, Popup::Select { field, editing: None, active, .. })), TextFieldEvent::Down) => {
+            move_select(v, *field, *active, 1, cx);
+        }
+        (Some((_, Popup::Select { field, editing: None, active, .. })), TextFieldEvent::Up) => {
+            move_select(v, *field, *active, -1, cx);
+        }
+        (Some((_, Popup::Select { editing: None, .. })), TextFieldEvent::Changed) => {
+            if let Some((_, Popup::Select { active, .. })) = v.popup.as_mut() { *active = None; }
+            cx.notify();
+        }
+        (Some((_, Popup::Select { rec, field, editing: None, active, .. })), TextFieldEvent::Submit) => {
+            let (rec, fid, active) = (*rec, *field, *active);
+            if let Some(opt) = active {
+                pick_option(v, rec, fid, opt, window, cx);
+                return;
+            }
+            let name = v.aux.read(cx).text.trim().to_string();
             if name.is_empty() { return; }
             // Enter picks the option of that name, making it first if need be
             let id = ensure_option(v, fid, &name, cx);
@@ -62,9 +77,36 @@ pub(crate) fn aux_event(v: &mut TableView, ev: TextFieldEvent, window: &mut Wind
 }
 
 fn back_to_options(v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>) {
-    if let Some((_, Popup::Select { editing, .. })) = v.popup.as_mut() { *editing = None; }
+    if let Some((_, Popup::Select { editing, active, .. })) = v.popup.as_mut() { *editing = None; *active = None; }
     v.aux.update(cx, |t, cx| { t.size = text_sm(); t.line_height = 20.; t.set_placeholder(crate::settings::label("查找或创建选项"), cx); t.set_text("", cx); });
     window.focus(&v.aux.focus_handle(cx), cx);
+    cx.notify();
+}
+
+/// The options the search box leaves, in field order.
+fn shown_options<'a>(f: &'a Field, query: &str) -> Vec<&'a SelectOption> {
+    f.opts.options.iter().filter(|o| query.is_empty() || o.name.to_lowercase().contains(query)).collect()
+}
+
+/// ↑ / ↓ from the search box: move the keyboard's option, keeping it in view. The first Down takes
+/// the first option (Up, the last); past either end it stays.
+fn move_select(v: &mut TableView, field: FieldId, active: Option<OptId>, dir: i32, cx: &mut Context<TableView>) {
+    let shown: Vec<OptId> = {
+        let st = v.state.read(cx);
+        let Some(f) = st.doc.base.table(v.table).and_then(|t| t.field(field)) else { return };
+        let query = v.aux.read(cx).text.trim().to_lowercase();
+        shown_options(f, &query).into_iter().map(|o| o.id).collect()
+    };
+    if shown.is_empty() { return }
+    let pos = active.and_then(|id| shown.iter().position(|x| *x == id));
+    let ix = match (pos, dir > 0) {
+        (Some(i), true) => (i + 1).min(shown.len() - 1),
+        (Some(i), false) => i.saturating_sub(1),
+        (None, true) => 0,
+        (None, false) => shown.len() - 1,
+    };
+    if let Some((_, Popup::Select { active, .. })) = v.popup.as_mut() { *active = Some(shown[ix]); }
+    crate::design::scroll::handle("tb-select-list").scroll_to_item(ix);
     cx.notify();
 }
 
@@ -114,7 +156,7 @@ fn close_on_out<E: InteractiveElement>(d: E, cx: &Context<TableView>) -> E {
 }
 
 /// 单选 / 多选 / 人员's option list, or (after an option's ⋯) that option's name, colours and 删除.
-pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, editing: Option<OptId>, cx: &Context<TableView>) -> AnyElement {
+pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, editing: Option<OptId>, active: Option<OptId>, cx: &Context<TableView>) -> AnyElement {
     let (Some(f), Some(r)) = (t.field(fid), t.record(rec)) else { return div().into_any_element() };
     let chosen: Vec<OptId> = match r.get(fid) { Value::Select(ids) => ids.clone(), _ => vec![] };
     let person = f.ty == FieldType::Person;
@@ -140,12 +182,13 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
             .into_any_element();
     }
     let query = v.aux.read(cx).text.trim().to_lowercase();
-    let shown: Vec<&SelectOption> = f.opts.options.iter().filter(|o| query.is_empty() || o.name.to_lowercase().contains(&query)).collect();
+    let shown = shown_options(f, &query);
     let exact = f.opts.options.iter().any(|o| o.name.to_lowercase() == query);
     let mut list = crate::design::scroll::make_room(div().id("tb-select-list").max_h(px(280.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-select-list")).flex().flex_col(), "tb-select-list", crate::design::menu::PAD);
     for o in shown {
         let (oid, on, name) = (o.id, chosen.contains(&o.id), o.name.clone());
         list = list.child(div().id(("tb-opt", oid)).group("tb-opt").flex_none().h(px(32.)).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer()
+            .when(Some(oid) == active, |d| d.bg(Theme::fill_hover_strong()))
             .hover(|s| s.bg(Theme::fill_hover()))
             .child(div().flex_1().min_w_0().flex().child(if person { super::style::person(&o.name, o.color).into_any_element() } else { tag(&o.name, o.color).into_any_element() }))
             .when(on, |d| d.child(icon("check", 14., crate::design::color::foreground())))
@@ -158,7 +201,10 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
                     window.focus(&v.aux.focus_handle(cx), cx);
                     cx.notify();
                 })))
-            .on_click(cx.listener(move |v, _, window, cx| pick_option(v, rec, fid, oid, window, cx))));
+            .on_click(cx.listener(move |v, _, window, cx| {
+                if let Some((_, Popup::Select { active, .. })) = v.popup.as_mut() { *active = Some(oid); }
+                pick_option(v, rec, fid, oid, window, cx);
+            })));
     }
     if !query.is_empty() && !exact {
         let name = v.aux.read(cx).text.trim().to_string();

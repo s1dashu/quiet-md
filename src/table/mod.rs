@@ -158,6 +158,8 @@ pub enum TableEvent {
     Expand,
     /// The table or view shown changed: the block remembers which.
     Shown,
+    /// This block's own 筛选 changed (`where`): the block remembers it (the file's view does not).
+    BlockFilter(Option<String>),
     /// 笔记: open this note over the whole pane (整页打开).
     OpenNote(String),
     /// 笔记: a note was made, trashed or restored; the library's lists are stale.
@@ -210,17 +212,25 @@ pub(crate) enum Drag {
 /// What floats over the view. One at a time, with at most one `Dropdown` on top of it.
 pub(crate) enum Popup {
     FieldMenu(FieldId),
+    /// 更改字段类型: the types, each with its glyph.
+    FieldType(fields::TypeMenu),
     FieldForm(fields::FieldForm),
     CellMenu(RecId),
-    Select { rec: RecId, field: FieldId, editing: Option<OptId> },
+    Select { rec: RecId, field: FieldId, editing: Option<OptId>, active: Option<OptId> },
     Date { rec: RecId, field: FieldId, year: i64, month: u32 },
     Links { rec: RecId, field: FieldId },
     Files { rec: RecId, field: FieldId },
     /// 指向已有笔记: the library's documents, searched; `new`: an empty cell opened, 新建笔记 first.
     NotePick { rec: RecId, field: FieldId, new: bool },
     Panel(panels::Panel),
+    /// 统计: a column's numbers over the rows shown.
+    Stats(FieldId),
     /// The 「…」 menu: export, copy as Markdown.
     More,
+    /// A view tab's own menu: duplicate it, remove it.
+    ViewMenu(ViewId),
+    /// The tables in this base, to switch to (full pane).
+    Tables,
 }
 
 /// A plain list of choices on top of a popup (a form's select boxes).
@@ -248,7 +258,7 @@ impl DropItem {
 }
 
 /// Renaming in place: a view tab, a table tab.
-pub(crate) enum Rename { Table(TableId), Field(FieldId) }
+pub(crate) enum Rename { Table(TableId), Field(FieldId), View(ViewId) }
 
 /// `TableView::slide`: the springs, and the last frame's time for their step.
 #[derive(Default)]
@@ -265,6 +275,8 @@ pub struct TableView {
     pub standalone: bool,
     /// The block's height in a page.
     pub height: f32,
+    /// This block's own 筛选 (a `TableRef`'s `where`): shown here, not written into the file's view.
+    pub filter: Option<String>,
     /// The view's rows, computed against `Doc::rev`.
     pub(crate) result: Rc<query::ViewResult>,
     /// Top of each row of `result.rows`, and the total height.
@@ -272,7 +284,7 @@ pub struct TableView {
     /// Each shown record's place in `result.records`, and that place's row in `result.rows` (`usize::MAX`: folded away).
     pub(crate) order: Rc<HashMap<RecId, usize>>,
     pub(crate) row_of: Rc<Vec<usize>>,
-    result_key: (u64, TableId, ViewId, i64, u64),
+    result_key: (u64, TableId, ViewId, i64, u64, u64),
     pub(crate) sel: Option<Sel>,
     pub(crate) rows_sel: HashSet<RecId>,
     /// Selected columns (header clicks; ⇧ extends, ⌘ adds or takes away), in the order picked.
@@ -367,12 +379,22 @@ impl TableView {
             fdl_core::table::shown(base, shown).map(|(t, v)| (t.id, v.id)).unwrap_or((0, 0))
         };
         TableView {
-            state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height,
-            result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0),
+            state, focus: cx.focus_handle(), table, view, full, standalone, height: shown.height, filter: shown.filter.clone(),
+            result: Default::default(), tops: Default::default(), order: Default::default(), row_of: Default::default(), result_key: (u64::MAX, 0, 0, 0, 0, 0),
             sel: None, rows_sel: HashSet::new(), col_sel: vec![], editing: None, input, aux, scroll: point(0., 0.),
             body: Rc::new(Cell::new(Bounds::default())), lanes: Cell::new((0., 0.)), drag: None, popup: None, dropdown: None, rename: None,
             expanded: None, record: Default::default(), notes: Default::default(), find: None, find_input,
             grip_hover: None, slide: Default::default(), fit_lines: HashMap::new(), anchors: Default::default(), popup_corner: None, bar_thumbs: Default::default(), _refresh: refresh, _subs: subs,
+        }
+    }
+
+    /// A new table opens on its title cell: `/数据库` and 新建 land in the first cell, ready to type.
+    pub(crate) fn focus_first_cell(&mut self, cx: &App) {
+        let st = self.state.read(cx);
+        let Some(t) = st.doc.base.table(self.table) else { return };
+        let (Some(r), Some(f)) = (t.records.first(), t.fields.first()) else { return };
+        if self.sel.is_none() && t.records.len() == 1 && t.fields.len() == 1 {
+            self.sel = Some(Sel { anchor: (r.id, f.id), head: (r.id, f.id) });
         }
     }
 
@@ -384,6 +406,70 @@ impl TableView {
         let base = &self.state.read(cx).doc.base;
         let t = base.table(self.table);
         (t.map(|t| t.name.clone()), t.and_then(|t| t.view(self.view)).map(|v| v.name.clone()))
+    }
+
+    /// Show another view of this table. The block learns it through `Shown` (a page's
+    /// block remembers it); the full pane keeps it for this opening.
+    pub(crate) fn set_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        if self.view == id { return; }
+        self.view = id;
+        self.clear_selection();
+        self.scroll = point(0., 0.);
+        self.popup = None;
+        cx.notify();
+    }
+
+    /// ＋ 视图: another with this view's settings, shown at once.
+    pub(crate) fn new_view(&mut self, cx: &mut Context<Self>) {
+        let (tid, vid) = (self.table, self.view);
+        if let Some(id) = self.edit(cx, |d| d.duplicate_view(tid, vid)) {
+            self.view = id;
+            self.clear_selection();
+            self.scroll = point(0., 0.);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn duplicate_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        let tid = self.table;
+        if let Some(new) = self.edit(cx, |d| d.duplicate_view(tid, id)) {
+            self.view = new;
+            self.clear_selection();
+            self.scroll = point(0., 0.);
+            cx.notify();
+        }
+    }
+
+    /// This block's own 筛选 (its `where`), trimmed; None clears it. The page is told (`BlockFilter`)
+    /// and keeps it in the block, so it is saved and undone with the page, never the file's view.
+    pub fn set_block_filter(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let text = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        if self.filter == text { return; }
+        self.filter = text.clone();
+        cx.emit(TableEvent::BlockFilter(text));
+        cx.notify();
+    }
+
+    /// Show another table of this base (full pane): its first view.
+    pub(crate) fn pick_table(&mut self, id: TableId, cx: &mut Context<Self>) {
+        if self.table == id { return; }
+        self.table = id;
+        self.view = self.state.read(cx).doc.base.table(id).and_then(|t| t.views.first()).map_or(0, |v| v.id);
+        self.clear_selection();
+        self.scroll = point(0., 0.);
+        self.popup = None;
+        cx.notify();
+    }
+
+    pub(crate) fn remove_view(&mut self, id: ViewId, cx: &mut Context<Self>) {
+        let tid = self.table;
+        if !self.edit(cx, |d| d.remove_view(tid, id)) { return; }
+        if self.view == id {
+            self.view = self.state.read(cx).doc.base.table(tid).and_then(|t| t.views.first()).map_or(self.view, |v| v.id);
+        }
+        self.clear_selection();
+        self.scroll = point(0., 0.);
+        cx.notify();
     }
 
     /// Run an edit on the document (one undo step per `Doc` call inside `f`).
@@ -413,9 +499,12 @@ impl TableView {
         // 适应内容: the rows are laid out again when a column's width changes too (as saved: not while dragged)
         let fit = v.opts.row_height == RowHeight::Fit;
         let widths = if fit { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); for f in t.visible_fields(v) { f.id.hash(&mut h); t.width(v, f.id).to_bits().hash(&mut h); } h.finish() | 1 } else { 0 };
-        let key = (st.doc.rev, self.table, self.view, today, widths);
+        // this block's own filter, read with the view's on top (`run_with`); empty text, none
+        let extra = self.filter.as_deref().and_then(|s| query::parse_where(t, s).ok());
+        let filter_key = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); self.filter.hash(&mut h); h.finish() | 1 };
+        let key = (st.doc.rev, self.table, self.view, today, widths, filter_key);
         if key != self.result_key {
-            let result = query::run(base, t, v);
+            let result = query::run_with(base, t, v, extra.as_ref());
             let mut tops = Vec::with_capacity(result.rows.len() + 1);
             let (mut y, h) = (0., row_px(v.opts.row_height));
             let fitted = fit.then(|| grid::fit_heights(&mut self.fit_lines, base, t, v, &result, cx));
@@ -595,6 +684,10 @@ impl TableView {
         if save && !name.is_empty() {
             match r {
                 Rename::Table(t) => { self.edit(cx, |d| d.rename_table(t, &name)); }
+                Rename::View(v) => {
+                    let tid = self.table;
+                    self.edit(cx, |d| d.rename_view(tid, v, &name));
+                }
                 Rename::Field(f) => {
                     let tid = self.table;
                     let field = self.state.read(cx).doc.base.table(tid).and_then(|t| t.field(f)).cloned();
@@ -606,37 +699,20 @@ impl TableView {
         cx.notify();
     }
 
-    /// 「+」 in the header: a 文本 column at the end, picked, its name in its box to type over;
-    /// scrolled into sight.
-    pub(crate) fn add_text_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_edit(true, window, cx);
-        let tid = self.table;
-        let Some(fid) = self.edit(cx, |d| d.add_field(tid, None, "", FieldType::Text, field::default_opts(FieldType::Text))) else { return };
-        self.col_sel = vec![fid];
-        self.sel = None;
-        self.rows_sel.clear();
-        self.scroll.x = f32::MAX;
-        let state = self.state.clone();
-        if let Some(t) = state.read(cx).doc.base.table(tid) && let Some(view) = t.view(self.view) {
-            let cols = self.cols(t, view);
-            self.clamp_scroll(&cols, row_px(view.opts.row_height));
-        }
-        self.begin_rename(Rename::Field(fid), window, cx);
-    }
-
     pub(crate) fn begin_rename(&mut self, r: Rename, window: &mut Window, cx: &mut Context<Self>) {
         let name = {
             let base = &self.state.read(cx).doc.base;
             match r {
                 Rename::Table(t) => base.table(t).map(|t| t.name.clone()),
                 Rename::Field(f) => base.table(self.table).and_then(|t| t.field(f)).map(|f| f.name.clone()),
+                Rename::View(v) => base.table(self.table).and_then(|t| t.view(v)).map(|v| v.name.clone()),
             }
         };
         let Some(name) = name else { return };
         self.popup = None;
         // the name at the size it shows in, all of it selected
         // a column's name at the header's own size (it is edited in place), a table's at 14
-        let size = if matches!(r, Rename::Field(_)) { text_sm() } else { 14. };
+        let size = if matches!(r, Rename::Field(_)) { text_sm() } else if matches!(r, Rename::View(_)) { text_xs() } else { 14. };
         self.aux.update(cx, |t, cx| { t.size = size; t.font = matches!(r, Rename::Field(_)).then_some(crate::theme::DOC_UI_FONT); t.line_height = 20.; t.set_placeholder("", cx); t.set_text(&name, cx); t.select_all_text(cx); });
         window.focus(&self.aux.focus_handle(cx), cx);
         self.rename = Some(r);
@@ -686,9 +762,8 @@ impl Render for TableView {
             .child(div().relative().flex_1().min_w_0().h_full().flex().flex_col().child(main).children(menus::find_bar(self, cx)).children(menus::selection_bar(self, t, cx)))
             .children(side)
             .children(notes::ask(self, window, cx));
-        // In a page, as 飞书 docx embeds a base: one quiet header line (the table's
-        // name; its tools only while the pointer is over the table), no frame
-        // around the block, and as tall as its rows. Full pane: the whole chrome.
+        // In a page the block is a table card: its title line, the view tabs and actions,
+        // then the grid, with no frame around it and as tall as its rows. Full pane: the whole chrome.
         let root = if self.full {
             // a sheet of its own under the page's header: squircle corners and a 0.5pt hairline
             // (as a folder page's cards), set in from the pane's edges by the header's own margin round
@@ -700,14 +775,18 @@ impl Render for TableView {
             root.px(px(GAP)).pb(px(GAP)).child(div().relative().flex_1().min_h_0()
                 .child(div().absolute().inset_0().rounded(px(RADIUS)).shadow(around))
                 .child(crate::ui::squircle_surface(RADIUS, Theme::bg_body()).absolute().inset_0())
-                .child(div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().flex().flex_col().child(menus::bar(self, t, v, cx)).child(body))
+                .child(div().absolute().inset_0().rounded(px(RADIUS)).overflow_hidden().flex().flex_col()
+                    .child(menus::full_header(self, t, cx))
+                    .child(menus::view_tabs(self, t, cx))
+                    .child(body))
                 .child(crate::ui::squircle_outline(RADIUS, 0.5, crate::theme::Theme::line_sheet())))
         } else {
             let rows = self.tops.last().copied().unwrap_or(0.) + add_row_h();
-            let h = INLINE_HEAD_H + header_h() + rows.min(INLINE_MAX_ROWS_H) + 2. + self.lanes.get().1;
+            let h = INLINE_TITLE_H + INLINE_VIEWS_H + header_h() + rows.min(INLINE_MAX_ROWS_H) + self.lanes.get().1;
             self.height = h;
             root.group("tb-block").h(px(h))
-                .child(menus::inline_header(self, t, v, cx))
+                .child(menus::inline_header(self, t, cx))
+                .child(menus::view_tabs(self, t, cx))
                 .child(body)
         };
         root

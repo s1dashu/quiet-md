@@ -47,19 +47,30 @@ pub struct ViewResult {
     pub records: Vec<usize>,
 }
 
-pub fn run(base: &Base, t: &Table, view: &View) -> ViewResult {
-    let (records, levels) = ordered(base, t, view, true);
+/// A view's rows as it shows them.
+pub fn run(base: &Base, t: &Table, view: &View) -> ViewResult { run_with(base, t, view, None) }
+
+/// `run` with one more 筛选 on top (`extra`), as a 数据表 block's own filter is:
+/// a record shows when it passes both the view's filter and this one.
+pub fn run_with(base: &Base, t: &Table, view: &View, extra: Option<&Filter>) -> ViewResult {
+    let (records, levels) = ordered(base, t, view, true, extra);
     let mut rows = Vec::with_capacity(records.len());
     emit(&levels, 0, &records, None, &view.opts.folded, &mut rows);
     ViewResult { rows, records }
 }
 
-/// The records that pass the view's filter, in its order: by group (when
-/// `grouped`), then by its sorts, then as they are in the table.
-fn ordered<'a>(base: &'a Base, t: &'a Table, view: &View, grouped: bool) -> (Vec<usize>, Vec<Level<'a>>) {
+/// The records that pass the view's filter (and `extra`), in its order: by
+/// group (when `grouped`), then by its sorts, then as they are in the table.
+fn ordered<'a>(base: &'a Base, t: &'a Table, view: &View, grouped: bool, extra: Option<&Filter>) -> (Vec<usize>, Vec<Level<'a>>) {
     let (o, n) = (&view.opts, t.records.len());
-    let sieve = Sieve::new(base, t, &o.filter, field::today());
-    let mut recs: Vec<usize> = if sieve.checks.is_empty() { (0..n).collect() } else { (0..n).filter(|i| sieve.pass(&t.records[*i])).collect() };
+    let today = field::today();
+    let sieve = Sieve::new(base, t, &o.filter, today);
+    let extra = extra.map(|f| Sieve::new(base, t, f, today));
+    let pass = |i: usize| {
+        let r = &t.records[i];
+        sieve.pass(r) && extra.as_ref().is_none_or(|s| s.pass(r))
+    };
+    let mut recs: Vec<usize> = if sieve.checks.is_empty() && extra.as_ref().is_none_or(|s| s.checks.is_empty()) { (0..n).collect() } else { (0..n).filter(|i| pass(*i)).collect() };
     let levels: Vec<Level> = if grouped { o.groups.iter().take(3).filter_map(|g| Level::new(base, t, *g, &recs)).collect() } else { vec![] };
     let keys: Vec<(Vec<Key>, bool)> = o.sorts.iter().filter_map(|s| {
         let texts = Texts::new(base, t.field(s.field)?);
@@ -345,6 +356,128 @@ pub fn passes(base: &Base, t: &Table, r: &Record, f: &Filter, today: i64) -> boo
     Sieve::new(base, t, f, today).pass(r)
 }
 
+// ---- a block's own 筛选 ----
+
+/// How `where` writes an operator, as the CLI's `--where` takes it too.
+const WHERE_OPS: &[(FilterOp, &[&str])] = &[
+    (FilterOp::Is, &["=", "==", "is", "等于"]),
+    (FilterOp::IsNot, &["!=", "<>", "is_not", "不等于"]),
+    (FilterOp::Contains, &["~", "contains", "包含"]),
+    (FilterOp::NotContains, &["!~", "not_contains", "不包含"]),
+    (FilterOp::Gt, &[">", "gt", "大于"]),
+    (FilterOp::Ge, &[">=", "≥", "ge", "大于等于"]),
+    (FilterOp::Lt, &["<", "lt", "小于"]),
+    (FilterOp::Le, &["<=", "≤", "le", "小于等于"]),
+    (FilterOp::Empty, &["empty", "为空"]),
+    (FilterOp::NotEmpty, &["notempty", "!empty", "不为空"]),
+    (FilterOp::Before, &["before", "早于"]),
+    (FilterOp::After, &["after", "晚于"]),
+];
+
+fn where_op_text(op: FilterOp) -> &'static str { WHERE_OPS.iter().find(|(o, _)| *o == op).map_or("?", |(_, n)| n[0]) }
+
+fn where_date_key(d: DateRef) -> &'static str {
+    match d {
+        DateRef::Exact => "exact", DateRef::Today => "today", DateRef::Tomorrow => "tomorrow", DateRef::Yesterday => "yesterday",
+        DateRef::ThisWeek => "this_week", DateRef::LastWeek => "last_week", DateRef::NextWeek => "next_week",
+        DateRef::ThisMonth => "this_month", DateRef::LastMonth => "last_month", DateRef::NextMonth => "next_month",
+        DateRef::Past7 => "past_7", DateRef::Next7 => "next_7", DateRef::Past30 => "past_30", DateRef::Next30 => "next_30",
+    }
+}
+
+fn where_date(s: &str) -> Option<DateRef> {
+    let s = s.trim().to_lowercase().replace([' ', '_', '-'], "");
+    DateRef::ALL.iter().copied().filter(|d| *d != DateRef::Exact).find(|d| where_date_key(*d).replace('_', "") == s || d.label().replace([' ', '_'], "") == s)
+}
+
+/// `FIELD OP VALUE` as `where` writes it: the first operator after the name
+/// (the longest there), a word operator only between spaces. The name may be
+/// quoted or braced when it holds one: `{评 分} > 3`.
+fn split_where(s: &str) -> Option<(String, FilterOp, String)> {
+    let s = s.trim();
+    let (lead, from) = match s.chars().next() {
+        Some(q @ ('"' | '\'' | '{' | '[')) => { let close = match q { '{' => '}', '[' => ']', c => c }; let end = s[1..].find(close)? + 1; (Some(s[1..end].to_string()), end + 1) }
+        _ => (None, 1),
+    };
+    for (i, _) in s.char_indices().filter(|(i, _)| *i >= from) {
+        let here = &s[i..];
+        let mut best: Option<(usize, FilterOp)> = None;
+        for (op, names) in WHERE_OPS {
+            for n in names.iter() {
+                let word = n.chars().any(|c| c.is_ascii_alphabetic());
+                let hit = if word {
+                    s[..i].ends_with(char::is_whitespace) && here.len() >= n.len() && here.is_char_boundary(n.len()) && here[..n.len()].eq_ignore_ascii_case(n) && here[n.len()..].chars().next().is_none_or(char::is_whitespace)
+                } else { here.starts_with(n) };
+                if hit && best.is_none_or(|(l, _)| n.len() > l) { best = Some((n.len(), *op)); }
+            }
+        }
+        if let Some((l, op)) = best {
+            let name = lead.unwrap_or_else(|| s[..i].trim().to_string());
+            if name.is_empty() { return None; }
+            let v = s[i + l..].trim();
+            let v = [('"', '"'), ('\'', '\'')].iter().find_map(|(a, b)| v.strip_prefix(*a).and_then(|x| x.strip_suffix(*b))).unwrap_or(v);
+            return Some((name, op, v.to_string()));
+        }
+    }
+    None
+}
+
+/// `where` split at the `;` between conditions; `\;` is a semicolon in a value.
+fn split_where_list(s: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&';') => { chars.next(); out.last_mut().unwrap().push(';'); }
+            ';' => out.push(String::new()),
+            c => out.last_mut().unwrap().push(c),
+        }
+    }
+    out
+}
+
+fn where_cond(t: &Table, name: &str, op: FilterOp, value: &str) -> Result<Cond, String> {
+    let f = t.field_named(name.trim()).ok_or_else(|| format!("没有字段 {name:?}（字段：{}）", t.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")))?;
+    let date = f.ty.is_date();
+    let op = match op { FilterOp::Lt if date => FilterOp::Before, FilterOp::Gt if date => FilterOp::After, o => o };
+    if !ops_for(f.ty).contains(&op) {
+        return Err(format!("{} 不支持 `{}`，可用：{}", f.name, where_op_text(op), ops_for(f.ty).iter().map(|o| where_op_text(*o)).collect::<Vec<_>>().join(" ")));
+    }
+    let mut c = Cond { field: f.id, op, value: String::new(), date: DateRef::Exact };
+    if !op.needs_value() { return Ok(c); }
+    let v = value.trim();
+    if v.is_empty() { return Err(format!("`{} {}` 需要一个值", f.name, where_op_text(op))); }
+    if date {
+        if let Some(d) = where_date(v) { c.date = d; return Ok(c); }
+        let ms = field::parse_date(v).ok_or_else(|| format!("{v:?} 不是日期"))?;
+        c.value = field::iso(ms, false);
+        return Ok(c);
+    }
+    if f.ty == FieldType::Checkbox {
+        c.value = match v.to_lowercase().as_str() { "true" | "yes" | "y" | "1" | "checked" | "✓" | "是" => true, "false" | "no" | "n" | "0" | "unchecked" | "否" => false, _ => return Err(format!("{} 是复选框，用 true 或 false", f.name)) }.to_string();
+        return Ok(c);
+    }
+    if f.ty.numeric() && field::parse_number(v).is_none() { return Err(format!("{} 是数字字段，{v:?} 不是数字", f.name)); }
+    if f.ty.select() && let Some(x) = field::split_list(v).into_iter().find(|n| f.option_named(n).is_none()) {
+        return Err(format!("{} 没有选项 {x:?}", f.name));
+    }
+    c.value = v.to_string();
+    Ok(c)
+}
+
+/// A 数据表 block's 筛选 from its `where` text: conditions in the CLI's
+/// wording (`状态 = 未处理; 优先级 >= 2`), all joined by 且. Empty: none.
+pub fn parse_where(t: &Table, text: &str) -> Result<Filter, String> {
+    let mut conds = Vec::new();
+    for part in split_where_list(text) {
+        let part = part.trim();
+        if part.is_empty() { continue; }
+        let (name, op, value) = split_where(part).ok_or_else(|| format!("{part:?}：写成 字段 运算符 值，例如 状态 = 待办"))?;
+        conds.push(where_cond(t, &name, op, &value)?);
+    }
+    Ok(Filter { all: true, conds })
+}
+
 /// 填色: the colour of the first rule the record meets. A rule with no
 /// condition that says anything colours nothing.
 pub fn row_color(base: &Base, t: &Table, r: &Record, view: &View, today: i64) -> Option<u8> {
@@ -454,7 +587,7 @@ impl<'a> Level<'a> {
 /// `stack` field, by a cell's first option; 未分类 (None) leads, then the
 /// options in their order. No such field: everything is 未分类.
 pub fn kanban(base: &Base, t: &Table, view: &View) -> Vec<(Option<OptId>, Vec<usize>)> {
-    let (records, _) = ordered(base, t, view, false);
+    let (records, _) = ordered(base, t, view, false, None);
     let Some(f) = view.opts.stack.and_then(|id| t.field(id)) else { return vec![(None, records)] };
     let mut cols: Vec<(Option<OptId>, Vec<usize>)> = std::iter::once((None, vec![])).chain(f.opts.options.iter().map(|o| (Some(o.id), vec![]))).collect();
     let at: HashMap<OptId, usize> = f.opts.options.iter().enumerate().map(|(i, o)| (o.id, i + 1)).collect();
@@ -1241,7 +1374,9 @@ mod tests {
 
     #[test]
     fn blank_table_runs() {
-        let b = Base::blank(0);
+        let mut b = Base::default();
+        let t = b.blank_table("未命名数据表", 0);
+        b.tables.push(t);
         let t = &b.tables[0];
         // a new table is five plain 文本 columns
         assert_eq!(t.fields.iter().map(|f| (f.name.as_str(), f.ty)).collect::<Vec<_>>(), (1..=5).map(|i| (["文本 1", "文本 2", "文本 3", "文本 4", "文本 5"][i - 1], FieldType::Text)).collect::<Vec<_>>());
@@ -1251,6 +1386,36 @@ mod tests {
         let r = run(&b, t, &view(|o| { o.groups = vec![asc(t.fields[1].id)]; o.sorts = vec![asc(t.fields[0].id)]; }));
         assert_eq!(brief(&r), "[:5] 0 1 2 3 4");
         assert_eq!(run(&b, &Table::default(), &view(|o| o.groups = vec![asc(1)])), ViewResult::default());
+    }
+
+    #[test]
+    fn where_reads_the_cli_wording() {
+        let mut b = Base::default();
+        let t = b.blank_table("表", 0);
+        b.tables.push(t);
+        let t = &b.tables[0];
+        let f = parse_where(t, "文本 1 = 待办").unwrap();
+        assert_eq!(f.conds.len(), 1);
+        assert!(f.all);
+        assert_eq!(parse_where(t, "").unwrap().conds.len(), 0);
+        assert!(parse_where(t, "文本 1").is_err(), "no operator");
+        assert!(parse_where(t, "没有 = 1").is_err(), "unknown field");
+        assert_eq!(parse_where(t, "文本 1 = 一; 文本 2 ~ 二").unwrap().conds.len(), 2);
+        assert_eq!(parse_where(t, r"文本 1 = 一\;二").unwrap().conds[0].value, "一;二");
+    }
+
+    #[test]
+    fn a_block_filter_layers_on_the_view() {
+        let b = base(vec![
+            vec![(TEXT, s("a")), (QTY, n(3.))],
+            vec![(TEXT, s("a")), (QTY, n(1.))],
+            vec![(TEXT, s("b")), (QTY, n(2.))],
+        ]);
+        let t = &b.tables[0];
+        let v = view(|o| o.filter = Filter { all: true, conds: vec![cond(QTY, NotEmpty, "")] });
+        let extra = parse_where(t, "名称 = a; 数量 >= 2").unwrap();
+        assert_eq!(run_with(&b, t, &v, Some(&extra)).records, [0]);
+        assert_eq!(run_with(&b, t, &v, None).records, [0, 1, 2]);
     }
 
     /// `cargo test --release -p fdl_core table::query -- --ignored --nocapture`

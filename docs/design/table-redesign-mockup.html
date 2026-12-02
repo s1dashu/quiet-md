@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiet 数据表改版 · 方向 A 草图</title>
+<style>
+  :root {
+    --bg: #f3f2ee;
+    --surface: #ffffff;
+    --text: #1d1d1f;
+    --muted: #74747a;
+    --faint: #9a9aa0;
+    --line: #e7e6e1;
+    --line-strong: #d9d8d2;
+    --accent: #2f6fdf;
+    --accent-soft: #eaf0fd;
+    --green: #2f7d5b;
+    --green-soft: #e8f3ec;
+    --amber: #9a6b1f;
+    --amber-soft: #faf1df;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 52px 40px 72px; }
+  .kicker { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); margin: 0 0 10px; }
+  h1 { font-size: 28px; font-weight: 600; letter-spacing: -.02em; margin: 0 0 8px; }
+  .lede { max-width: 760px; color: var(--muted); margin: 0 0 40px; font-size: 14px; }
+  .section { margin-top: 48px; }
+  .section-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
+  .section-head h2 { font-size: 17px; font-weight: 600; margin: 0; }
+  .section-head span { color: var(--faint); font-size: 12px; }
+  .note-page {
+    background: var(--surface); border: .5px solid var(--line); border-radius: 14px;
+    padding: 46px 64px 56px; box-shadow: 0 1px 2px rgba(0,0,0,.03);
+  }
+  .note-title { font-size: 24px; font-weight: 600; letter-spacing: -.015em; margin: 0 0 6px; }
+  .note-meta { color: var(--faint); font-size: 12px; margin-bottom: 26px; }
+  .note-copy { color: #4d4d52; font-size: 14px; line-height: 1.75; margin: 0 0 18px; max-width: 720px; }
+  .inline-block { margin-top: 22px; max-width: 820px; }
+  .ib-head { display: flex; align-items: center; gap: 10px; height: 32px; }
+  .table-mark { width: 18px; height: 18px; border-radius: 5px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; font-size: 12px; }
+  .table-name { font-weight: 600; font-size: 14px; }
+  .count { color: var(--faint); font-size: 12px; }
+  .spacer { flex: 1; }
+  .open { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 5px; }
+  .ib-views { display: flex; align-items: center; gap: 2px; height: 34px; border-bottom: .5px solid var(--line); }
+  .tab { padding: 6px 9px; border-radius: 6px; color: var(--muted); font-size: 12px; }
+  .tab.on { color: var(--text); font-weight: 550; background: #f4f4f1; }
+  .tab.add { color: var(--faint); }
+  .ib-actions { display: flex; align-items: center; gap: 4px; margin-left: 10px; }
+  .btn { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; padding: 5px 8px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; }
+  .btn.primary { background: var(--accent); color: #fff; font-weight: 550; padding: 5px 10px; }
+  .btn.filter.on { color: var(--accent); background: var(--accent-soft); }
+  .count-badge { font-size: 10px; min-width: 14px; height: 14px; padding: 0 4px; border-radius: 7px; background: var(--accent); color: #fff; display: inline-grid; place-items: center; }
+  .grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  .grid th { height: 34px; text-align: left; font-weight: 500; font-size: 12px; color: var(--muted); border-bottom: .5px solid var(--line-strong); padding: 0 8px; background: var(--surface); }
+  .grid td { height: 38px; padding: 0 8px; border-bottom: .5px solid var(--line); font-size: 13px; vertical-align: middle; }
+  .gutter { width: 42px; color: var(--faint); font-size: 11px !important; text-align: center !important; }
+  .task { width: 34%; }
+  .status-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 3px 8px; border-radius: 999px; }
+  .status-pill::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .doing { color: var(--green); background: var(--green-soft); }
+  .todo { color: var(--amber); background: var(--amber-soft); }
+  .add-row { height: 32px; color: var(--faint); font-size: 12px; padding-left: 50px; display: flex; align-items: center; gap: 6px; }
+  .full-frame {
+    background: var(--surface); border: .5px solid var(--line); border-radius: 16px; overflow: hidden;
+    box-shadow: 0 1px 3px rgba(0,0,0,.04);
+  }
+  .fb-top { height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: .5px solid var(--line); }
+  .back { color: var(--faint); font-size: 12px; }
+  .base { color: var(--muted); font-size: 12px; }
+  .chev { color: var(--faint); font-size: 10px; }
+  .fb-name { font-weight: 600; font-size: 14px; }
+  .fb-count { color: var(--faint); font-size: 12px; }
+  .fb-right { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+  .icon-btn { width: 28px; height: 28px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); display: grid; place-items: center; font-size: 13px; }
+  .fb-views { height: 38px; display: flex; align-items: center; padding: 0 12px; border-bottom: .5px solid var(--line); }
+  .fb-tabs { display: flex; align-items: center; gap: 2px; }
+  .fb-addview { color: var(--faint); font-size: 12px; padding: 6px 8px; }
+  .fb-top-add { margin-left: auto; }
+  .fb-tools { height: 40px; display: flex; align-items: center; gap: 2px; padding: 0 10px; border-bottom: .5px solid var(--line); }
+  .tool { font-size: 12px; color: var(--muted); padding: 5px 8px; border-radius: 6px; display: inline-flex; align-items: center; gap: 5px; }
+  .tool b { font-weight: 500; color: var(--muted); font-size: 10px; background: #f2f1ed; border-radius: 7px; padding: 1px 5px; }
+  .tool.accent { color: var(--accent); background: var(--accent-soft); }
+  .fb-tools .spacer { flex: 1; }
+  .fb-body { display: grid; grid-template-columns: 1fr 264px; min-height: 420px; }
+  .fb-grid { min-width: 0; }
+  .fb-grid .grid th { padding-left: 10px; }
+  .fb-grid .grid td { height: 42px; padding-left: 10px; }
+  .fb-foot { height: 34px; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-top: .5px solid var(--line); color: var(--faint); font-size: 11px; }
+  .record-panel { border-left: .5px solid var(--line); background: #fbfbfa; padding: 16px; }
+  .rp-eyebrow { color: var(--faint); font-size: 11px; margin-bottom: 4px; }
+  .rp-title { font-weight: 600; font-size: 15px; margin-bottom: 14px; }
+  .prop { margin-bottom: 10px; }
+  .prop label { display: block; color: var(--faint); font-size: 10px; margin-bottom: 2px; }
+  .prop div { font-size: 12px; color: var(--text); padding: 4px 0; border-bottom: .5px solid var(--line); }
+  .rp-open { margin-top: 14px; color: var(--accent); font-size: 12px; }
+  .legend { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 18px; }
+  .legend div { border-top: .5px solid var(--line-strong); padding-top: 10px; color: var(--muted); font-size: 12px; }
+  .legend b { color: var(--text); font-weight: 550; }
+  .annot { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); font-size: 12px; padding: 7px 0; border-bottom: .5px solid var(--line); }
+  .num { flex: none; width: 18px; height: 18px; border-radius: 50%; background: #e9e8e3; color: #6a6a6f; display: grid; place-items: center; font-size: 10px; font-weight: 600; }
+  .annot b { color: var(--text); font-weight: 550; }
+  @media (max-width: 900px) {
+    .wrap { padding: 32px 18px 48px; }
+    .note-page { padding: 32px 22px 40px; }
+    .fb-body { grid-template-columns: 1fr; }
+    .record-panel { display: none; }
+    .legend { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="kicker">Quiet · Data Table Redesign</p>
+  <h1>方向 A：表格卡内嵌 + 表工作区全屏</h1>
+  <p class="lede">内嵌只保留「身份 + 视图 + 最常用动作」，全屏才展开完整工具栏。下面两张是同一张表在笔记里和全屏时的草图，标注对应方案第五节。</p>
+
+  <div class="section">
+    <div class="section-head"><h2>内嵌：一张「表格卡」，不是裸网格</h2><span>笔记正宽 820</span></div>
+    <div class="note-page">
+      <h2 class="note-title">周一 · 产品例会</h2>
+      <div class="note-meta">2026 年 12 月 1 日 · 项目</div>
+      <p class="note-copy">本周先把反馈入口收口，再把数据库的视图层级补上。下面的表在文档里直接可改，展开后是全屏工作区。</p>
+
+      <div class="inline-block">
+        <div class="ib-head">
+          <span class="table-mark">▦</span>
+          <span class="table-name">任务表</span>
+          <span class="count">12 条记录 · 4 个字段</span>
+          <span class="spacer"></span>
+          <span class="open">⤢ 打开</span>
+        </div>
+        <div class="ib-views">
+          <span class="tab on">全部记录</span>
+          <span class="tab">进行中</span>
+          <span class="tab">已完成</span>
+          <span class="tab add">＋ 视图</span>
+          <span class="spacer"></span>
+          <span class="ib-actions">
+            <button class="btn primary">＋ 记录</button>
+            <button class="btn filter on">筛选 <span class="count-badge">1</span></button>
+            <button class="btn">排序</button>
+            <button class="btn">⋯</button>
+          </span>
+        </div>
+        <table class="grid">
+          <colgroup><col style="width:42px"><col style="width:34%"><col style="width:20%"><col style="width:20%"><col></colgroup>
+          <thead><tr><th class="gutter">#</th><th>任务</th><th>状态</th><th>负责人</th><th>截止日期</th></tr></thead>
+          <tbody>
+            <tr><td class="gutter">1</td><td><b>整理用户反馈</b></td><td><span class="status-pill doing">进行中</span></td><td>Alice</td><td>12-03</td></tr>
+            <tr><td class="gutter">2</td><td>补齐空状态</td><td><span class="status-pill todo">待开始</span></td><td>Bob</td><td>12-05</td></tr>
+            <tr><td class="gutter">3</td><td>发布 0.2.1</td><td><span class="status-pill doing">进行中</span></td><td>Alice</td><td>12-08</td></tr>
+          </tbody>
+        </table>
+        <div class="add-row">＋ 新建记录</div>
+      </div>
+
+      <p class="note-copy" style="margin-top:26px">表格直接落在正文里：没有外框、没有阴影、没有浮层。第二条分隔线之后是正文的下一段。</p>
+    </div>
+    <div class="legend">
+      <div><b>1 · 身份</b><br>表名、记录数、字段数、打开全屏。不再显示文件名。</div>
+      <div><b>2 · 视图</b><br>页签是这张表真正的「角度」；块引用视图，不是永远第一个。</div>
+      <div><b>3 · 动作</b><br>只留 ＋记录、筛选、排序、⋯；字段/分组/行高/颜色进全屏或 ⋯。</div>
+      <div><b>4 · 行号</b><br>悬停出现勾选；行号常驻，表才像数据库。</div>
+      <div><b>5 · 新增行</b><br>底部整行 ＋新建记录，录入入口不用找。</div>
+      <div><b>6 · 无外壳</b><br>只有表头下一条 0.5pt 线；块高由头部 + 行数决定。</div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-head"><h2>全屏：视图页签 + 文字工具栏 + 记录详情</h2><span>单表时不出左栏</span></div>
+    <div class="full-frame">
+      <div class="fb-top">
+        <span class="back">← 返回笔记</span>
+        <span class="base">项目.sqlite</span><span class="chev">›</span>
+        <span class="fb-name">任务表</span><span class="chev">▾</span>
+        <span class="fb-count">12 条记录</span>
+        <span class="fb-right">
+          <button class="icon-btn">⌕</button>
+          <button class="icon-btn">⋯</button>
+          <button class="icon-btn">✕</button>
+        </span>
+      </div>
+      <div class="fb-views">
+        <span class="fb-tabs">
+          <span class="tab on">全部记录</span>
+          <span class="tab">进行中</span>
+          <span class="tab">已完成</span>
+          <span class="fb-addview">＋ 新建视图</span>
+        </span>
+        <span class="spacer" style="flex:1"></span>
+        <span class="fb-top-add"><button class="btn primary">＋ 添加记录</button></span>
+      </div>
+      <div class="fb-tools">
+        <span class="tool">字段 <b>4</b></span>
+        <span class="tool accent">筛选 <b>1</b></span>
+        <span class="tool">分组 <b>0</b></span>
+        <span class="tool">排序 <b>1</b></span>
+        <span class="tool">行高 ▾</span>
+        <span class="tool">颜色 <b>2</b></span>
+        <span class="spacer"></span>
+        <span class="tool">↶</span><span class="tool">↷</span>
+      </div>
+      <div class="fb-body">
+        <div class="fb-grid">
+          <table class="grid">
+            <colgroup><col style="width:46px"><col style="width:30%"><col style="width:18%"><col style="width:18%"><col></colgroup>
+            <thead><tr><th class="gutter">#</th><th>任务</th><th>状态</th><th>负责人</th><th>截止日期</th></tr></thead>
+            <tbody>
+              <tr style="background:#f7f9fe"><td class="gutter">1</td><td><b>整理用户反馈</b></td><td><span class="status-pill doing">进行中</span></td><td>Alice</td><td>12-03</td></tr>
+              <tr><td class="gutter">2</td><td>补齐空状态</td><td><span class="status-pill todo">待开始</span></td><td>Bob</td><td>12-05</td></tr>
+              <tr><td class="gutter">3</td><td>发布 0.2.1</td><td><span class="status-pill doing">进行中</span></td><td>Alice</td><td>12-08</td></tr>
+              <tr><td class="gutter">4</td><td>数据表视图页签</td><td><span class="status-pill doing">进行中</span></td><td>Eason</td><td>12-10</td></tr>
+              <tr><td class="gutter">5</td><td>空表引导</td><td><span class="status-pill todo">待开始</span></td><td>Bob</td><td>12-12</td></tr>
+            </tbody>
+          </table>
+          <div class="fb-foot"><span>已选 1 条</span><span>求和 12</span><span>平均 4</span><span style="margin-left:auto">＋ 新建记录</span></div>
+        </div>
+        <aside class="record-panel">
+          <div class="rp-eyebrow">记录 1 / 12</div>
+          <div class="rp-title">整理用户反馈</div>
+          <div class="prop"><label>状态</label><div><span class="status-pill doing">进行中</span></div></div>
+          <div class="prop"><label>负责人</label><div>Alice</div></div>
+          <div class="prop"><label>截止日期</label><div>2026-12-03</div></div>
+          <div class="prop"><label>备注</label><div>把 Loop 的工具条拆掉，先补视图页签。</div></div>
+          <div class="rp-open">打开记录正文 →</div>
+        </aside>
+      </div>
+    </div>
+    <div class="legend">
+      <div><b>1 · 文件 → 表</b><br>顶部是 base 文件，表可切换；单表时不出左栏。</div>
+      <div><b>2 · 视图页签</b><br>新建/切换视图；块引用同一个视图，所有页面一致。</div>
+      <div><b>3 · 文字工具栏</b><br>字段、筛选、分组、排序、行高、颜色带数量，不再 icon-only。</div>
+      <div><b>4 · 记录详情</b><br>选中一行右侧开面板；不再弹模态。</div>
+      <div><b>5 · 添加记录</b><br>顶部主按钮 + 底部整行，两个入口。</div>
+      <div><b>6 · 内嵌筛选</b><br>页内筛选是临时的，叠加在视图上；可「保存为新视图」。</div>
+    </div>
+  </div>
+
+  <div class="section" style="max-width:860px">
+    <div class="section-head"><h2>这版和现在的差别</h2><span>按方案第五节</span></div>
+    <div class="annot"><span class="num">1</span><div><b>补了身份层和视图层。</b>现在只有网格；新版先回答「哪张表、多少条、哪个视图」。</div></div>
+    <div class="annot"><span class="num">2</span><div><b>工具文字化、分层。</b>内嵌只留三个常用动作；全屏才出现完整视图工具，不再挤成一条 icon 带。</div></div>
+    <div class="annot"><span class="num">3</span><div><b>视图成为一等对象。</b>块绑定「表 + 视图」，视图配置存 `_views`；页内筛选是临时叠加，可保存为视图。</div></div>
+    <div class="annot"><span class="num">4</span><div><b>行号回来，外壳去掉。</b>行号 + 悬停勾选 + 底部新增行；没有外框、阴影、悬浮条。</div></div>
+    <div class="annot"><span class="num">5</span><div><b>全屏不再和正文抢。</b>全屏是完整工作区；内嵌是它的入口，不是缩小版。</div></div>
+  </div>
+</div>
+</body>
+</html>

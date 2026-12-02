@@ -107,7 +107,7 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `whiteboard.svg` | UI Essential Outline 18 | Shapes | identical to the package |
 | `x.svg` | UI Outline 18 | Xmark | identical to the package |
 
-The 19 project-drawn icons in this folder (MIT; `diamond`, the board's diamond tool, as Nucleo has no diamond outline) are listed in THIRD_PARTY.md; each opens with a comment saying so.
+The 37 project-drawn icons in this folder (MIT; `diamond`, the board's diamond tool, as Nucleo has no diamond outline, and the data-table set `ft-*`, `tb-*`) are listed in THIRD_PARTY.md; each opens with a comment saying so. The data-table field icons follow the same 18 × 18 grid, 1.5 stroke, rounded joins and 2.75–15.25 drawing area as the Nucleo files beside them; the four toolbar icons use a 2 stroke.
 
 ## `assets/editor-icons/`: 170 icons
 

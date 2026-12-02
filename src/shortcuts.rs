@@ -179,12 +179,14 @@ mod tests {
         use crate::{app::{ToggleSidebar, FocusSearch}, nav_history::{GoBack, GoForward}};
         let base = vec![KeyBinding::new("cmd-alt-b", ToggleSidebar, None), KeyBinding::new("cmd-\\", ToggleSidebar, None), KeyBinding::new("cmd-[", GoBack, None), KeyBinding::new("cmd-]", GoForward, None), KeyBinding::new("cmd-j", FocusSearch, None)];
         let custom = |pairs: &[(&str, &str)]| pairs.iter().map(|(a, k)| (a.to_string(), k.to_string())).collect::<std::collections::BTreeMap<_, _>>();
+        // `base` is written in Mac notation; unparse reads it in this host's spelling.
+        let key = |b: &KeyBinding| b.keystrokes().iter().map(unparse).collect::<Vec<_>>().join(" ");
         // A sidebar key of the user's own, and 搜索文档 unset: both kept.
         let mine = custom(&[("workspace::ToggleSidebar", "cmd-shift-s"), ("workspace::FocusSearch", "")]);
         let s = Shortcuts { custom: yield_to_custom(&base, mine.clone()), base: base.clone() };
         assert_eq!(s.custom, mine);
-        assert_eq!(default_key(&s, "workspace::ToggleSidebar"), "alt-cmd-b");
-        assert_eq!(default_key(&s, "nav_history::GoBack"), "cmd-[");
+        assert_eq!(default_key(&s, "workspace::ToggleSidebar"), key(&base[0]));
+        assert_eq!(default_key(&s, "nav_history::GoBack"), key(&base[2]));
         // 搜索文档 moved by the user to ⌘[: 后退 gives it up, 前进 keeps ⌘].
         let mine = custom(&[("workspace::FocusSearch", "cmd-[")]);
         let s = Shortcuts { custom: yield_to_custom(&base, mine), base };

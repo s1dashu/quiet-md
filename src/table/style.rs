@@ -6,6 +6,7 @@
 pub use crate::design::icon;
 use crate::design::{Button, ButtonSize, Checkbox, Field, FieldSize, Label, MenuItem, MenuLabel, MenuSeparator, Segment, Segmented, Switch, Badge, chip, color, geo, shadow};
 use crate::table::FieldType;
+use crate::ui::ui_text;
 use fdl_core::table::RowHeight;
 use gpui::*;
 
@@ -47,20 +48,22 @@ pub fn header_h() -> f32 { geo().table_head }
 pub fn row_px(h: RowHeight) -> f32 { match h { RowHeight::Short | RowHeight::Fit => geo().row_short, RowHeight::Medium => geo().row_medium, h => h.px() } }
 /// Rows up to this tall hold one line, centred; taller ones wrap from the top.
 pub fn one_line_h() -> f32 { geo().row_medium }
-/// The trailing "+" (新增字段) column.
-pub const ADD_FIELD_W: f32 = 145.;
 /// Cell padding (Vega's p-2).
 pub fn cell_pad_x() -> f32 { geo().cell_px }
-/// The one header line of a table in a page (飞书 docx's embedded base: 52).
-pub const INLINE_HEAD_H: f32 = 40.;
+/// The title line above a table in a page: its name, count and 打开.
+pub const INLINE_TITLE_H: f32 = 32.;
+/// The name line of a table's thumbnail in the library's list.
+pub const THUMB_NAME_H: f32 = 40.;
+/// The view tabs line under it: 全部记录, 进行中, ＋ 视图, and the page's usual actions.
+pub const INLINE_VIEWS_H: f32 = 34.;
+/// The pane's chrome: its own title line and the view tabs, as a page's (full-pane).
+pub const FULL_HEAD_H: f32 = 48.;
+pub const FULL_TABS_H: f32 = 38.;
 /// Rows a table in a page shows before it scrolls inside (飞书 grows without end; a
 /// page holding thousands of rows would draw them all).
 pub const INLINE_MAX_ROWS_H: f32 = 1120.;
 /// The add-record line under the rows: one short line whatever the row height (it is not a record).
 pub fn add_row_h() -> f32 { geo().add_row_h }
-/// The pane's one line of chrome (views, tools).
-pub const BAR_H: f32 = 44.;
-/// 统计 bar under the grid.
 /// A 分组 header line.
 pub fn group_h() -> f32 { geo().group_h }
 /// Indent per group level.
@@ -126,10 +129,15 @@ pub fn row_tint(slot: u8) -> Hsla {
     h
 }
 
-/// A select option's tag (`design::Badge` in the slot's colours).
-pub fn tag(name: &str, slot: u8) -> Badge {
-    // the design system's ten chips; the deeper row files may also hold keeps 飞书's fills
-    match slot as usize % SLOTS { s @ 0..10 => Badge::chip(name.to_string(), s), _ => Badge::colored(name.to_string(), tag_colors(slot)) }
+/// A select option's tag, restrained: a neutral pill and a small dot in the option's
+/// colour (the old filled chips were doing too much talking for a table of rows).
+pub fn tag(name: &str, slot: u8) -> Div {
+    let (dot, _) = tag_colors(slot);
+    div().flex_none().h(px(geo().badge_h)).max_w(px(180.)).px(px(geo().badge_px)).rounded(px(geo().badge_r))
+        .bg(color::secondary()).flex().items_center().gap(px(5.))
+        .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(geo().text_xs)).text_color(Theme::text())
+            .child(ui_text(name.to_string())))
 }
 
 /// A small square tool: a glyph on a ghost button (`icon-xs`, 24).
@@ -150,21 +158,29 @@ pub fn link_chip(title: &str) -> Badge { Badge::new(title.to_string()) }
 pub fn field_glyph(ty: FieldType) -> &'static str {
     use FieldType::*;
     match ty {
-        Text | Barcode | Location => "ft-text",
+        Text => "ft-text",
         SingleSelect => "ft-select",
         MultiSelect => "ft-multi",
-        Checkbox => "ft-check",
-        Number | Currency | AutoNumber | Progress => "ft-number",
-        Formula => "sigma",
-        Rating => "star",
-        Date | CreatedTime | ModifiedTime => "ft-date",
-        Url => "ft-link",
-        Link => "link",
-        Lookup => "search",
-        Attachment => "ft-attach",
         Person => "ft-person",
-        Phone | Email => "ft-text",
-        Note => "doc",
+        Date => "ft-date",
+        Attachment => "ft-attach",
+        Number => "ft-number",
+        Checkbox => "ft-check",
+        Url => "ft-url",
+        Formula => "ft-formula",
+        Lookup => "ft-lookup",
+        AutoNumber => "ft-autonumber",
+        Phone => "ft-phone",
+        Email => "ft-email",
+        Location => "ft-location",
+        Barcode => "ft-barcode",
+        Progress => "ft-progress",
+        Currency => "ft-currency",
+        Rating => "ft-rating",
+        Link => "ft-link",
+        CreatedTime => "ft-created",
+        ModifiedTime => "ft-modified",
+        Note => "ft-note",
     }
 }
 

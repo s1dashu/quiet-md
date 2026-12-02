@@ -104,6 +104,7 @@
 <whiteboard type="blank"/>
 <datatable src=".assets/3f2a.sqlite" table="任务" view="表格" height="420"/>
 <datatable src=".assets/3f2a.sqlite" height="320" width="960"/>
+<datatable src=".assets/3f2a.sqlite" table="任务" view="表格" height="420" width="960" where="状态 = 待办; 优先级 &gt;= 2"/>
 <sheet token="shtabc"/>
 <bookmark href="https://example.com" title="书签"/>
 <p>结尾</p>

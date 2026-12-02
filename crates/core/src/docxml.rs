@@ -193,7 +193,7 @@ fn parse_block(e: &Element, out: &mut Vec<Block>) {
         let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::table::DEFAULT_HEIGHT);
         let named = |k: &str| e.attr(k).filter(|v| !v.is_empty()).map(str::to_string);
         let width = e.attr("width").and_then(|v| v.parse::<f32>().ok()).filter(|w| w.is_finite() && *w > 0.);
-        out.push(Block::new(BlockKind::DataTable(crate::table::TableRef { src: src.to_string(), table: named("table"), view: named("view"), height, width }), RichText::default()));
+        out.push(Block::new(BlockKind::DataTable(crate::table::TableRef { src: src.to_string(), table: named("table"), view: named("view"), height, width, filter: named("where") }), RichText::default()));
         return;
     }
     let mut block = match name {
@@ -981,6 +981,8 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             if let Some(n) = &t.view { s.push_str(&format!(" view=\"{}\"", esc_attr(n))); }
             s.push_str(&format!(" height=\"{}\"", fmt_num(t.height)));
             if let Some(w) = t.width { s.push_str(&format!(" width=\"{}\"", fmt_num(w))); }
+            // this block's own 筛选, in the CLI's `--where` wording
+            if let Some(f) = &t.filter { s.push_str(&format!(" where=\"{}\"", esc_attr(f))); }
             s.push_str("/>\n");
         }
         BlockKind::Raw { xml, .. } => {
