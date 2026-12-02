@@ -19,6 +19,10 @@ pub struct TopFolderEntry {
     /// A macOS / iOS bookmark that finds the folder after a move (not yet written).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bookmark: Option<String>,
+    /// The remote directory this folder mirrors over the system's ssh: its
+    /// `.md` files were pulled into `path`, and saves there are written back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<crate::remote_ssh::RemoteRef>,
     #[serde(default)]
     pub added: u64,
 }
@@ -38,12 +42,16 @@ pub struct TopFolder {
     pub path: PathBuf,
     pub store: Option<Store>,
     pub error: Option<String>,
+    /// What a mirrored folder syncs with; None for a plain folder.
+    pub remote: Option<crate::remote_ssh::RemoteRef>,
 }
 
 impl TopFolder {
-    /// What the sidebar calls it: the folder's own name.
+    /// What the sidebar calls it: the remote directory's name for a temporary
+    /// mirror, or the local folder's own name otherwise.
     pub fn name(&self) -> String {
-        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.path.to_string_lossy().into_owned())
+        let path = self.remote.as_ref().map(|r| Path::new(r.dir.trim_end_matches('/'))).unwrap_or(&self.path);
+        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned())
     }
 }
 
@@ -120,7 +128,7 @@ impl TopFolders {
     }
 
     /// The list in `path`, if it is there and reads.
-    fn read_list(path: &Path) -> Option<Vec<TopFolderEntry>> { serde_json::from_slice::<FolderList>(&crate::vfs::read(path).ok()?).ok().map(|f| f.folders) }
+    fn read_list(path: &Path) -> Option<Vec<TopFolderEntry>> { serde_json::from_slice::<FolderList>(&crate::vfs::read(path).ok()?).ok().map(|f| f.folders.into_iter().filter(|e| e.remote.is_none()).collect()) }
 
     /// The top-level folders as last left; the first run with top-level folders takes the library
     /// builds before it used, and the folders it had opened in place. With
@@ -129,17 +137,17 @@ impl TopFolders {
         // Several top-level folders in a test run: the list in its own file, `QUIET_MD_HOME` first when it is new.
         if std::env::var_os("QUIET_MD_FOLDERS").is_some() {
             if let Some(v) = Self::read_list(&Self::list_file()) { return (v, false); }
-            let home = std::env::var_os("QUIET_MD_HOME").map(|h| TopFolderEntry { key: new_key(), path: PathBuf::from(h), bookmark: None, added: now() });
+            let home = std::env::var_os("QUIET_MD_HOME").map(|h| TopFolderEntry { key: new_key(), path: PathBuf::from(h), bookmark: None, remote: None, added: now() });
             return (home.into_iter().collect(), false);
         }
         if let Some(home) = std::env::var_os("QUIET_MD_HOME") {
             // Named by its path, so two test runs never share what this computer keeps.
             let path = PathBuf::from(home);
-            return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
+            return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, remote: None, added: 0 }], true);
         }
         if cfg!(target_family = "wasm") {
             let path = Store::default_dir();
-            return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, added: 0 }], true);
+            return (vec![TopFolderEntry { key: crate::store::library_key(&path), path, bookmark: None, remote: None, added: 0 }], true);
         }
         if let Some(v) = Self::read_list(&Self::list_file()) { return (v, false); }
         if let Some(v) = Self::old_list_file().and_then(|p| Self::read_list(&p)) { return (v, false); }
@@ -151,9 +159,9 @@ impl TopFolders {
         let lib = Store::legacy_dir();
         let mut out = vec![];
         if Store::is_library(&lib) {
-            out.push(TopFolderEntry { key: new_key(), path: lib.clone(), bookmark: None, added: now() });
+            out.push(TopFolderEntry { key: new_key(), path: lib.clone(), bookmark: None, remote: None, added: now() });
             for dir in Store::legacy_mounts(&lib) {
-                if dir.fs_is_dir() && !out.iter().any(|e: &TopFolderEntry| e.path == dir) { out.push(TopFolderEntry { key: new_key(), path: dir, bookmark: None, added: now() }); }
+                if dir.fs_is_dir() && !out.iter().any(|e: &TopFolderEntry| e.path == dir) { out.push(TopFolderEntry { key: new_key(), path: dir, bookmark: None, remote: None, added: now() }); }
             }
         }
         out
@@ -172,7 +180,7 @@ impl TopFolders {
         let mut tops = TopFolders { fixed, ..Default::default() };
         for e in entries {
             let store = open(&e);
-            tops.push(e.key, e.path, store);
+            tops.push(e.key, e.path, store, e.remote);
         }
         tops
     }
@@ -188,7 +196,7 @@ impl TopFolders {
         tops
     }
 
-    fn push(&mut self, key: String, path: PathBuf, store: Result<Store>) {
+    fn push(&mut self, key: String, path: PathBuf, store: Result<Store>, remote: Option<crate::remote_ssh::RemoteRef>) {
         let (store, error) = match store {
             Ok(mut s) => {
                 let open: Vec<&Store> = self.folders.iter().filter_map(|r| r.store.as_ref()).collect();
@@ -201,17 +209,18 @@ impl TopFolders {
             }
             Err(e) => (None, Some(e.to_string())),
         };
-        self.folders.push(TopFolder { key, path, store, error });
+        self.folders.push(TopFolder { key, path, store, error, remote });
     }
 
     pub fn save(&self) -> Result<()> {
         if self.fixed { return Ok(()); }
-        let f = FolderList { v: 1, folders: self.folders.iter().map(|r| TopFolderEntry { key: r.key.clone(), path: r.path.clone(), bookmark: None, added: 0 }).collect() };
+        // Remote mirrors are session-only: never remembered in folders.json.
+        let f = FolderList { v: 1, folders: self.folders.iter().filter(|r| r.remote.is_none()).map(|r| TopFolderEntry { key: r.key.clone(), path: r.path.clone(), bookmark: None, remote: None, added: 0 }).collect() };
         let path = Self::list_file();
         crate::vfs::create_dir_all(path.parent().unwrap())?;
         crate::store::write_atomic(&path, &serde_json::to_vec_pretty(&f)?)?;
-        // Older builds look for one library: the first that opens.
-        if let Some(r) = self.folders.iter().find(|r| r.store.is_some()) { let _ = Store::remember_dir(r.path.clone()); }
+        // Older builds look for one library: the first plain one that opens.
+        if let Some(r) = self.folders.iter().find(|r| r.store.is_some() && r.remote.is_none()) { let _ = Store::remember_dir(r.path.clone()); }
         Ok(())
     }
 
@@ -226,10 +235,16 @@ impl TopFolders {
 
     /// Open folder `dir` as a new top-level folder at the end; its key.
     pub fn add(&mut self, dir: &Path) -> std::result::Result<String, AddError> {
+        self.add_with_remote(dir, None)
+    }
+
+    /// `add`, but with `remote` recorded from the outset: the folder is never
+    /// persisted as a plain one or remembered as the default library.
+    pub fn add_with_remote(&mut self, dir: &Path, remote: Option<crate::remote_ssh::RemoteRef>) -> std::result::Result<String, AddError> {
         let dir = self.check(dir)?;
         let key = new_key();
         let store = Store::open_top_folder_as(&dir, &key).map_err(|e| AddError::Other(e.to_string()))?;
-        self.push(key.clone(), dir, Ok(store));
+        self.push(key.clone(), dir, Ok(store), remote);
         self.save().map_err(|e| AddError::Other(e.to_string()))?;
         Ok(key)
     }
@@ -250,7 +265,8 @@ impl TopFolders {
     pub fn changed_elsewhere(&self, now: &[TopFolderEntry]) -> (Vec<TopFolderEntry>, Vec<String>) {
         if self.fixed { return (vec![], vec![]); }
         let added = now.iter().filter(|e| self.folder(&e.key).is_none()).cloned().collect();
-        let removed = self.folders.iter().filter(|r| !now.iter().any(|e| e.key == r.key)).map(|r| r.key.clone()).collect();
+        // Session-only mirrors are absent from folders.json by design, not removed elsewhere.
+        let removed = self.folders.iter().filter(|r| r.remote.is_none() && !now.iter().any(|e| e.key == r.key)).map(|r| r.key.clone()).collect();
         (added, removed)
     }
 
@@ -260,7 +276,7 @@ impl TopFolders {
     pub fn adopt(&mut self, e: TopFolderEntry) {
         if self.folder(&e.key).is_some() { return; }
         let store = Store::open_top_folder_as(&e.path, &e.key);
-        self.push(e.key, e.path, store);
+        self.push(e.key, e.path, store, e.remote);
     }
 
     /// None open, and nothing remembered (folders.json): a test's or a tool's.
@@ -319,7 +335,7 @@ impl TopFolders {
     /// holding them), off the sidebar: the entries to put them back with (`put_back`).
     pub fn take_within(&mut self, dirs: &[PathBuf]) -> Vec<TopFolderEntry> {
         let within = |p: &Path| dirs.iter().any(|d| p.starts_with(d) || canonical(p).starts_with(canonical(d)));
-        let out: Vec<TopFolderEntry> = self.folders.iter().filter(|r| within(&r.path)).map(|r| TopFolderEntry { key: r.key.clone(), path: r.path.clone(), bookmark: None, added: now() }).collect();
+        let out: Vec<TopFolderEntry> = self.folders.iter().filter(|r| within(&r.path)).map(|r| TopFolderEntry { key: r.key.clone(), path: r.path.clone(), bookmark: None, remote: r.remote.clone(), added: now() }).collect();
         for e in &out { if let Some(s) = self.store(&e.key) { let _ = s.flush_view_state(); } let _ = self.remove(&e.key); }
         out
     }
@@ -411,6 +427,9 @@ impl TopFolders {
     }
 
     pub fn folder(&self, key: &str) -> Option<&TopFolder> { self.folders.iter().find(|r| r.key == key) }
+
+    /// What top-level folder `key` mirrors, if anything.
+    pub fn remote_of(&self, key: &str) -> Option<&crate::remote_ssh::RemoteRef> { self.folder(key).and_then(|r| r.remote.as_ref()) }
 
     /// Why top-level folder `key` keeps its name, for the menu: the folder a test run or preview
     /// was started on (`QUIET_MD_HOME`), or a folder the system names. None: it may be renamed (or is not open).
@@ -719,7 +738,7 @@ mod tests {
         s.recover_later(&doc("unsaved")).unwrap();
         drop(s);
         let key = new_key();
-        let mut tops = TopFolders::open(vec![TopFolderEntry { key: key.clone(), path: a.clone(), bookmark: None, added: 0 }], true);
+        let mut tops = TopFolders::open(vec![TopFolderEntry { key: key.clone(), path: a.clone(), bookmark: None, remote: None, added: 0 }], true);
         let s = tops.store(&key).unwrap();
         assert_eq!(s.key(), key);
         let list = s.list();
@@ -727,7 +746,7 @@ mod tests {
         assert!(list.iter().find(|e| e.id == id).unwrap().meta.opened > 0, "最近打开 kept by path is found");
         drop(tops);
         // Taken over once: the next launch neither restores nor loses anything.
-        let mut tops = TopFolders::open(vec![TopFolderEntry { key: key.clone(), path: a.clone(), bookmark: None, added: 0 }], true);
+        let mut tops = TopFolders::open(vec![TopFolderEntry { key: key.clone(), path: a.clone(), bookmark: None, remote: None, added: 0 }], true);
         assert_eq!(tops.list().len(), 2);
         if let Some(d) = dirs::data_local_dir() { let _ = crate::vfs::remove_dir_all(under(&d, "quiet-md/recovery").join(&key)); }
     }
@@ -752,8 +771,8 @@ mod tests {
         let ka = app.add(&a).unwrap();
         let kb = app.add(&b).unwrap();
         app.fixed = false;
-        let mut now: Vec<TopFolderEntry> = app.folders.iter().filter(|r| r.key != kb).map(|r| TopFolderEntry { key: r.key.clone(), path: r.path.clone(), bookmark: None, added: 0 }).collect();
-        now.push(TopFolderEntry { key: "from-cli".into(), path: c.clone(), bookmark: None, added: 0 });
+        let mut now: Vec<TopFolderEntry> = app.folders.iter().filter(|r| r.key != kb).map(|r| TopFolderEntry { key: r.key.clone(), path: r.path.clone(), bookmark: None, remote: r.remote.clone(), added: 0 }).collect();
+        now.push(TopFolderEntry { key: "from-cli".into(), path: c.clone(), bookmark: None, remote: None, added: 0 });
         let (added, removed) = app.changed_elsewhere(&now);
         assert_eq!((added.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), removed), (vec!["from-cli"], vec![kb.clone()]));
         for e in added { app.adopt(e); }
@@ -1160,7 +1179,7 @@ mod tests {
     #[test]
     fn a_missing_folder_is_listed_not_fatal() {
         let a = dir("gone");
-        let entries = vec![TopFolderEntry { key: "k".into(), path: a.join("not-here"), bookmark: None, added: 0 }];
+        let entries = vec![TopFolderEntry { key: "k".into(), path: a.join("not-here"), bookmark: None, remote: None, added: 0 }];
         let mut tops = TopFolders::open(entries, true);
         assert!(tops.folders[0].store.is_none() && tops.folders[0].error.is_some());
         assert!(!a.join("not-here").fs_exists(), "never made anew");

@@ -139,8 +139,11 @@ impl Workspace {
         self.settle_sidebar_drop(cx);
         crate::devtools::rows_begin(window);
 
-        let header = self.sidebar_header(crate::ui::header_icon("section-add", "folder-plus").tip(crate::settings::tr("添加文件夹", "Add Folder"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
-            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))), cx);
+        let add_folder = crate::ui::header_icon("section-add", "folder-plus").tip(crate::settings::tr("添加文件夹", "Add Folder"), Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
+            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx)));
+        let add_remote = crate::ui::header_icon("section-remote", "globe").tip(crate::settings::tr("添加远程目录", "Add Remote Folder"), None)
+            .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_remote_dialog(window, cx)));
+        let header = self.sidebar_header(div().flex_none().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(add_folder).child(add_remote), cx);
 
         let nav = div().flex_none();
 
@@ -183,6 +186,13 @@ impl Workspace {
             if in_batch { fixed = fixed.child(div().when(first, |d| d.mt(px(-SECTION_TOP))).child(self.section(1, crate::settings::text("我的文档"), cx))); }
             list = list.child(self.render_folder_rows(window, cx));
         }
+        // Connected-before remotes that no session holds: a record each, a
+        // click reconnecting it, a right-click managing the record.
+        let mounted: Vec<fdl_core::remote_ssh::RemoteRef> = self.store.top_folders().into_iter()
+            .filter_map(|(key, _, _, _)| self.store.remote_of(&key)).collect();
+        let recents: Vec<fdl_core::remote_ssh::RemoteRef> = fdl_core::remote_ssh::recent().into_iter()
+            .filter(|r| !mounted.iter().any(|m| m.alias == r.alias && m.dir == r.dir)).collect();
+        if !recents.is_empty() { list = list.child(self.remote_section(&recents, cx)); }
         // The first listing still running: grey rows in place of the tree, fading out over it once it is here.
         let load = if crate::loading::adding(cx) { crate::loading::Phase::Gone } else { crate::loading::phase(cx) };
         if load.loading() { list = div().flex().flex_col().px(px(SB_X)).pb(px(8.)).child(crate::loading::sidebar_rows(load, crate::loading::t(cx))); }
@@ -228,6 +238,45 @@ impl Workspace {
             .children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify())))
             .child(footer)
             .into_any_element()
+    }
+
+    /// The 远程 section's rows: one record per directory connected before and
+    /// not mounted now. A click reconnects it; a right-click opens its menu.
+    fn remote_section(&self, recents: &[fdl_core::remote_ssh::RemoteRef], cx: &mut Context<Self>) -> Div {
+        let mut sec = div().flex().flex_col().mt(px(GROUP_GAP))
+            .child(div().h(px(SECTION_H)).pl(px(4.)).pt(px(SECTION_TOP)).flex().items_center()
+                .child(div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.))
+                    .font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section())
+                    .child(crate::settings::label("远程"))));
+        for r in recents {
+            let name = std::path::Path::new(r.dir.trim_end_matches('/')).file_name()
+                .and_then(|n| n.to_str()).unwrap_or(r.dir.as_str()).to_string();
+            let (r_click, r_menu) = (r.clone(), r.clone());
+            sec = sec.child(
+                div().id(SharedString::from(format!("remote-{}-{}", r.alias, r.dir)))
+                    .h(px(ROW_H)).mb(px(ROW_GAP)).rounded(px(ROW_R)).cursor_pointer()
+                    .flex().items_center().pl(px(6.)).pr(px(10.))
+                    .hover(|s| s.bg(Theme::sidebar_hover()))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
+                        w.remote_row_menu = Some((r_menu.clone(), ev.position));
+                        window.focus(&w.focus, cx);
+                        cx.notify();
+                    }))
+                    .on_click(cx.listener(move |w, _, window, cx| {
+                        w.remote_row_menu = None;
+                        w.add_remote_folder(r_click.clone(), window, cx);
+                    }))
+                    .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.))
+                        .child(icon("globe", ROW_ICON, Theme::icon())))
+                    .child(div().flex_1().min_w_0().text_size(px(theme::ui_font())).line_height(px(DOC_ROW_H))
+                        .overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(Theme::sidebar_text())
+                        .child(name))
+                    .child(div().flex_none().text_size(px(theme::ui_font() - 3.))
+                        .text_color(Theme::sidebar_text().opacity(0.6))
+                        .child(SharedString::from(format!("{} · {}", r.alias, crate::settings::tr("未连接", "Not connected"))))),
+            );
+        }
+        sec
     }
 
     /// Width handle: a 15px hit strip straddling the sidebar edge (6px inside,

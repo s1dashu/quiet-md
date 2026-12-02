@@ -78,6 +78,11 @@ impl SharedStore {
     /// Whether `dir` may be added as a top-level folder (`TopFolders::check`); nothing changes.
     pub fn check_folder(&self, dir: &Path) -> std::result::Result<PathBuf, AddError> { self.0.borrow().tops.check(dir) }
     pub fn add_folder(&self, dir: &Path) -> std::result::Result<String, AddError> { let r = self.0.borrow_mut().tops.add(dir); self.folders_changed(); r }
+    /// Add a session-only ssh mirror: recorded with its remote from the start,
+    /// so it is never written to `folders.json` as a plain folder.
+    pub fn add_remote_folder(&self, dir: &Path, remote: fdl_core::remote_ssh::RemoteRef) -> std::result::Result<String, AddError> { let r = self.0.borrow_mut().tops.add_with_remote(dir, Some(remote)); self.folders_changed(); r }
+    /// What top-level folder `key` mirrors over ssh, if anything.
+    pub fn remote_of(&self, key: &str) -> Option<fdl_core::remote_ssh::RemoteRef> { self.0.borrow().tops.remote_of(key).cloned() }
     pub fn remove_folder(&self, key: &str) -> Result<()> {
         let mut sh = self.0.borrow_mut();
         if let Some(s) = sh.tops.store(key) { let _ = s.flush_view_state(); }

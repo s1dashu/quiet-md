@@ -23,7 +23,7 @@ use web_time::Instant;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 const SAVE_MAX_DELAY: Duration = Duration::from_secs(2);
 
-actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
+actions!(workspace, [NewDoc, OpenFile, OpenFolder, OpenRemoteFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
     HideApp, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen, ToggleDarkMode]);
 // A confirmation dialog's keys, in its own key context: ↩ is the action button, Esc 取消.
 actions!(confirm, [ConfirmOk, ConfirmCancel]);
@@ -75,6 +75,7 @@ fn menu_bar(markdown: bool) -> Vec<Menu> {
                 MenuItem::action(tr("新建笔记窗口", "New Note Window"), crate::quick_note::QuickNew),
                 MenuItem::action(tr("打开 Markdown 文件…", "Open Markdown File…"), OpenFile),
                 MenuItem::action(tr("添加文件夹…", "Add Folder…"), OpenFolder),
+                MenuItem::action(tr("添加远程目录…", "Add Remote Folder…"), OpenRemoteFolder),
                 // 打开 uses things where they are; 导入 copies them in: two groups.
                 MenuItem::separator(),
                 MenuItem::action(tr("导入为文档…", "Import as Document…"), ImportDoc),
@@ -494,6 +495,10 @@ pub struct Workspace {
     pub export_md: Option<crate::transfer::ExportMd>,
     /// 从其他应用导入… while open.
     pub import_apps: Option<crate::transfer::ImportApps>,
+    /// 添加远程目录… while open.
+    pub remote_dialog: Option<crate::remote::RemoteDialog>,
+    /// A disconnected remote entry's right-click menu: the record and where it opened.
+    pub remote_row_menu: Option<(fdl_core::remote_ssh::RemoteRef, Point<Pixels>)>,
     /// 编辑 / 阅读 dropdown, and the mode button's last-frame bounds.
     pub mode_menu: bool,
     pub mode_btn_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -800,6 +805,8 @@ impl Workspace {
             move_dlg: None,
             export_md: None,
             import_apps: None,
+            remote_dialog: None,
+            remote_row_menu: None,
             focus: cx.focus_handle(),
             save_task: None,
             view_state_task: None,
@@ -1673,6 +1680,8 @@ impl Workspace {
                 }
                 // The same file through a nested top-level folder: what was written is its baseline too.
                 self.store.saved(&id);
+                // A mirrored folder's Markdown file goes back to its remote directory.
+                crate::remote::push_if_remote(self, &id, cx);
                 // A mirrored edit was saved by this window. A sibling must not
                 // later write it a second time over a newer external edit.
                 if meta.markdown || self.store.nests() {
@@ -2229,6 +2238,8 @@ impl Render for Workspace {
         let move_dlg = self.render_move_dialog(cx);
         let export_md = self.render_export_md(cx);
         let import_apps = self.render_import_apps(cx);
+        let remote_dlg = self.render_remote_dialog(cx);
+        let remote_menu = self.render_remote_entry_menu(cx);
         // Only the note stands out: a white plane flush with the window's top,
         // right and bottom edges. The sidebar sits sunken on the window
         // surface beside it; a faint shade along the plane's left edge parts
@@ -2299,6 +2310,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &ImportDoc, window, cx| w.open_import(window, cx)))
             .on_action(cx.listener(|w, _: &OpenFile, window, cx| w.open_file_dialog(window, cx)))
             .on_action(cx.listener(|w, _: &OpenFolder, window, cx| w.open_folder_dialog(window, cx)))
+            .on_action(cx.listener(|w, _: &OpenRemoteFolder, window, cx| w.open_remote_dialog(window, cx)))
             .on_action(cx.listener(|w, _: &ImportFolder, window, cx| w.open_import_folder(window, cx)))
             .on_action(cx.listener(|w, _: &ImportFromApps, window, cx| w.open_import_apps(None, window, cx)))
             .on_action(cx.listener(|w, _: &crate::focus::ToggleFocus, window, cx| w.toggle_focus(window, cx)))
@@ -2337,11 +2349,12 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     return;
                 }
-                if ev.keystroke.key == "escape" && (w.doc_info.is_some() || w.history.is_some() || w.doc_menu || w.mode_menu) {
+                if ev.keystroke.key == "escape" && (w.doc_info.is_some() || w.history.is_some() || w.doc_menu || w.mode_menu || w.remote_row_menu.is_some()) {
                     w.doc_info = None;
                     if w.history.is_some() { w.close_history(cx); }
                     w.mode_menu = false;
                     w.doc_menu = false;
+                    w.remote_row_menu = None;
                     w.doc_sub = None;
                     cx.stop_propagation();
                     cx.notify();
@@ -2353,9 +2366,10 @@ impl Render for Workspace {
             // the action on its way down while a menu is open (a switch row keeps the menu open, so
             // Esc is how it goes).
             .capture_action(cx.listener(|w, _: &crate::editor::keymap::Escape, _, cx| {
-                if w.doc_menu || w.mode_menu {
+                if w.doc_menu || w.mode_menu || w.remote_row_menu.is_some() {
                     w.mode_menu = false;
                     w.doc_menu = false;
+                    w.remote_row_menu = None;
                     w.doc_sub = None;
                     cx.stop_propagation();
                     cx.notify();
@@ -2433,6 +2447,8 @@ impl Render for Workspace {
             .children(move_dlg)
             .children(export_md)
             .children(import_apps)
+            .children(remote_dlg)
+            .children(remote_menu)
             .children(search)
             .children(resize_overlay)
             .children(folder_drag_overlay)

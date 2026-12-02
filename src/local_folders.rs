@@ -85,7 +85,7 @@ impl Workspace {
         }
     }
 
-    fn folder_added(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn folder_added(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) {
         self.folded_tops.remove(key);
         if self.store.set_active_top(key) { cx.defer(crate::settings::top_switched); }
         // Listed off the main thread, as a big library is at launch (`loading`): here at
@@ -99,7 +99,7 @@ impl Workspace {
     }
 
     /// A folder that is already open: shown there instead.
-    fn add_failed(&mut self, e: AddError, cx: &mut Context<Self>) {
+    pub(crate) fn add_failed(&mut self, e: AddError, cx: &mut Context<Self>) {
         match e {
             AddError::Open(key) => { self.folded_tops.remove(&key); cx.notify(); }
             AddError::TooBroad => self.show_toast_kind(ToastKind::Error, tr("请分别添加文稿、桌面等文件夹", "Add Documents, Desktop and other folders one at a time"), cx),

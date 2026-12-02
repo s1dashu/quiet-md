@@ -26,6 +26,7 @@ pub mod paths;
 pub mod pins;
 pub mod paste;
 pub mod remote;
+pub mod remote_ssh;
 pub mod shown;
 pub mod siyuan;
 pub mod spacing;

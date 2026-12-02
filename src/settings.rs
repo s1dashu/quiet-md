@@ -1910,6 +1910,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "搜索文档…" => "Search documents…",
         "搜索文档..." => "Search documents...",
         "最近访问" => "Recently visited",
+        "远程" => "Remote",
         "最近访问时间" => "Last visited",
         "最近修改时间" => "Last modified",
         "创建时间" => "Date created",

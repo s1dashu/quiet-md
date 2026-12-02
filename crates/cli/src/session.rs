@@ -156,7 +156,7 @@ impl Session {
                 if Store::flat_at(&dir) {
                     return Err(fail("old_library", "this library still has the old layout").hint("open it in Quiet once to move it to real folders"));
                 }
-                TopFolders::open_with(vec![TopFolderEntry { key: "library".into(), path: dir, bookmark: None, added: 0 }], true, open_top)
+                TopFolders::open_with(vec![TopFolderEntry { key: "library".into(), path: dir, bookmark: None, remote: None, added: 0 }], true, open_top)
             }
             // `fixed`: folders.json stays the app's to write.
             None => TopFolders::open_with(TopFolders::entries().0, true, open_top),
