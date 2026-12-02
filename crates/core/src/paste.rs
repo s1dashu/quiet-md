@@ -1860,6 +1860,9 @@ mod tests {
 
     #[test]
     fn markdown_display_math() {
+        // A `$$` block reads fine as one equation; its source keeps the
+        // newlines of a multi-line block, which is what makes it a display
+        // row on screen and a block again in the bytes (the baseline's).
         for (src, equation) in [
             ("$$V = I R$$", "V = I R"),
             ("$$\nV &= I R \\\\\nQ_c &= 2I\n$$", "V &= I R \\\\\nQ_c &= 2I"),
@@ -1868,8 +1871,14 @@ mod tests {
             assert_eq!(blocks.len(), 1, "{src}: {blocks:?}");
             assert_eq!(blocks[0].text.text, crate::editor::core::EQUATION);
             let inline = blocks[0].text.spans().next().unwrap().1.inline.clone().unwrap();
-            assert_eq!(inline.equation().unwrap(), equation);
+            assert_eq!(inline.equation(), Some(equation), "{src}");
+            assert!(inline.display_equation().is_none(), "{src}");
         }
+        // A `$$` pair inside a line stays an inline equation, as before.
+        let t = super::md_inline("a $$b$$ c $d$");
+        let equations: Vec<_> = t.spans().filter_map(|(_, m)| m.inline.as_ref().and_then(|i| i.equation().map(str::to_string))).collect();
+        assert_eq!(equations, ["b", "d"]);
+        assert!(t.spans().all(|(_, m)| m.inline.as_ref().is_none_or(|i| i.display_equation().is_none())));
     }
 
     #[test]

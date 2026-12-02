@@ -443,6 +443,15 @@ pub struct Core {
     /// Where the caret last typed between a `$` / `$$` pair (#69): the pair
     /// becomes an equation once the caret leaves it (`equation_on_leave`).
     typed_in_equation: Option<Pos>,
+    /// Where the user's typing just made a `$$`, for `equation_on_leave`: the
+    /// dollar pair typed first is visual (a display equation), a literal
+    /// `$…$` the caret merely passed through is not.
+    typed_dollar_at: Vec<usize>,
+    /// The document is a Markdown file: `$$…$$` typed there stays an inline
+    /// equation, as it always was. A display equation is a DocxXML page's
+    /// object; a Markdown save could not keep its numbering (or, inside a
+    /// table cell, its line).
+    pub markdown: bool,
 }
 
 impl Core {
@@ -468,6 +477,8 @@ impl Core {
             notice: None,
             backspace_to_title: false,
             typed_in_equation: None,
+            typed_dollar_at: Vec::new(),
+            markdown: false,
         }
     }
 
@@ -856,6 +867,15 @@ impl Core {
             }
         };
         self.sel = Selection { anchor: fix(self, self.sel.anchor), head: fix(self, self.sel.head) };
+        // A command that happens to take a selection in passing (vim motions) can leave
+        // one end in a table; a history step putting that selection back keeps its head,
+        // as after a block move.
+        if self.block_sel.is_none() && self.cell_sel.is_none() {
+            let scope = |id| us.iter().find(|u| u.id == id).map(|u| u.scope);
+            if scope(self.sel.anchor.block) != scope(self.sel.head.block) {
+                self.sel = Selection::caret(self.sel.head);
+            }
+        }
     }
 
     // ---- primitive mutations (no checkpoint)
@@ -1099,6 +1119,40 @@ impl Core {
         self.insert_object(InlineKind::Equation(src.to_string()))
     }
 
+    /// The offset of the one inline equation in `id` when the paragraph is
+    /// nothing else but whitespace around it. Headings, code, table cells and
+    /// display equations don't count.
+    pub fn lone_inline_equation(&self, id: BlockId) -> Option<usize> {
+        if id == TITLE || self.is_in_table(id) { return None; }
+        let b = self.block(id)?;
+        if !matches!(b.kind, BlockKind::Text) || !b.children.is_empty() { return None; }
+        if b.text.text.trim() != EQUATION { return None; }
+        let offset = b.text.text.find(EQUATION)?;
+        let marks = b.text.spans().find(|(r, _)| r.contains(&offset))?.1;
+        matches!(marks.inline.as_ref().map(|o| &o.kind), Some(InlineKind::Equation(_))).then_some(offset)
+    }
+
+    /// Turn a paragraph that holds only one inline equation into a display
+    /// equation in place (one undo step); the caret goes after it.
+    pub fn convert_inline_equation_to_display(&mut self, id: BlockId) -> Option<Pos> {
+        let offset = self.lone_inline_equation(id)?;
+        let source = self.equation_source(Pos::new(id, offset))?;
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        let mut text = RichText::default();
+        text.push(EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::DisplayEquation { source, numbered: false })), ..Marks::default() });
+        self.block_mut(id)?.text = text;
+        let p = Pos::new(id, EQUATION.len());
+        self.sel = Selection::caret(p);
+        self.pending_marks = None;
+        Some(p)
+    }
+
+    /// Insert a 行间公式 at the caret; returns its position.
+    pub fn insert_display_equation(&mut self, src: &str) -> Option<Pos> {
+        self.insert_object(InlineKind::DisplayEquation { source: src.to_string(), numbered: false })
+    }
+
     /// The selected text as LaTeX source, if it can become an equation (#192):
     /// within one text block (not the title or a code block), not blank, and
     /// free of inline objects. Inline code and links are dropped.
@@ -1178,7 +1232,7 @@ impl Core {
         }
         let keep = self.sel;
         self.sel = Selection::caret(p);
-        if matches!(obj.kind, InlineKind::Equation(_)) {
+        if matches!(obj.kind, InlineKind::Equation(_) | InlineKind::DisplayEquation { .. }) {
             self.checkpoint(EditKind::Equation);
         } else {
             self.checkpoint(EditKind::Other);
@@ -1215,8 +1269,37 @@ impl Core {
     /// Replace the source of the equation at `p` (its editor's live updates
     /// coalesce into one undo step).
     pub fn set_equation_source(&mut self, p: Pos, src: &str) {
-        if self.equation_source(p).is_some() {
-            self.set_object(p, InlineKind::Equation(src.to_string()));
+        let kind = self.object_at(p).and_then(|o| match &o.kind {
+            InlineKind::Equation(_) => Some(InlineKind::Equation(src.to_string())),
+            InlineKind::DisplayEquation { numbered, .. } => Some(InlineKind::DisplayEquation { source: src.to_string(), numbered: *numbered }),
+            _ => None,
+        });
+        if let Some(kind) = kind {
+            self.set_object(p, kind);
+        }
+    }
+
+    /// 行内公式 ↔ 行间公式 (one undo step).
+    pub fn set_equation_display(&mut self, p: Pos, display: bool) {
+        let source = self.object_at(p).and_then(|o| o.equation().map(str::to_string));
+        let numbered = matches!(self.object_at(p).map(|o| &o.kind), Some(InlineKind::DisplayEquation { numbered: true, .. }));
+        if let Some(source) = source {
+            self.break_coalescing();
+            self.set_object(p, if display { InlineKind::DisplayEquation { source, numbered } } else { InlineKind::Equation(source) });
+            self.break_coalescing();
+        }
+    }
+
+    /// A display equation's 自动编号 (one undo step).
+    pub fn set_equation_numbered(&mut self, p: Pos, numbered: bool) {
+        let kind = self.object_at(p).and_then(|o| match &o.kind {
+            InlineKind::DisplayEquation { source, .. } => Some(InlineKind::DisplayEquation { source: source.clone(), numbered }),
+            _ => None,
+        });
+        if let Some(kind) = kind {
+            self.break_coalescing();
+            self.set_object(p, kind);
+            self.break_coalescing();
         }
     }
 
@@ -3226,10 +3309,15 @@ impl Core {
             let inner_end = before.len() - delim.len();
             let Some(open) = before[..inner_end].rfind(delim) else { continue };
             let Some(src) = equation_between(t, open, inner_end, delim) else { continue };
-            self.make_equation(p.block, open..p.offset, open + delim.len(), src);
+            self.typed_dollar_at.clear();
+            self.make_equation(p.block, open..p.offset, open + delim.len(), src, delim.len() == 2 && !self.markdown);
             self.sel = Selection::caret(Pos::new(p.block, open + EQUATION.len()));
             return true;
         }
+        // The second `$` of a pair the user just typed, for #69: `$$` typed
+        // first and the caret moved inside makes a display equation when it
+        // leaves, a literal `$…$` the caret passes through does not.
+        let pushed = (before.ends_with("$$") && self.typed_dollar_at.len() < 8).then_some(p.offset - 2);
         for (delim, set, bounded) in rules {
             if !before.ends_with(delim) {
                 continue;
@@ -3279,6 +3367,7 @@ impl Core {
             return true;
         }
         if equation_around(t, p.offset).is_some() { self.typed_in_equation = Some(p); }
+        if let Some(at) = pushed { self.typed_dollar_at.push(at); }
         false
     }
 
@@ -3299,7 +3388,13 @@ impl Core {
             return false;
         }
         let shrink = range.len() - EQUATION.len();
-        self.make_equation(block, range.clone(), inner, src);
+        // #69 is the pair's own path (a single `$` converts on its closing
+        // delimiter): the `$$` pair the user typed first makes a display
+        // equation, a literal `$…$` pair the caret passes through stays
+        // inline, and in a Markdown file both stay inline.
+        let display = !self.markdown && self.typed_dollar_at.contains(&range.start);
+        self.typed_dollar_at.clear();
+        self.make_equation(block, range.clone(), inner, src, display);
         // The selection stays on the characters it was on.
         for p in [&mut self.sel.anchor, &mut self.sel.head] {
             if p.block == block && p.offset >= range.end { p.offset -= shrink; }
@@ -3310,10 +3405,11 @@ impl Core {
 
     /// `range` of `block` (a `$` pair and what is between, which starts at
     /// `inner`) becomes an equation of `src`, as one undo step.
-    fn make_equation(&mut self, block: BlockId, range: Range<usize>, inner: usize, src: String) {
+    fn make_equation(&mut self, block: BlockId, range: Range<usize>, inner: usize, src: String, display: bool) {
         let t = self.text_of(block).unwrap();
         let mut marks = t.marks_at(inner);
-        marks.inline = Some(crate::docxml::to_inline(InlineKind::Equation(src)));
+        let kind = if display { InlineKind::DisplayEquation { source: src, numbered: false } } else { InlineKind::Equation(src) };
+        marks.inline = Some(crate::docxml::to_inline(kind));
         self.checkpoint(EditKind::Other);
         self.break_coalescing();
         let mut ins = RichText::default();
@@ -4445,6 +4541,103 @@ mod tests {
         }
     }
 
+    /// `$$…$$` typed on one line makes a display equation; `$…$` stays inline,
+    /// and #69's `$$` typed first makes a display equation too.
+    #[test]
+    fn display_equations_typed() {
+        for (text, display) in [("x $$b$$", true), ("x $b$", false)] {
+            let mut c = doc("<title>T</title><p></p>");
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, text);
+            let t = c.text_of(b).unwrap().text.clone();
+            let at = t.rfind(EQUATION).unwrap();
+            assert_eq!(c.object_at(Pos::new(b, at)).unwrap().display_equation().is_some(), display, "{text}");
+        }
+        let mut c = doc("<title>T</title><p></p>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "ab $$");
+        c.sel = Selection::caret(Pos::new(b, 4));
+        typed(&mut c, "X_t");
+        c.sel = Selection::caret(Pos::new(b, c.text_of(b).unwrap().len()));
+        assert!(c.equation_on_leave());
+        let at = c.text_of(b).unwrap().text.find(EQUATION).unwrap();
+        assert_eq!(c.object_at(Pos::new(b, at)).unwrap().display_equation(), Some(("X_t", false)));
+        c.undo();
+        assert!(!c.text_of(b).unwrap().text.contains(EQUATION));
+    }
+
+    /// A Markdown file keeps the equations it always had: `$$…$$` typed there
+    /// is an inline equation (a display one would not survive the save), and
+    /// so is one typed into a table cell.
+    #[test]
+    fn markdown_equations_stay_inline() {
+        for text in ["x $$b$$", "x $b$"] {
+            let mut c = doc("<title>T</title><p></p>");
+            let b = id(&c, 1);
+            c.markdown = true;
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, text);
+            let t = c.text_of(b).unwrap().text.clone();
+            let at = t.rfind(EQUATION).unwrap();
+            let obj = c.object_at(Pos::new(b, at)).unwrap();
+            assert!(obj.display_equation().is_none(), "{text}: {:?}", obj.kind);
+            assert!(obj.equation().is_some(), "{text}");
+        }
+        // #69's pair typed first too.
+        let mut c = doc("<title>T</title><p></p>");
+        let b = id(&c, 1);
+        c.markdown = true;
+        c.sel = Selection::caret(Pos::new(b, 0));
+        typed(&mut c, "ab $$");
+        c.sel = Selection::caret(Pos::new(b, 4));
+        typed(&mut c, "X_t");
+        c.sel = Selection::caret(Pos::new(b, c.text_of(b).unwrap().len()));
+        assert!(c.equation_on_leave());
+        let at = c.text_of(b).unwrap().text.find(EQUATION).unwrap();
+        let obj = c.object_at(Pos::new(b, at)).unwrap();
+        assert!(obj.display_equation().is_none(), "{:?}", obj.kind);
+        assert_eq!(obj.equation(), Some("X_t"));
+        // In a table cell a `$$x$$` save keeps the row on one line.
+        let mut c = doc("<title>T</title><table><tr><td><p></p></td></tr></table>");
+        c.markdown = true;
+        let cell = c.units()[1].id;
+        c.sel = Selection::caret(Pos::new(cell, 0));
+        typed(&mut c, "$$x$$");
+        let at = c.text_of(cell).unwrap().text.find(EQUATION).unwrap();
+        assert!(c.object_at(Pos::new(cell, at)).unwrap().display_equation().is_none());
+        let saved = crate::markdown::write_file(&c.doc, "", None);
+        assert!(saved.contains("$x$") && !saved.contains("$$\n"), "{saved}");
+    }
+
+    /// 行内 ↔ 行间 and 自动编号, each written as the `<latex>` attributes.
+    #[test]
+    fn equation_display_and_numbering() {
+        let mut c = doc("<title>T</title><p></p>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 0));
+        let p = c.insert_equation("x^2").unwrap();
+        assert!(c.object_at(p).unwrap().display_equation().is_none());
+        c.set_equation_display(p, true);
+        assert_eq!(c.object_at(p).unwrap().display_equation(), Some(("x^2", false)));
+        assert!(xml(&c).contains("<latex display=\"true\" numbered=\"false\">x^2</latex>"), "{}", xml(&c));
+        c.set_equation_numbered(p, true);
+        assert_eq!(c.object_at(p).unwrap().display_equation(), Some(("x^2", true)));
+        assert!(xml(&c).contains("<latex display=\"true\" numbered=\"true\">x^2</latex>"), "{}", xml(&c));
+        // The source keeps 自动编号 as its editor updates it.
+        c.set_equation_source(p, "y");
+        assert_eq!(c.object_at(p).unwrap().display_equation(), Some(("y", true)));
+        // Back to inline, and undo returns the numbered display equation.
+        c.set_equation_display(p, false);
+        assert_eq!(c.object_at(p).unwrap().kind, InlineKind::Equation("y".into()));
+        c.undo();
+        assert_eq!(c.object_at(p).unwrap().display_equation(), Some(("y", true)));
+        // Non-equations are left alone.
+        c.set_equation_display(Pos::new(TITLE, 0), true);
+        assert_eq!(c.doc.title.text, "T");
+    }
+
     /// #69: `$$` (or `$$$$`) typed first, the caret moved between them and the
     /// source typed there: an equation once the caret leaves, not before.
     #[test]
@@ -4481,6 +4674,69 @@ mod tests {
         assert!(c.equation_on_leave());
         assert_eq!(c.sel.head.offset, 1);
         assert_eq!(c.equation_source(Pos::new(b, 3)).as_deref(), Some("y"));
+    }
+
+    /// #69 converts only what was typed: a literal `$…$` pair the caret
+    /// passes through stays an inline equation (its own pair decides, and a
+    /// single `$` is inline).
+    #[test]
+    fn a_single_dollar_pair_stays_inline_on_leave() {
+        let mut c = doc("<title>T</title><p>a $x$ b</p>");
+        let b = id(&c, 1);
+        c.sel = Selection::caret(Pos::new(b, 3));
+        typed(&mut c, "y");
+        c.sel = Selection::caret(Pos::new(b, c.text_of(b).unwrap().len()));
+        assert!(c.equation_on_leave());
+        let at = c.text_of(b).unwrap().text.find(EQUATION).unwrap();
+        let obj = c.object_at(Pos::new(b, at)).unwrap();
+        assert!(obj.display_equation().is_none(), "{:?}", obj.kind);
+        assert_eq!(obj.equation(), Some("yx"));
+    }
+
+    /// 行内公式单独成行 offers a display conversion: detected only on a text
+    /// paragraph that is nothing but one inline equation; converted in place
+    /// as one undo step; headings, mixed text, display equations and table
+    /// cells never offer it.
+    #[test]
+    fn lone_inline_equation_converts_to_display_and_undoes() {
+        let mut c = doc("<title>T</title><p>  <latex>x^2</latex> </p><p>a<latex>b</latex></p><h1><latex>h</latex></h1><p><latex display=\"true\">d</latex></p>");
+        let b = id(&c, 1);
+        assert_eq!(c.text_of(b).unwrap().text, format!("  {EQUATION} "));
+        assert_eq!(c.lone_inline_equation(b), Some(2));
+        let mixed = id(&c, 2);
+        let heading = id(&c, 3);
+        let display = id(&c, 4);
+        assert_eq!(c.lone_inline_equation(mixed), None);
+        assert_eq!(c.lone_inline_equation(heading), None);
+        assert_eq!(c.lone_inline_equation(display), None);
+        let p = c.convert_inline_equation_to_display(b).unwrap();
+        assert_eq!(c.object_at(Pos::new(b, 0)).unwrap().display_equation(), Some(("x^2", false)));
+        assert_eq!(p, Pos::new(b, EQUATION.len()));
+        assert_eq!(c.sel.head, p);
+        assert!(c.undo());
+        assert_eq!(c.text_of(b).unwrap().text, format!("  {EQUATION} "));
+        assert_eq!(c.equation_source(Pos::new(b, 2)).as_deref(), Some("x^2"));
+        assert!(c.redo());
+        assert_eq!(c.object_at(Pos::new(b, 0)).unwrap().display_equation(), Some(("x^2", false)));
+        // A table cell's paragraph offers nothing.
+        let t = doc("<title>T</title><table><tr><td><p><latex>x</latex></p></td></tr></table>");
+        let cell = t.units()[1].id;
+        assert_eq!(t.lone_inline_equation(cell), None);
+    }
+
+    /// A command can take a selection in passing whose end is inside a table
+    /// (vim motions do); a checkpoint saves it, and undo must not put the
+    /// crossing selection back: its head stays, as after a block move.
+    #[test]
+    fn undo_keeps_a_restored_selection_in_one_scope() {
+        let mut c = doc("<title>T</title><p>ab</p><table><tr><td><p>cd</p></td></tr></table>");
+        let out = id(&c, 1);
+        let cell = c.units().into_iter().find(|u| u.text && u.scope.is_some()).unwrap().id;
+        c.sel = Selection { anchor: Pos::new(out, 0), head: Pos::new(cell, 0) };
+        c.checkpoint(EditKind::Other);
+        c.doc.blocks[0].text.push("x", Marks::default());
+        assert!(c.undo());
+        assert_eq!(c.sel, Selection::caret(Pos::new(cell, 0)));
     }
 
     /// What the typed closing `$` leaves alone stays text this way too: an

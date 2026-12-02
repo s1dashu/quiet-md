@@ -1113,8 +1113,11 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
     let mut runs: Vec<(Md, String)> = vec![];
     let mut display_math = false;
     for (r, m) in t.spans() {
+        // An explicit display equation is a `$$` block even on one line;
+        // a multi-line source keeps its block form too.
+        let explicit = m.inline.as_ref().is_some_and(|o| o.display_equation().is_some());
         let s = match m.inline.as_ref().and_then(Inline::equation) {
-            Some(src) if src.contains('\n') => {
+            Some(src) if explicit || src.contains('\n') => {
                 display_math = true;
                 t.text[r].chars().map(|_| format!("$$\n{src}\n$$")).collect()
             }
@@ -1641,6 +1644,56 @@ mod tests {
         text.push(" after", Marks::default());
         let doc = Document { blocks: vec![Block::new(BlockKind::Text, text)], ..Default::default() };
         assert_eq!(to_markdown(&doc), "before $$\nV = I R\nQ = I^2\n$$ after\n");
+    }
+
+    /// An explicit display equation (a DocxXML page's object) exports as a
+    /// `$$` block even on one line. A Markdown file reads blocks back by the
+    /// baseline's rules: the source keeps its newlines when it has several
+    /// lines, so a two-line block stays a block, while a block holding one
+    /// line collapses to `$…$` on the next save.
+    #[test]
+    fn display_equations_are_blocks_in_markdown() {
+        let mut text = RichText::default();
+        text.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::DisplayEquation { source: "E=mc^2".into(), numbered: true })), ..Default::default() });
+        let doc = Document { blocks: vec![Block::new(BlockKind::Text, text)], ..Default::default() };
+        let md = to_markdown(&doc);
+        assert_eq!(md, "$$\nE=mc^2\n$$\n");
+        let back = parse_file(&md, "t", None);
+        let obj = back.blocks[0].text.runs.iter().find_map(|r| r.marks.inline.as_ref()).unwrap();
+        assert_eq!(obj.equation(), Some("E=mc^2"));
+        assert!(obj.display_equation().is_none());
+        assert_eq!(write_file(&back, "", None), "$E=mc^2$\n");
+        // Surrounded by text, the `$$` block is written as before.
+        let mut text = RichText::plain("before ");
+        text.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::DisplayEquation { source: "x".into(), numbered: false })), ..Default::default() });
+        text.push(" after", Marks::default());
+        let doc = Document { blocks: vec![Block::new(BlockKind::Text, text)], ..Default::default() };
+        assert_eq!(to_markdown(&doc), "before $$\nx\n$$ after\n");
+        // Inline equations keep `$…$`.
+        let mut text = RichText::default();
+        text.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Equation("x".into()))), ..Default::default() });
+        assert_eq!(to_markdown(&Document { blocks: vec![Block::new(BlockKind::Text, text)], ..Default::default() }), "$x$\n");
+    }
+
+    /// Markdown math bytes match the baseline (5839a556): a single-line
+    /// `$$…$$` writes back as `$…$`, `$$b$$` inside a line as `$b$`, a `$$`
+    /// block with two lines or more keeps its block, and a `$$x$$` typed into
+    /// a table cell never breaks the row.
+    #[test]
+    fn markdown_math_bytes_match_the_baseline() {
+        for (input, want) in [
+            ("$$V$$\n", "$V$\n"),
+            ("a $$b$$ c\n", "a $b$ c\n"),
+            ("$$\nV = I R\nQ = I^2\n$$\n", "$$\nV = I R\nQ = I^2\n$$\n"),
+        ] {
+            let doc = parse_file(input, "t", None);
+            assert_eq!(write_file(&doc, "", None), want, "{input:?}");
+        }
+        let table = parse_file("| a | b |\n| --- | --- |\n| $$x$$ | y |\n", "t", None);
+        let saved = write_file(&table, "", None);
+        assert!(saved.contains("$x$") && !saved.contains("$$\n"), "{saved:?}");
+        let rows: Vec<_> = saved.lines().filter(|l| l.starts_with('|')).collect();
+        assert_eq!(rows.len(), 3, "{saved:?}");
     }
 
     fn preserved(original: &str, edit: impl FnOnce(&mut Document)) -> String {

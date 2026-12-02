@@ -232,6 +232,7 @@ These constructs extend DocxXML. Other tools may treat them as unknown elements 
 - `<time … is-whole-day="true">` stores an all-day reminder. The model has `isWholeDay`, but the original XML has no equivalent attribute. Without it, a reminder at 23:59 local time also counts as all-day.
 - Local images and attachments use `path="…"` where the cloud uses `token` / `href`. A video or file is represented by `<figure><source path=… name=…/></figure>`.
 - A table caption is the plain-text line in `<table caption="…">`, shown above the table. The cloud format has no table caption; a table without one writes no attribute, so older files read and write the same bytes.
+- `<latex display="true" numbered="true|false">…</latex>` is a display equation: laid out on a row of its own even when its source is one line, where a plain `<latex>` follows the source's own form. With `numbered="true"` it shows the next `(n)` of the document's equations; a source that numbers itself (`\tag`, a numbered environment) keeps its own. Without `display`, the element reads and writes exactly as before.
 
 - An embedded whiteboard uses `<whiteboard type="excalidraw" height="360">{"elements":[…],"files":{…}}</whiteboard>`. Its body is XML-escaped scene JSON with one element per line, stable key order (`board/json.rs`) and deleted elements omitted. The height is the on-page height. On read, `board/restore.rs` repairs the scene. Unreadable JSON and other types (e.g. Feishu's `type="blank"`) are preserved verbatim as unknown elements.
 

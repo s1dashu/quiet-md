@@ -216,7 +216,7 @@ fn thumb_blocks(blocks: &[crate::model::Block], budget: &mut usize, depth: usize
                 continue;
             }
             let label = marks.inline.as_ref().map(|inline| match &inline.kind {
-                crate::model::InlineKind::Equation(_) => unreachable!(),
+                crate::model::InlineKind::Equation(_) | crate::model::InlineKind::DisplayEquation { .. } => unreachable!(),
                 crate::model::InlineKind::File(file) => file.name.clone(),
                 crate::model::InlineKind::Button(button) => button.text.clone(),
                 crate::model::InlineKind::Reminder(reminder) => crate::editor::reminder::reminder_label(reminder, " "),

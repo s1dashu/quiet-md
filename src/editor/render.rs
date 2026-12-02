@@ -234,8 +234,10 @@ pub(crate) fn equation_numbers(doc: &crate::model::Document) -> HashMap<BlockId,
         }
         let mut here = 0;
         for (r, m) in b.text.spans() {
-            if let Some(src) = m.inline.as_ref().and_then(crate::model::Inline::equation) {
-                here += crate::editor::math::numbers_in(src) * (r.len() / 3) as u32;
+            let Some(obj) = m.inline.as_ref() else { continue };
+            if let Some(src) = obj.equation() {
+                let numbered = matches!(obj.kind, crate::model::InlineKind::DisplayEquation { numbered: true, .. });
+                here += crate::editor::math::numbers_in(&crate::editor::math::render_source(src, numbered)) * (r.len() / 3) as u32;
             }
         }
         if here > 0 || n > 0 {

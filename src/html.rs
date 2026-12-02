@@ -94,7 +94,7 @@ fn page(doc: &Document, opts: &Options) -> String {
         let _ = write!(out, "<div class=\"icon\">{}</div>", esc(i));
     }
     let _ = write!(out, "<h1 class=\"title\">{}</h1>", esc(&title));
-    let w = Writer { opts, headings: crate::editor::core::heading_orders(&doc.blocks) };
+    let w = Writer { opts, headings: crate::editor::core::heading_orders(&doc.blocks), eqno: Default::default() };
     w.blocks(&doc.blocks, 0, &mut out);
     out.push_str("</body></html>\n");
     out
@@ -103,6 +103,11 @@ fn page(doc: &Document, opts: &Options) -> String {
 struct Writer<'a> {
     opts: &'a Options<'a>,
     headings: rustc_hash::FxHashMap<BlockId, String>,
+    /// The document's equation numbers so far, in order. KaTeX's MathML
+    /// leaves a numbered row's cell empty and counts it through
+    /// `katexEqnNo` in its stylesheet, which an export does not carry, so
+    /// `math` writes each `(n)` into the cell as the editor draws it.
+    eqno: std::cell::Cell<u32>,
 }
 
 impl Writer<'_> {
@@ -133,18 +138,21 @@ impl Writer<'_> {
         match &b.kind {
             BlockKind::Text => {
                 // A paragraph holding just a display equation.
-                if let Some(src) = lone_equation(&b.text)
-                    && crate::editor::math::is_block(&src)
-                {
-                    let _ = write!(out, "<div class=\"mathb\">{}</div>", math(&src));
+                let lone = lone_equation(&b.text).filter(|(src, explicit, numbered)| {
+                    *explicit || crate::editor::math::is_block(&crate::editor::math::render_source(src, *numbered))
+                });
+                if let Some((src, explicit, numbered)) = lone {
+                    let rendered = crate::editor::math::render_source(&src, numbered);
+                    let display = explicit || crate::editor::math::is_block(&rendered);
+                    let _ = write!(out, "<div class=\"mathb\">{}</div>", math(&src, numbered, display, &self.eqno));
                 } else {
-                    let _ = write!(out, "<div class=\"b\"{align}>{}</div>", inline(&b.text));
+                    let _ = write!(out, "<div class=\"b\"{align}>{}</div>", inline(&b.text, &self.eqno));
                 }
                 self.kids(b, depth, out);
             }
             BlockKind::Heading { level, .. } => {
                 let n = self.headings.get(&b.id).map(|n| format!("<span class=\"hn\">{}</span>", esc(n))).unwrap_or_default();
-                let _ = write!(out, "<div class=\"b h h{}\"{align}>{n}{}</div>", level.clamp(&1, &9), inline(&b.text));
+                let _ = write!(out, "<div class=\"b h h{}\"{align}>{n}{}</div>", level.clamp(&1, &9), inline(&b.text, &self.eqno));
                 self.kids(b, depth, out);
             }
             BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => {
@@ -160,7 +168,7 @@ impl Writer<'_> {
                     BlockKind::Todo { done } => (format!("<span class=\"box{}\"></span>", if done { " on" } else { "" }), if done { " done" } else { "" }),
                     _ => unreachable!(),
                 };
-                let _ = write!(out, "<div class=\"li\">{marker}<div class=\"lb\"><div class=\"{}\"{align}>{}</div>", body_class.trim(), inline(&b.text));
+                let _ = write!(out, "<div class=\"li\">{marker}<div class=\"lb\"><div class=\"{}\"{align}>{}</div>", body_class.trim(), inline(&b.text, &self.eqno));
                 if !b.children.is_empty() {
                     out.push_str("<div>");
                     self.blocks(&b.children, depth + 1, out);
@@ -398,18 +406,41 @@ fn code(lang: &str, text: &str) -> String {
     out
 }
 
-fn lone_equation(t: &RichText) -> Option<String> {
+fn lone_equation(t: &RichText) -> Option<(String, bool, bool)> {
     match t.runs.as_slice() {
-        [run] if t.text == "\u{fffc}" => run.marks.inline.as_ref().and_then(Inline::equation).map(str::to_string),
+        [run] if t.text == "\u{fffc}" => run.marks.inline.as_ref().and_then(|o| {
+            let src = o.equation()?;
+            Some((src.to_string(), o.display_equation().is_some(), matches!(o.kind, InlineKind::DisplayEquation { numbered: true, .. })))
+        }),
         _ => None,
     }
 }
 
-fn math(src: &str) -> String {
-    crate::editor::math::mathml(src).unwrap_or_else(|| format!("<code>{}</code>", esc(src)))
+/// The equation as MathML for the export, its numbered rows filled in. `src`
+/// is the source as stored; a numbered one is wrapped for KaTeX here. A
+/// source KaTeX rejects falls back to its own text, never to the wrapper.
+fn math(src: &str, numbered: bool, display: bool, eqno: &std::cell::Cell<u32>) -> String {
+    let rendered = crate::editor::math::render_source(src, numbered);
+    match crate::editor::math::mathml(&rendered, display) {
+        Some(mm) => fill_eqn_nums(mm, eqno),
+        None => format!("<code>{}</code>", esc(src)),
+    }
 }
 
-fn inline(t: &RichText) -> String {
+/// KaTeX's MathML leaves each numbered row's cell empty (its stylesheet fills
+/// it through `katexEqnNo`); the export carries no such stylesheet, so every
+/// cell takes the next `(n)` in document order, as the editor draws it.
+fn fill_eqn_nums(mut mm: String, eqno: &std::cell::Cell<u32>) -> String {
+    const EMPTY: &str = "<mtd class=\"mml-eqn-num\"></mtd>";
+    while let Some(i) = mm.find(EMPTY) {
+        let n = eqno.get() + 1;
+        eqno.set(n);
+        mm.replace_range(i..i + EMPTY.len(), &format!("<mtd class=\"mml-eqn-num\">({n})</mtd>"));
+    }
+    mm
+}
+
+fn inline(t: &RichText, eqno: &std::cell::Cell<u32>) -> String {
     let mut out = String::new();
     for (r, m) in t.spans() {
         let s = &t.text[r];
@@ -417,7 +448,12 @@ fn inline(t: &RichText) -> String {
             Some(Inline { kind: InlineKind::File(f), .. }) => s.chars().map(|_| esc(&f.name)).collect(),
             Some(Inline { kind: InlineKind::Footnote(id), .. }) => s.chars().map(|_| format!("<sup>{}</sup>", esc(id))).collect(),
             Some(obj) => match obj.equation() {
-                Some(src) => s.chars().map(|_| math(src)).collect(),
+                Some(src) => {
+                    let numbered = matches!(obj.kind, InlineKind::DisplayEquation { numbered: true, .. });
+                    let rendered = crate::editor::math::render_source(src, numbered);
+                    let display = obj.display_equation().is_some() || crate::editor::math::is_block(&rendered);
+                    s.chars().map(|_| math(src, numbered, display, eqno)).collect()
+                }
                 None => {
                     let (text, link) = crate::docxml::raw_summary(&obj.xml);
                     let x = match link.filter(|l| matches!(obj.kind, InlineKind::Button(_)) && crate::paste::link_ok(l)) {
@@ -487,8 +523,41 @@ mod tests {
         assert!(data_uri("data:image/png;base64,aGVsbG8=").is_some());
         let mut text = RichText::default();
         text.push("click", Marks { link: Some("javascript:alert(1)".into()), ..Default::default() });
-        assert_eq!(inline(&text), "click");
+        assert_eq!(inline(&text, &Default::default()), "click");
         assert_eq!(esc("'`\"<>"), "&#39;&#96;&quot;&lt;&gt;");
+    }
+
+    /// 自动编号 reaches the export: the editor draws `(n)` itself, and the
+    /// export writes the same `(n)` into KaTeX's empty MathML cells, in
+    /// document order (a printed page shows what the note shows).
+    #[test]
+    fn exported_equations_carry_their_numbers() {
+        let numbered = |src: &str| {
+            let mut text = RichText::default();
+            text.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::DisplayEquation { source: src.into(), numbered: true })), ..Default::default() });
+            Block::new(BlockKind::Text, text)
+        };
+        let doc = Document {
+            title: RichText::plain("T"),
+            blocks: vec![numbered("y = ax^2 + bx + c"), Block::new(BlockKind::Text, RichText::plain("中间")), numbered("S = \\frac{1}{2}gt^2")],
+            ..Default::default()
+        };
+        let h = to_html(&doc, &Options { sub_pages: &[] });
+        assert!(h.contains("<mtd class=\"mml-eqn-num\">(1)</mtd>"), "{h}");
+        assert!(h.contains("<mtd class=\"mml-eqn-num\">(2)</mtd>"), "{h}");
+        assert!(!h.contains("<mtd class=\"mml-eqn-num\"></mtd>"), "{h}");
+    }
+
+    /// A source KaTeX rejects exports as its own text: the `\begin{equation}`
+    /// that 自动编号 wraps it in must not leak into the page.
+    #[test]
+    fn invalid_display_equations_export_their_own_source() {
+        let mut text = RichText::default();
+        text.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::DisplayEquation { source: "\\frac{1}{".into(), numbered: true })), ..Default::default() });
+        let doc = Document { title: RichText::plain("T"), blocks: vec![Block::new(BlockKind::Text, text)], ..Default::default() };
+        let h = to_html(&doc, &Options { sub_pages: &[] });
+        assert!(h.contains("<code>\\frac{1}{</code>"), "{h}");
+        assert!(!h.contains("\\begin{equation}"), "{h}");
     }
 
     /// No script runs in an export (the page says so), and a cell's 垂直对齐 is one of

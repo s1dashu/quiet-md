@@ -444,7 +444,7 @@ enum EqBody {
 }
 
 enum ObjSrc {
-    Eq(String),
+    Eq { src: String, display: bool, numbered: bool },
     Btn(crate::model::InlineButton, bool),
     File(crate::model::FileBlock),
     Rem(crate::model::InlineReminder),
@@ -619,8 +619,9 @@ fn button_geom(ix: usize, b: &crate::model::InlineButton, editing: bool, spec: &
     }
 }
 
-fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla, eqno: u32, window: &mut Window) -> EqGeom {
-    let display = math::is_block(src);
+fn eq_geom(ix: usize, src: &str, explicit_display: bool, numbered: bool, fs: f32, caption: bool, row_w: f32, color: Hsla, eqno: u32, window: &mut Window) -> EqGeom {
+    let src = &math::render_source(src, numbered);
+    let display = explicit_display || math::is_block(src);
     let k = if caption { fs / theme::body_size() } else { 1. };
     let mpx = math::FONT_PX * k;
     let parsed = if src.trim().is_empty() { None } else { Some(math::layout(src, display, mpx, color, eqno, window)) };
@@ -969,8 +970,10 @@ impl Element for RichTextElement {
             for (r, m) in self.text.spans() {
                 let Some(obj) = m.inline.as_ref() else { continue };
                 if let Some(src) = obj.equation() {
+                    let display = obj.display_equation().is_some();
+                    let numbered = matches!(obj.kind, crate::model::InlineKind::DisplayEquation { numbered: true, .. });
                     for (i, _) in self.text.text[r.clone()].char_indices() {
-                        eq_src.push((r.start + i, ObjSrc::Eq(src.to_string())));
+                        eq_src.push((r.start + i, ObjSrc::Eq { src: src.to_string(), display, numbered }));
                     }
                 } else if let Some(f) = obj.file() {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
@@ -1051,9 +1054,9 @@ impl Element for RichTextElement {
             let eqs: Vec<Rc<EqGeom>> = eq_src
                 .iter()
                 .map(|(ix, src)| match src {
-                    ObjSrc::Eq(src) => {
-                        let g = Rc::new(eq_geom(*ix, src, fs, spec.caption_math, row_w, color, eqno, window));
-                        eqno += math::numbers_in(src);
+                    ObjSrc::Eq { src, display, numbered } => {
+                        let g = Rc::new(eq_geom(*ix, src, *display, *numbered, fs, spec.caption_math, row_w, color, eqno, window));
+                        eqno += math::numbers_in(&math::render_source(src, *numbered));
                         g
                     }
                     ObjSrc::Btn(b, editing) => Rc::new(button_geom(*ix, b, *editing, &spec, row_w, window)),

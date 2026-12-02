@@ -64,6 +64,9 @@ pub struct Inline {
 pub enum InlineKind {
     /// `<latex>`: its LaTeX source.
     Equation(String),
+    /// `<latex display="true">`: an explicit display equation, laid out on a
+    /// row of its own; `numbered` counts it among the document's `(1)(2)…`.
+    DisplayEquation { source: String, numbered: bool },
     /// `<source>` in a paragraph (文本视图); the card it becomes as a block.
     File(FileBlock),
     Button(InlineButton),
@@ -94,7 +97,15 @@ impl std::hash::Hash for Inline {
 impl Inline {
     pub fn equation(&self) -> Option<&str> {
         match &self.kind {
-            InlineKind::Equation(src) => Some(src),
+            InlineKind::Equation(src) | InlineKind::DisplayEquation { source: src, .. } => Some(src),
+            _ => None,
+        }
+    }
+
+    /// An explicit display equation: its source and whether it is numbered.
+    pub fn display_equation(&self) -> Option<(&str, bool)> {
+        match &self.kind {
+            InlineKind::DisplayEquation { source, numbered } => Some((source, *numbered)),
             _ => None,
         }
     }

@@ -1176,6 +1176,47 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
         }
         // Synthesized right-button NSEvents report buttonNumber 0, so GPUI would
         // read them as left clicks; feed the right click to GPUI directly.
+        // Outside macOS the pointer steps go to GPUI as platform events too:
+        // an off-screen window gets no native ones.
+        #[cfg(not(target_os = "macos"))]
+        "move" | "click" | "dclick" | "drag" => {
+            let n = nums(rest);
+            let modifiers = Modifiers::default();
+            let at = |x: f32, y: f32| point(px(x), px(y));
+            let mouse = |window: &mut Window, cx: &mut App, x: f32, y: f32, pressed: Option<MouseButton>| {
+                window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at(x, y), pressed_button: pressed, modifiers }), cx);
+            };
+            let press = |window: &mut Window, cx: &mut App, x: f32, y: f32, count: usize| {
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at(x, y), modifiers, click_count: count, first_mouse: false }), cx);
+            };
+            let lift = |window: &mut Window, cx: &mut App, x: f32, y: f32, count: usize| {
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at(x, y), modifiers, click_count: count }), cx);
+            };
+            match cmd {
+                "move" if n.len() >= 2 => mouse(window, cx, n[0], n[1], None),
+                "click" if n.len() >= 2 => {
+                    mouse(window, cx, n[0], n[1], None);
+                    press(window, cx, n[0], n[1], 1);
+                    lift(window, cx, n[0], n[1], 1);
+                }
+                "dclick" if n.len() >= 2 => {
+                    press(window, cx, n[0], n[1], 1);
+                    lift(window, cx, n[0], n[1], 1);
+                    press(window, cx, n[0], n[1], 2);
+                    lift(window, cx, n[0], n[1], 2);
+                }
+                "drag" if n.len() >= 4 => {
+                    mouse(window, cx, n[0], n[1], None);
+                    press(window, cx, n[0], n[1], 1);
+                    for i in 1..=8 {
+                        let t = i as f32 / 8.;
+                        mouse(window, cx, n[0] + (n[2] - n[0]) * t, n[1] + (n[3] - n[1]) * t, Some(MouseButton::Left));
+                    }
+                    lift(window, cx, n[2], n[3], 1);
+                }
+                _ => {}
+            }
+        }
         "forget-uploads" => eprintln!("devtools: forgot {} uploads", crate::editor::image::forget_uploads(window, cx)),
         "rclick" => {
             let n = nums(rest);
@@ -1306,7 +1347,6 @@ fn frame(window: &mut Window, cx: &mut App) -> anyhow::Result<(usize, usize, Vec
     grab(window)
 }
 
-#[cfg(target_os = "macos")]
 fn capture(window: &mut Window, cx: &mut App, path: &str) -> anyhow::Result<()> {
     let (w, h, mut px) = frame(window, cx)?;
     // The offscreen frame has no system glass or desktop behind the clear
@@ -1438,11 +1478,6 @@ fn start_recording(handle: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> st
 }
 
 #[cfg(not(target_os = "macos"))]
-fn capture(_: &mut Window, _: &mut App, _: &str) -> anyhow::Result<()> {
-    anyhow::bail!("capture is only implemented on macOS")
-}
-
-#[cfg(not(target_os = "macos"))]
 fn grab(_: &Window) -> anyhow::Result<(usize, usize, Vec<u8>)> {
-    anyhow::bail!("capture is only implemented on macOS")
+    anyhow::bail!("the window server's capture is only implemented on macOS")
 }

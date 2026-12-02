@@ -19,6 +19,7 @@ pub enum SlashKind {
     Grid,
     Callout,
     Formula,
+    DisplayFormula,
     Countdown,
     Button,
     File,
@@ -172,6 +173,13 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         group: 1,
         keywords: &["gongshi", "gs", "latex", "formula", "equation", "math"],
     },
+    SlashItem {
+        kind: SlashKind::DisplayFormula,
+        label: "行间公式",
+        icon: "sigma", color: NEUTRAL,
+        group: 1,
+        keywords: &["公式", "hangjiangongshi", "hjgs", "xingjiangongshi", "xjgs", "display math", "display formula", "block equation", "equation block", "latex", "formula", "equation"],
+    },
     SlashItem { kind: SlashKind::DataTable, label: "数据库", icon: "doc-table", color: TEAL, group: 1, keywords: &["数据库", "数据表", "多维表格", "shujuku", "sjk", "shujubiao", "sjb", "duoweibiaoge", "database", "bitable", "datatable", "base"] },
     SlashItem { kind: SlashKind::Board, label: "画板", icon: "board", color: GREEN, group: 1, keywords: &["画板", "huaban", "hb", "board", "whiteboard", "excalidraw", "draw"] },
     SlashItem { kind: SlashKind::Button, label: "按钮", icon: "button", color: BLUE, group: 1, keywords: &["按钮", "anniu", "an", "button"] },
@@ -187,7 +195,7 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
 
 /// What a Markdown file can hold: blocks Markdown writes back as they are.
 pub fn markdown_ok(kind: SlashKind) -> bool {
-    !matches!(kind, SlashKind::File | SlashKind::Grid | SlashKind::Callout | SlashKind::Formula | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable)
+    !matches!(kind, SlashKind::File | SlashKind::Grid | SlashKind::Callout | SlashKind::Formula | SlashKind::DisplayFormula | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable)
 }
 
 /// Whether a basic-group item shows in the icon grid. 文本 shows only where
@@ -225,7 +233,7 @@ pub fn basic_tip(kind: SlashKind) -> (Option<&'static str>, Option<&'static str>
 /// character in the app): a label reads as one word, 表格 as `biaoge`, so `biao` and `biaog` find it
 /// while an input method still composes them. A new label's characters go here (a test checks).
 const PINYIN: &[(char, &str)] = &[
-    ('一', "yi"), ('三', "san"), ('二', "er"), ('五', "wu"), ('亮', "liang"), ('代', "dai"), ('件', "jian"),
+    ('一', "yi"), ('三', "san"), ('二', "er"), ('五', "wu"), ('亮', "liang"), ('代', "dai"), ('件', "jian"), ('间', "jian"), ('行', "xing"),
     ('任', "ren"), ('倒', "dao"), ('公', "gong"), ('分', "fen"), ('列', "lie"), ('务', "wu"), ('四', "si"),
     ('图', "tu"), ('块', "kuai"), ('序', "xu"), ('库', "ku"), ('式', "shi"), ('引', "yin"), ('或', "huo"),
     ('按', "an"), ('据', "ju"), ('接', "jie"), ('提', "ti"), ('数', "shu"), ('文', "wen"), ('无', "wu"),
@@ -415,7 +423,7 @@ mod tests {
         let r = filter_slash("cy");
         assert!(r.iter().all(|i| SLASH_ITEMS[*i].group == 1));
         // 子页面列表 left the menu with folders (pages no longer hold pages).
-        assert_eq!(r.len(), 10);
+        assert_eq!(r.len(), 11);
         assert!(filter_slash("zzz").is_empty());
         assert_eq!(SLASH_ITEMS[filter_slash("djs")[0]].label, "倒计时");
         let r = filter_slash("list");

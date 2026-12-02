@@ -2334,6 +2334,8 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "恢复默认" => "Reset to default",
         "填充颜色" => "Fill color",
         "按 ESC 完成输入" => "Press Esc to finish",
+        "行内公式" => "Inline math",
+        "行间公式" => "Display math",
         "无匹配结果" => "No matches",
         "粗体" => "Bold",
         "**文本** 空格" => "**text** Space",

@@ -9,7 +9,7 @@ use super::view::{BlockAct, BlockSub, CtxKind, Editor, Mark, Menu};
 use crate::model::*;
 use crate::feishu_theme::{self as theme, Theme};
 use crate::editor_ui::{TipExt, icon};
-use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, MenuLabel, MenuSeparator, Popover, Textarea, color};
+use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, MenuLabel, MenuSeparator, Popover, Segment, Segmented, Switch, Textarea, color};
 use crate::design::menu::{LABEL_H, PAD, ROW_H, SEP_H};
 use crate::design::toolbar::{TOOLBAR_H, TOOLBAR_PAD, toolbar_layout};
 use crate::design::{ButtonGroup, ButtonGroupSeparator, Toggle, Toolbar};
@@ -226,6 +226,8 @@ pub enum Probe {
     File(BlockId),
     /// A 按钮's box.
     Button(Pos),
+    /// An equation's view box.
+    Equation(Pos),
 }
 
 impl Editor {
@@ -241,6 +243,7 @@ impl Editor {
             Probe::Image(id) => self.img.boxes.borrow().get(&id).copied(),
             Probe::File(id) => self.file.boxes.borrow().get(&id).copied(),
             Probe::Button(p) => self.button_rect(p),
+            Probe::Equation(p) => self.cache.borrow().get(&p.block)?.equation_bounds(p.offset),
         }
     }
 
@@ -330,6 +333,7 @@ impl Editor {
         out.extend(self.slash_menu(window, cx));
         out.extend(self.mention_panel(window, cx));
         out.extend(self.callout_bar(cx));
+        out.extend(self.equation_hints(cx));
         if let Some(t) = self.toolbar(window, cx) {
             out.push(t);
         }
@@ -1055,20 +1059,77 @@ impl Editor {
             )
     }
 
-    /// The LaTeX editor under an equation.
-    fn equation_editor(&self, block: BlockId, offset: usize, window: &mut Window, cx: &App) -> Option<AnyElement> {
+    /// The LaTeX editor under an equation: 行内 / 行间, and 自动编号. A
+    /// Markdown file shows only the source field, as it always did: a save
+    /// cannot keep either (the `$$` block would collapse and `numbered` has
+    /// no Markdown form), so neither is offered there.
+    fn equation_editor(&self, block: BlockId, offset: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(b) = self.cache.borrow().get(&block).and_then(|l| l.equation_bounds(offset)) else {
             // Not laid out yet (just inserted): place it next frame.
             window.request_animation_frame();
             return None;
         };
         let focused = self.eq_field.read(cx).is_focused(window);
+        let p = Pos::new(block, offset);
+        let display = matches!(self.core.object_at(p).map(|o| &o.kind), Some(InlineKind::DisplayEquation { .. }));
+        let numbered = matches!(self.core.object_at(p).map(|o| &o.kind), Some(InlineKind::DisplayEquation { numbered: true, .. }));
         let el = Popover::new("equation-editor")
             .w(px(400.))
             .pt(px(16.))
             .px(px(16.))
             .pb(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(!self.markdown, |pop| {
+                pop.child(
+                    div()
+                        .flex().items_center().gap(px(8.)).mb(px(10.)).text_size(px(13.))
+                        .child(
+                            Segmented::new()
+                                .child(
+                                    Segment::new("eq-inline", crate::settings::text("行内公式")).selected(!display).on_click(cx.listener(
+                                        move |e, _, window, cx| {
+                                            if display {
+                                                e.core.set_equation_display(p, false);
+                                                e.changed(window, cx);
+                                            }
+                                            let fh = e.eq_field.read(cx).focus_handle(cx);
+                                            window.focus(&fh, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    Segment::new("eq-display", crate::settings::text("行间公式")).selected(display).on_click(cx.listener(
+                                        move |e, _, window, cx| {
+                                            if !display {
+                                                e.core.set_equation_display(p, true);
+                                                e.changed(window, cx);
+                                            }
+                                            let fh = e.eq_field.read(cx).focus_handle(cx);
+                                            window.focus(&fh, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                        .when(display, |d| {
+                            d.child(
+                                div()
+                                    .id("eq-numbered")
+                                    .ml_auto().flex().items_center().gap(px(6.)).cursor_pointer()
+                                    .child(crate::settings::text("自动编号"))
+                                    .child(Switch::new(numbered))
+                                    .on_click(cx.listener(move |e, _, window, cx| {
+                                        e.core.set_equation_numbered(p, !numbered);
+                                        e.changed(window, cx);
+                                        let fh = e.eq_field.read(cx).focus_handle(cx);
+                                        window.focus(&fh, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+            })
             .child({
                 // A long source scrolls (#516): it was cut off at 500 with no way to its end.
                 let h = crate::design::scroll::handle("equation-input");
@@ -1093,6 +1154,79 @@ impl Editor {
                     .child(crate::settings::text("按 ESC 完成输入")),
             );
         Some(at(self.rel(point(b.left(), b.bottom() + px(4.))), Anchor::TopLeft, el))
+    }
+
+    /// 行内公式单独成行: a small chip beside the paragraph offering to make
+    /// it a display equation. Ignoring one hides it for this session only. A
+    /// Markdown file shows none: a save cannot keep a display equation there.
+    fn equation_hints(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.markdown { return vec![]; }
+        let mut ids: Vec<BlockId> = self.cache.borrow().keys().copied().collect();
+        ids.sort();
+        let mut found: Vec<(f32, f32, BlockId, Bounds<Pixels>)> = vec![];
+        for id in ids {
+            if self.eq_hint_hidden.contains(&id) { continue; }
+            if matches!(&self.menu, Some(Menu::Equation { block, .. }) if *block == id) { continue; }
+            let Some(offset) = self.core.lone_inline_equation(id) else { continue; };
+            let Some(b) = self.probed(Probe::Equation(Pos::new(id, offset))) else { continue; };
+            found.push((f32::from(b.top()), f32::from(b.left()), id, b));
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        found.into_iter().map(|(_, _, block, b)| {
+            let el = div()
+                .id(("eq-hint", block.0))
+                .occlude()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .h(px(24.))
+                .pl(px(9.))
+                .pr(px(4.))
+                .rounded(px(8.))
+                .bg(crate::theme::raised(Theme::bg_body()))
+                .border_1()
+                .border_color(Theme::button_border())
+                .shadow(crate::design::shadow::xs())
+                .text_size(px(12.))
+                .line_height(px(22.))
+                .text_color(Theme::text_caption())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id(("eq-hint-go", block.0))
+                        .px(px(3.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(Theme::primary_500()))
+                        .child(crate::settings::tr("转为行间公式", "Convert to display math"))
+                        .on_click(cx.listener(move |e, _, window, cx| {
+                            cx.stop_propagation();
+                            if e.core.convert_inline_equation_to_display(block).is_some() {
+                                e.changed(window, cx);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("eq-hint-x", block.0))
+                        .size(px(18.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::fill_hover_strong()))
+                        .child(icon("x", 10., Theme::text_placeholder()))
+                        .tip(crate::settings::tr("忽略", "Dismiss"), None)
+                        .on_click(cx.listener(move |e, _, _, cx| {
+                            cx.stop_propagation();
+                            e.eq_hint_hidden.insert(block);
+                            cx.notify();
+                        })),
+                );
+            at(self.rel(point(b.right() + px(8.), b.center().y - px(12.))), Anchor::TopLeft, el)
+        }).collect()
     }
 
     // ---- code language picker

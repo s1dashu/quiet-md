@@ -231,6 +231,8 @@ pub struct Editor {
     pub menu_hovered: bool,
     /// Toolbar suppressed after typing / Esc until the selection changes.
     pub toolbar_hidden: bool,
+    /// 行内公式单独成行提示: blocks dismissed for this session.
+    pub(super) eq_hint_hidden: std::collections::HashSet<BlockId>,
     /// The window is in 专注模式: Esc with nothing else to cancel leaves it (`EditorEvent::FocusEscape`).
     pub focus_mode: bool,
     /// Typing hides the mouse pointer until it moves, as browsers do, so the
@@ -510,6 +512,7 @@ impl Editor {
             menu: None,
             menu_hovered: false,
             toolbar_hidden: false,
+            eq_hint_hidden: Default::default(),
             focus_mode: false,
             pointer_hidden: false,
             autoscroll: false,
@@ -657,6 +660,7 @@ impl Editor {
         let generation = self.core.generation;
         let board_at = self.open_board_at();
         self.core = core.clone();
+        self.core.markdown = self.markdown;
         self.core.sel = sel;
         self.core.block_sel = None;
         self.core.cell_sel = None;
@@ -1112,6 +1116,12 @@ impl Editor {
         match kind {
             SlashKind::Formula => {
                 if let Some(p) = self.core.insert_equation("") {
+                    self.changed(window, cx);
+                    return self.open_equation_editor(p, window, cx);
+                }
+            }
+            SlashKind::DisplayFormula => {
+                if let Some(p) = self.core.insert_display_equation("") {
                     self.changed(window, cx);
                     return self.open_equation_editor(p, window, cx);
                 }

@@ -29,10 +29,12 @@ enum Body { Math(Rc<math::Math>), Invalid(ShapedLine) }
 struct Placed { equation: Rc<Equation>, x: Pixels, baseline: Pixels }
 pub struct Prepared { lines: Vec<(WrappedLine, Vec<Pixels>)>, equations: Vec<Placed>, height: Pixels, width: Pixels }
 
-fn equation(ix: usize, source: &str, width: f32, color: Hsla, eqno: u32, window: &Window) -> Rc<Equation> {
+fn equation(ix: usize, source: &str, explicit_display: bool, numbered: bool, width: f32, color: Hsla, eqno: u32, window: &Window) -> Rc<Equation> {
     let scale = super::bs::SCALE;
     let pad = 2. * scale;
-    let display = math::is_block(source);
+    let empty = source.trim().is_empty();
+    let source = &math::render_source(source, numbered);
+    let display = explicit_display || math::is_block(source);
     if let Some(mut m) = math::layout(source, display, math::FONT_PX * scale, color, eqno, window) {
         let tag = m.tag.as_ref().map_or(0., |t| t.width + 8. * scale);
         let fit = ((width - 2. * pad).max(scale) / (m.width + tag).max(scale)).min(1.);
@@ -42,10 +44,12 @@ fn equation(ix: usize, source: &str, width: f32, color: Hsla, eqno: u32, window:
         Rc::new(Equation { ix, display, advance: if display { width } else { w + 2. * pad }, ascent: m.ascent + margin, depth: m.depth + margin,
             left: if display { ((width - w) / 2.).max(pad) } else { pad }, body: Body::Math(m) })
     } else {
-        let label: SharedString = if source.trim().is_empty() { crate::settings::text("公式") } else { crate::settings::text("无效公式") }.into();
+        let label: SharedString = if empty { crate::settings::text("公式") } else { crate::settings::text("无效公式") }.into();
         let run = TextRun { len: label.len(), font: font(theme::ui_family()), color: Theme::text_caption(), background_color: None, underline: None, strikethrough: None };
         let line = window.text_system().shape_line(label, px(13. * scale), &[run], None);
-        Rc::new(Equation { ix, display: false, advance: f32::from(line.width) + pad * 2., ascent: line.ascent.into(), depth: line.descent.into(), left: pad, body: Body::Invalid(line) })
+        // An explicit display equation keeps its row here too, rejected source or not.
+        Rc::new(Equation { ix, display, advance: if display { width } else { f32::from(line.width) + pad * 2. }, ascent: line.ascent.into(), depth: line.descent.into(),
+            left: if display { ((width - f32::from(line.width)) / 2.).max(pad) } else { pad }, body: Body::Invalid(line) })
     }
 }
 
@@ -82,17 +86,19 @@ impl Element for PreviewText {
         let mut text = self.text.text.clone();
         let mut sources = vec![];
         for (range, marks) in self.text.spans() {
-            if let Some(source) = marks.inline.as_ref().and_then(|i| i.equation()) {
-                for (offset, ch) in self.text.text[range.clone()].char_indices() { if ch == '\u{fffc}' { sources.push((range.start + offset, source.to_string())); } }
+            if let Some(obj) = marks.inline.as_ref() && let Some(source) = obj.equation() {
+                let display = obj.display_equation().is_some();
+                let numbered = matches!(obj.kind, crate::model::InlineKind::DisplayEquation { numbered: true, .. });
+                for (offset, ch) in self.text.text[range.clone()].char_indices() { if ch == '\u{fffc}' { sources.push((range.start + offset, source.to_string(), display, numbered)); } }
             }
         }
-        for (ix, _) in &sources { text.replace_range(*ix..*ix + 3, "\u{2013}"); }
+        for (ix, ..) in &sources { text.replace_range(*ix..*ix + 3, "\u{2013}"); }
         let mut runs = self.runs.clone();
         let mut off = 0;
         let mut colors = vec![];
         for run in &mut runs {
-            for (ix, _) in sources.iter().filter(|(ix, _)| *ix >= off && *ix < off + run.len) { colors.push((*ix, run.color)); }
-            if sources.iter().any(|(ix, _)| *ix >= off && *ix < off + run.len) { run.color = transparent_black(); run.background_color = None; run.underline = None; run.strikethrough = None; }
+            for (ix, ..) in sources.iter().filter(|(ix, ..)| *ix >= off && *ix < off + run.len) { colors.push((*ix, run.color)); }
+            if sources.iter().any(|(ix, ..)| *ix >= off && *ix < off + run.len) { run.color = transparent_black(); run.background_color = None; run.underline = None; run.strikethrough = None; }
             off += run.len;
         }
         let text: SharedString = text.into();
@@ -102,9 +108,9 @@ impl Element for PreviewText {
         let id = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width { AvailableSpace::Definite(w) => Some(w), _ => None }).unwrap_or(px(690. * super::bs::SCALE)).max(px(1.));
             let mut eqno = eq_counter;
-            let eqs: Vec<_> = sources.iter().map(|(ix, src)| {
-                let eq = equation(*ix, src, width.into(), colors.iter().find(|c| c.0 == *ix).map_or(Theme::text(), |c| c.1), eqno, window);
-                eqno += math::numbers_in(src);
+            let eqs: Vec<_> = sources.iter().map(|(ix, src, display, numbered)| {
+                let eq = equation(*ix, src, *display, *numbered, width.into(), colors.iter().find(|c| c.0 == *ix).map_or(Theme::text(), |c| c.1), eqno, window);
+                eqno += math::numbers_in(&math::render_source(src, *numbered));
                 eq
             }).collect();
             let mut lines = vec![]; let mut placed = vec![];

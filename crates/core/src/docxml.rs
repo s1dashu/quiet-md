@@ -533,6 +533,7 @@ fn source_xml(f: &FileBlock) -> String {
 pub fn to_inline(kind: InlineKind) -> Inline {
     let xml = match &kind {
         InlineKind::Equation(src) => format!("<latex>{}</latex>", esc(src)),
+        InlineKind::DisplayEquation { source, numbered } => format!("<latex display=\"true\" numbered=\"{numbered}\">{}</latex>", esc(source)),
         InlineKind::File(f) => source_xml(f),
         InlineKind::Button(b) => {
             let mut xml = format!("<button action=\"{}\"", b.action.name());
@@ -580,6 +581,7 @@ pub fn doc_link_href(xml: &str) -> Option<String> {
 /// An inline element read from a file: kept verbatim, understood if we can.
 fn inline_of(e: &Element) -> Inline {
     let kind = match e.name.as_str() {
+        "latex" if e.attr("display") == Some("true") => Some(InlineKind::DisplayEquation { source: code_text(&e.children), numbered: e.attr("numbered") == Some("true") }),
         "latex" => Some(InlineKind::Equation(code_text(&e.children))),
         // The attachment, as a card (its view once turned back into a block).
         "source" => Some(InlineKind::File(file_of(e, FileView::Card))),
@@ -1304,6 +1306,32 @@ mod tests {
         assert!(serialize(&doc).contains("a<latex>x&lt;1</latex><latex>x&lt;1</latex>b"));
         assert_eq!(reread(&to_inline(InlineKind::Equation("a&b<c>".into()))), InlineKind::Equation("a&b<c>".into()));
         assert_eq!(doc.plain_text(), "ax<1x<1b");
+    }
+
+    /// `<latex display="true" numbered="…">` is the local display equation;
+    /// a `<latex>` without `display` reads exactly as before.
+    #[test]
+    fn display_equations_round_trip() {
+        for numbered in [false, true] {
+            let kind = InlineKind::DisplayEquation { source: "V = I R\nQ = I^2".into(), numbered };
+            let o = to_inline(kind.clone());
+            assert!(o.xml.starts_with(&format!("<latex display=\"true\" numbered=\"{numbered}\">")), "{}", o.xml);
+            assert_eq!(reread(&o), kind);
+        }
+        let doc = parse("<title>T</title><p>a<latex display=\"true\" numbered=\"true\">x&lt;1</latex>b</p>").unwrap();
+        let obj = doc.blocks[0].text.runs.iter().find_map(|r| r.marks.inline.as_ref()).unwrap();
+        assert_eq!(obj.display_equation(), Some(("x<1", true)));
+        assert_eq!(serialize(&doc), "<title>T</title>\n<p>a<latex display=\"true\" numbered=\"true\">x&lt;1</latex>b</p>\n");
+        // No `numbered` attribute: read as not numbered, written back as read.
+        let doc = parse("<title>T</title><p><latex display=\"true\">y</latex></p>").unwrap();
+        let obj = doc.blocks[0].text.runs.iter().find_map(|r| r.marks.inline.as_ref()).unwrap();
+        assert_eq!(obj.display_equation(), Some(("y", false)));
+        assert_eq!(serialize(&doc), "<title>T</title>\n<p><latex display=\"true\">y</latex></p>\n");
+        // An old file's plain `<latex>` keeps its element and gains nothing.
+        let doc = parse("<title>T</title><p><latex display=\"false\">y</latex></p>").unwrap();
+        let obj = doc.blocks[0].text.runs.iter().find_map(|r| r.marks.inline.as_ref()).unwrap();
+        assert_eq!(obj.kind, InlineKind::Equation("y".into()));
+        assert_eq!(serialize(&doc), "<title>T</title>\n<p><latex display=\"false\">y</latex></p>\n");
     }
 
     #[test]
