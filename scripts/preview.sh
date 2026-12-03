@@ -10,8 +10,15 @@
 # library (a temporary or test one, or QUIET_MD_HOME given) is pinned with QUIET_MD_HOME.
 # Only this checkout's own binaries are stopped:
 # pkill matches this checkout's absolute path. Log: /tmp/quiet-md-preview.log
+# --no-launch updates the bundle for a manual launch from Finder.
 set -e
 cd "$(dirname "$0")/.."
+launch_preview=1
+case "${1:-}" in
+  --no-launch) launch_preview=0 ;;
+  '') ;;
+  *) echo "usage: scripts/preview.sh [--no-launch]" >&2; exit 2 ;;
+esac
 default_library="$HOME/Documents/Quiet Notes"; [ -d "$HOME/Documents/Quiet.md" ] && default_library="$HOME/Documents/Quiet.md"
 preview_library="${QUIET_MD_HOME:-$(cat dist-preview/library-path 2>/dev/null || printf '%s' "$default_library")}"
 # An empty path would put the library in the current directory.
@@ -80,5 +87,9 @@ codesign --force --sign - "$app" >/dev/null 2>&1 || true
 # The Dock and Finder cache a bundle's icon by path: tell them it changed.
 touch "$app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" 2>/dev/null || true
+if [ "$launch_preview" = 0 ]; then
+  echo "Ready for manual launch: $app"
+  exit 0
+fi
 (nohup "$bin" >/tmp/quiet-md-preview.log 2>&1 &)
 sleep 2; pgrep -fl "^$bin"

@@ -144,7 +144,7 @@ Whiteboard and history modules in core:
 | `entries.rs` | `Entries`, the window's pages and folders: read as a slice, changed only through `set` / `edit` / `take`, which move its `generation`; the sidebar's rows and the folder page's cards are rebuilt when it moves |
 | `shared_store.rs` | The `TopFolders` the windows share: each call goes to the top-level folder a document is in; each folder, one or many, shows as a row of the sidebar tree and a card on a folder page (`top_row`) |
 | `html.rs` / `printing.rs` / `transfer.rs` | HTML/PDF export, printing and import/export UI |
-| `clipboard.rs` | System clipboard HTML (macOS `public.html`, Windows CF_HTML, Linux `text/html`), our copies' clipboard item, and the simulated clipboard in script mode |
+| `clipboard.rs` | System clipboard HTML (macOS `public.html`, Windows CF_HTML, Linux `text/html`), native file URLs, our copies' clipboard item, and the simulated clipboard in script mode |
 | `tree_writes.rs` | Sidebar drops, renames and a file name following its title: shown at once, written off the window's thread, one at a time and by id (see the last section) |
 | `sidebar.rs` / `tree.rs` | Sidebar and document tree, including child pages (a folder's own document, see FORMAT.md and core's `subdocs.rs`) and Move to |
 | `folder_page.rs` (with `folder_header.rs`, `thumb_style.rs`, `thumb_text.rs`) / `folder_card.rs` / `trash.rs` | A folder's page (header, cards or list, thumbnails), its folder cards and dragging into them, and the trash |
@@ -178,7 +178,7 @@ Whiteboard and history modules in core:
 | `overlays.rs` | Handles, slash and + menus, block menu and floating toolbar |
 | `drag.rs` / `gap.rs` | Block dragging and clicks between blocks |
 | `table.rs` / `grid.rs` | Table UI (operations live in core's `table_ops.rs`) and columns |
-| `image.rs` / `file.rs` / `cover.rs` | Images, video and files, icons and covers |
+| `image.rs` / `file.rs` / `cover.rs` | Images, video and files, icons and covers. On macOS, `file/video.rs` sends AVPlayer video frames to GPUI Metal surfaces; video and audio share inline playback controls. Video controls overlay the frame, with a persistent centered play button while paused and three-second skips clamped to the clip bounds. The video fullscreen overlay reuses the same player, preserving playback and seeking without Quick Look. |
 | `math.rs` | Formula layout from katex-rs HTML |
 | `link.rs` / `links.rs` | Link panels and cards, document mentions and references |
 | `button.rs` / `countdown.rs` / `reminder.rs` / `subpages.rs` | Buttons, countdowns, date reminders and subpage lists |
