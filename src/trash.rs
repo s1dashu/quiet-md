@@ -5,7 +5,7 @@
 
 use crate::app::{Confirm, ConfirmCancel, ConfirmOk, Workspace};
 use crate::settings::display_title;
-use crate::search::doc_icon;
+use crate::search::doc_icon_named;
 use crate::store::{TRASH_DAYS, TrashEntry};
 use crate::design::{MenuItem, MenuLabel, MenuSeparator, Popover};
 pub(crate) use crate::ui::{ToastKind, list_header_text, row_hover, row_line};
@@ -21,6 +21,20 @@ struct PurgedTrash { errors: Vec<String> }
 
 /// 自动删除's choices; 自定义 steps through the days between them.
 const DAY_CHOICES: [u64; 5] = [1, 3, 7, 14, 30];
+
+/// A row's icon, the sidebar's for what it was: a folder's glyph, a file's
+/// (Markdown, 画板, 数据表), else the page's emoji or the page glyph.
+#[derive(Debug, PartialEq)]
+enum RowIcon<'a> { Emoji(&'a str), Glyph(&'static str) }
+
+fn row_icon(t: &TrashEntry) -> RowIcon<'_> {
+    match &t.icon {
+        _ if t.meta.folder.is_some() => RowIcon::Glyph("folder"),
+        _ if t.meta.named_by_file() => RowIcon::Glyph(crate::search::file_glyph(&t.meta)),
+        Some(e) => RowIcon::Emoji(e),
+        None => RowIcon::Glyph("doc"),
+    }
+}
 
 /// 剩余时间: whole days left before the automatic 彻底删除.
 fn remaining(deleted: u64, days: u64) -> String {
@@ -59,11 +73,8 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
                     .no_drag()
                     .ml(px(4.))
                     .icon("sidebar")
-                    .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
-                    .on_click(cx.listener(|w, _, _, cx| {
-                        w.sidebar_open = true;
-                        cx.notify();
-                    })),
+                    .tip(crate::settings::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
+                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
             )
             .child(div().mx(px(12.)).child(crate::design::Separator::new().vertical().h(px(18.))))
         })
@@ -110,12 +121,13 @@ impl Workspace {
         // 自动删除: how long a page waits, a dropdown beside 清空回收站 (#410).
         let days = self.store.trash_days();
         let open = self.trash_days_menu;
-        let auto = Button::ghost("trash-days").no_drag().mr(px(4.)).selected(open)
+        let auto = Button::ghost("trash-days").no_drag().mr(px(4.)).has_popup().selected(open)
             .label(crate::localized_count!(days, "{} 天后自动删除", "Delete after {} day", "Delete after {} days", days)).icon_end("chevron-down")
             .relative().child(self.folder_page.track("trash-days"))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.trash_menu = None; w.trash_days_menu = !open; cx.notify(); }));
+            .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.trash_menu = None; w.trash_days_menu = !open; cx.notify(); }))
+            .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| { w.trash_menu = None; w.trash_days_menu = !open; cx.notify(); })));
         let header = page_header(self, "回收站", 26., cx).child(auto).children(empty).child(
-            crate::ui::header_icon("trash-search", "search")
+            crate::ui::header_icon("trash-search", "search").has_popup()
                 .tip_label(crate::shortcuts::keys(crate::settings::text("搜索(⌘ + J)")).into(), crate::ui::TipSide::Below)
                 .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(crate::app::FocusSearch), cx))),
         );
@@ -163,7 +175,7 @@ impl Workspace {
             let more = Button::ghost(SharedString::from(slot.clone()))
                 .sized(ButtonSize::Xs)
                 .icon("ellipsis")
-                .selected(menu_open)
+                .has_popup().selected(menu_open)
                 .relative()
                 .child(canvas(move |b, _, _| { record.borrow_mut().insert(slot.clone(), b); }, |_, _, _, _| {}).absolute().inset_0())
                 .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
@@ -199,9 +211,9 @@ impl Workspace {
                             .pl(px(24.))
                             .flex()
                             .items_center()
-                            .child(match &t.icon {
-                                Some(e) => div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(e.clone()),
-                                None => doc_icon(),
+                            .child(match row_icon(t) {
+                                RowIcon::Emoji(e) => div().size(px(24.)).mr(px(10.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(e.to_string()),
+                                RowIcon::Glyph(g) => doc_icon_named(g),
                             })
                             .child(div().min_w_0().text_size(px(15.)).line_height(px(22.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title))),
                     )
@@ -239,6 +251,7 @@ impl Workspace {
                 w.trash_menu = None;
                 cx.notify();
             }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.trash_menu = None; cx.notify(); }))
             .child(item("tm-restore", "restore", crate::settings::text("恢复"), false).on_click(cx.listener(move |w, _, _, cx| {
                 w.trash_menu = None;
                 w.confirm = Some(Confirm::Restore(a.clone()));
@@ -268,6 +281,7 @@ impl Workspace {
         });
         let mut menu = Popover::new("trash-days-menu").menu().w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.trash_days_menu = false; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.trash_days_menu = false; cx.notify(); }))
             .child(MenuLabel::new(crate::settings::tr("自动删除", "Auto-delete")));
         for n in DAY_CHOICES {
             menu = menu.child(MenuItem::new(SharedString::from(format!("trash-days-{n}"))).checked(days == n)
@@ -448,6 +462,7 @@ impl Workspace {
             Confirm::Migrate(_) => self.migrate_library(window, cx),
             Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
+            Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
             Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
         }
         cx.notify();
@@ -468,10 +483,12 @@ impl Workspace {
             (true, false) => {
                 self.confirm_return = Some(window.focused(cx).map(|f| f.downgrade()));
                 window.focus(&self.confirm_focus, cx);
+                // then the button ↩ answers (`autofocus`: 取消 on a delete, else the action)
+                crate::design::focus::enter_later(&self.confirm_focus, window);
             }
             (false, true) => {
                 let back = self.confirm_return.take().flatten().and_then(|f| f.upgrade());
-                if !self.confirm_focus.is_focused(window) { return }
+                if !self.confirm_focus.contains_focused(window, cx) { return }
                 match back.or_else(|| self.editor.as_ref().map(|e| e.read(cx).focus.clone())) {
                     Some(f) => window.focus(&f, cx),
                     None => window.focus(&self.focus, cx),
@@ -564,6 +581,13 @@ impl Workspace {
                 crate::settings::tr("移除", "Remove"),
                 false,
             ),
+            Confirm::Convert { markdown, losses, .. } => (
+                if *markdown { crate::settings::tr("转换为 Markdown？", "Convert to Markdown?") } else { crate::settings::tr("转换为 Quiet 文档？", "Convert to a Quiet document?") }.to_string(),
+                crate::localized_format!("转换后会丢失：{}。原文件会移到回收站，可以从那里恢复。", "Converting drops {}. The original file goes to the Trash, where you can restore it.",
+                    losses.iter().map(|l| crate::docmenu::loss_label(*l)).collect::<Vec<_>>().join(crate::settings::tr("、", ", "))),
+                crate::settings::tr("转换", "Convert"),
+                false,
+            ),
             Confirm::Import { what, target } => {
                 let place = self.drop_place(target);
                 let what_s = match what {
@@ -602,12 +626,16 @@ impl Workspace {
             Confirm::Refs { show: false, no_ask } => Some(*no_ask),
             _ => None,
         };
-        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action);
-        // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys.
+        // The focus goes to the button ↩ answers (`autofocus`): 取消 on one that deletes or empties (Radix's
+        // AlertDialog focuses Cancel), so a stray ↩ never throws anything away; the action on the others.
+        let ok = if danger { Button::destructive("confirm-ok") } else { Button::primary("confirm-ok") }.label(action).relative().children(crate::devtools::anchor_probe("confirm-ok"))
+            .when(!danger, |b| b.autofocus());
+        // The dialog holds focus while it is up (`sync_confirm_focus`): ↩ and Esc are its own keys, Tab stays inside;
+        // ↩ on a button Tab moved to clicks that one.
         let dialog = Dialog::alert("confirm-dialog")
             .key_context("Confirm")
-            .track_focus(&self.confirm_focus)
-            .on_action(cx.listener(|w, _: &ConfirmOk, window, cx| w.confirm_ok(window, cx)))
+            .map(|d| crate::design::focus::trap(d, &self.confirm_focus))
+            .on_action(cx.listener(move |w, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() } else if danger { w.dismiss_confirm(cx) } else { w.confirm_ok(window, cx) }))
             .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
             .w(px(if matches!(c, Confirm::SaveFailed | Confirm::Migrate(_)) { 520. } else { 400. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -619,7 +647,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(8.))
                     .child(div().flex_1().children(no_ask.map(|on| {
-                        div()
+                        crate::design::focus::focusable(div()
                             .id("confirm-no-ask")
                             .flex()
                             .items_center()
@@ -632,9 +660,9 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .child(Checkbox::new(on))
-                            .child(ui_text(crate::settings::text("不再提示")))
+                            .child(ui_text(crate::settings::text("不再提示"))), 6.)
                     })))
-                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).on_click(cx.listener(|w, _, _, cx| {
+                    .child(Button::outline("confirm-cancel").label(if matches!(c, Confirm::Migrate(_)) { crate::settings::tr("稍后", "Later") } else { crate::settings::text("取消") }).when(danger, |b| b.autofocus()).on_click(cx.listener(|w, _, _, cx| {
                         // 稍后 asks again in a week, not at every launch.
                         if matches!(w.confirm, Some(Confirm::Migrate(_))) { crate::settings::migrate_later(); }
                         w.dismiss_confirm(cx);
@@ -660,5 +688,26 @@ impl Workspace {
             .with_priority(3)
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RowIcon, TrashEntry, row_icon};
+    use crate::store::{DocKind, Meta};
+
+    fn entry(meta: Meta, icon: Option<&str>) -> TrashEntry {
+        TrashEntry { id: "x".into(), title: "t".into(), icon: icon.map(Into::into), deleted: 0, parent: None, meta }
+    }
+
+    #[test]
+    fn rows_show_what_they_were() {
+        let folder = Meta { folder: Some("夹".into()), ..Default::default() };
+        assert_eq!(row_icon(&entry(folder, None)), RowIcon::Glyph("folder"));
+        assert_eq!(row_icon(&entry(Meta::default(), None)), RowIcon::Glyph("doc"));
+        assert_eq!(row_icon(&entry(Meta::default(), Some("🌱"))), RowIcon::Emoji("🌱"));
+        assert_eq!(row_icon(&entry(Meta { markdown: true, ..Default::default() }, None)), RowIcon::Glyph("doc-md"));
+        assert_eq!(row_icon(&entry(Meta { kind: DocKind::Board, ..Default::default() }, None)), RowIcon::Glyph("board"));
+        assert_eq!(row_icon(&entry(Meta { kind: DocKind::Table, ..Default::default() }, None)), RowIcon::Glyph("doc-table"));
     }
 }

@@ -215,7 +215,8 @@ impl Store {
             changed |= doc.doc_links().iter().any(|l| self.index.contains_key(&l.target));
             if !changed { continue; }
             let out = to.serialize_doc(&k, &doc, to.is_markdown(&k).then_some(text.as_str()));
-            if out != text { written.push((k, out)); }
+            // The page as it was stays a version; its history goes along below (#488).
+            if out != text { self.keep_version(&k, &text, true, false); written.push((k, out)); }
         }
         let undo = |to: &mut Store| { to.index = previous.clone(); for (k, _) in &foreign { to.foreign.remove(k); } };
 
@@ -311,6 +312,7 @@ impl Store {
             if !changed { continue; }
             let out = self.serialize_doc(&k, &doc, self.is_markdown(&k).then_some(text.as_str()));
             if out == text { continue; }
+            self.keep_version(&k, &text, true, false);
             match write_atomic(&self.path(&k), out.as_bytes()) {
                 Ok(()) => {
                     let mut loaded = self.loaded.borrow_mut();
@@ -336,6 +338,8 @@ impl Store {
         if let Err(e) = self.save_index() { self.warnings.push(format!("已移到另一个文件夹，原文件夹的索引未能更新：{e}")); }
         // Only what went over whole: a copy that failed leaves the versions where they were.
         for k in history { remove_history(&self.history_base(), k); }
+        // The versions kept of the pages rewritten, in either library.
+        for q in [self.history_base(), to.history_base()] { crate::versions::fit_budget(&q); }
         if self.file_changes.iter().any(|w| w.strong_count() > 0) || to.file_changes.iter().any(|w| w.strong_count() > 0) {
             // The move as one change of `id`'s place; what is inside a moved folder stays where it is in it.
             let before = gone.get(id).and_then(|g| to.file_state(id).map(|mut s| { (s.parent, s.order, s.top_order) = (g.parent.clone(), g.order, g.top_order); s }));

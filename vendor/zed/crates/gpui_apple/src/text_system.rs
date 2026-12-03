@@ -17,7 +17,7 @@ use core_text::{
     font::CTFont,
     font_collection::CTFontCollectionRef,
     font_descriptor::{
-        CTFontDescriptor, kCTFontDefaultOrientation, kCTFontItalicTrait, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
+        CTFontDescriptor, kCTFontDefaultOrientation, kCTFontItalicTrait, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait, kCTFontWidthTrait,
     },
     line::CTLine,
     string_attributes::kCTFontAttributeName,
@@ -892,18 +892,30 @@ fn font_properties(font: &FontKitFont) -> font_kit::properties::Properties {
     let traits = ct.all_traits();
     let number = |key| traits.find(key).and_then(|v| v.downcast::<CFNumber>()).and_then(|n| n.to_f64());
     let italic = ct.symbolic_traits() & kCTFontItalicTrait != 0 || number(unsafe { kCTFontSlantTrait }).is_some_and(|s| s.abs() > 0.01);
-    // Core Text weights at the CSS hundreds, as font-kit maps them.
-    const W: [f64; 9] = [-0.7, -0.5, -0.23, 0.0, 0.2, 0.3, 0.4, 0.6, 0.8];
+    // Core Text weights at the CSS hundreds: AppKit's NSFontWeight constants
+    // (ultraLight … black), as WebKit maps them. quiet.md: font-kit's table
+    // (-0.7, -0.5, -0.23, 0, 0.2, 0.3, 0.4, 0.6, 0.8) put SF Medium (0.23) at
+    // 530, so 500 fell back to Regular, and 800 took Black (0.62) over Heavy.
+    const W: [f64; 9] = [-0.8, -0.6, -0.4, 0.0, 0.23, 0.3, 0.4, 0.56, 0.62];
     let w = number(unsafe { kCTFontWeightTrait }).unwrap_or(0.0);
-    let weight = match W.iter().position(|&x| w <= x) {
+    // The traits are f32s widened (Medium reads 0.23000000417): compare with a little slack.
+    let weight = match W.iter().position(|&x| w <= x + 1e-6) {
         Some(0) => 100.0,
-        Some(i) => 100.0 * i as f64 + 100.0 * (w - W[i - 1]) / (W[i] - W[i - 1]),
+        Some(i) => 100.0 * i as f64 + 100.0 * ((w - W[i - 1]) / (W[i] - W[i - 1])).min(1.0),
         None => 900.0,
     };
     font_kit::properties::Properties {
         style: if italic { FontkitStyle::Italic } else { FontkitStyle::Normal },
         weight: FontkitWeight(weight as f32),
-        stretch: Default::default(),
+        // quiet.md: the width trait, as font-kit reads it. Without it every
+        // face read as normal width and SF's SemiCondensed faces, weighted
+        // like the normal ones, could be picked by collection order.
+        stretch: {
+            const M: [f32; 9] = [0.5, 0.625, 0.75, 0.875, 1.0, 1.125, 1.25, 1.5, 2.0];
+            let x = ((number(unsafe { kCTFontWidthTrait }).unwrap_or(0.0) as f32 + 1.0) * 4.0).clamp(0.0, 8.0);
+            let i = (x as usize).min(7);
+            font_kit::properties::Stretch(M[i] + (M[i + 1] - M[i]) * (x - i as f32))
+        },
     }
 }
 

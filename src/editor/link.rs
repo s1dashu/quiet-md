@@ -6,7 +6,7 @@ use super::overlays::at;
 use super::view::{Editor, Menu};
 use crate::model::*;
 use crate::editor_ui::{TipExt, ToastKind, icon};
-use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, Popover, Separator, color};
+use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, MenuLabel, MenuSeparator, Popover, Separator, color};
 use gpui::{prelude::FluentBuilder, *};
 use regex::Regex;
 use std::ops::Range;
@@ -57,7 +57,6 @@ static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)^(
 static EMAIL_FULL: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)^(?:mailto:{EMAIL}{TLD}|{EMAIL}(?:{EMAIL_TLDS}))(?-u:\b)$")).unwrap());
 static INPUT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i)^(?:{})$", url_rules(true))).unwrap());
 static CONTAINS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i){}", url_rules(false))).unwrap());
-static VCS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i)(?:vscode|svn|git)://.").unwrap());
 static SCHEME_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i)^(?:{PROTO}|mailto):")).unwrap());
 
 fn is_data(s: &str) -> bool {
@@ -73,6 +72,11 @@ pub fn is_link_input(s: &str) -> bool {
     (!is_data(s) && EMAIL_FULL.is_match(s)) || INPUT_RE.is_match(s)
 }
 
+/// `#heading`: a link to a heading of this page.
+pub fn is_anchor_input(s: &str) -> bool {
+    s.len() > 1 && s.starts_with('#')
+}
+
 /// `gU`: the text contains something URL-like.
 pub fn contains_url(s: &str) -> bool {
     is_email(s) || CONTAINS_RE.is_match(s)
@@ -80,7 +84,7 @@ pub fn contains_url(s: &str) -> bool {
 
 /// `zE(e, false)`: add the scheme a bare address lacks.
 pub fn normalize(s: &str) -> String {
-    if VCS_RE.is_match(s) || SCHEME_RE.is_match(s) {
+    if SCHEME_RE.is_match(s) {
         s.to_string()
     } else if is_email(s) {
         format!("mailto:{s}")
@@ -89,11 +93,24 @@ pub fn normalize(s: &str) -> String {
     }
 }
 
+/// Only web pages, mail and VS Code are opened (`normalize` gives bare addresses
+/// `http://`); other schemes a link is recognized by (`PROTO`: ftp, git …) stay
+/// links but are not opened, nor is anything a control character splits.
+fn openable(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto", "vscode"].iter().any(|s| s.eq_ignore_ascii_case(scheme)))
+        && !url.chars().any(char::is_control)
+}
+
+/// The toast for a link `open` would not open.
+pub(crate) fn not_opened() -> &'static str { crate::settings::tr("这种链接不能直接打开", "This kind of link can't be opened directly") }
+
 /// Opens a link in the browser picked in 设置 › 通用 (the system default when
 /// none is picked). `open -a` takes the app's name; if it fails, the system
 /// default still gets the link, so a browser that was uninstalled can't make
-/// clicking a link do nothing.
-pub(crate) fn open(cx: &mut App, url: &str) {
+/// clicking a link do nothing. False when it is not one that opens (`openable`):
+/// the caller says so (`not_opened`).
+pub(crate) fn open(cx: &mut App, url: &str) -> bool {
+    if !openable(url) { return false; }
     #[cfg(target_os = "macos")]
     {
         let app = crate::settings::prefs().browser;
@@ -107,10 +124,11 @@ pub(crate) fn open(cx: &mut App, url: &str) {
                 .status()
                 .is_ok_and(|s| s.success())
         {
-            return;
+            return true;
         }
     }
     cx.open_url(url);
+    true
 }
 
 /// The link around `offset` (adjacent runs with the same URL merge).
@@ -222,7 +240,33 @@ impl Editor {
 
     pub(super) fn link_input_ok(&self, cx: &App) -> bool {
         let link = self.link_field.read(cx).text.trim();
-        is_link_input(link) || self.keeps_file_link(link)
+        is_link_input(link) || is_anchor_input(link) || self.keeps_file_link(link)
+    }
+
+    /// The heading a `#…` link names: its id, text and anchor.
+    fn anchor_heading(&self, link: &str) -> Option<(BlockId, String, String)> {
+        let id = crate::markdown::find_heading(&self.core.doc, link)?;
+        crate::markdown::heading_anchors(&self.core.doc).into_iter().find(|h| h.0 == id)
+    }
+
+    /// Headings of this page matching the `#…` being typed (本文标题).
+    fn anchor_candidates(&self, cx: &App) -> Vec<(BlockId, u8, String, String)> {
+        let t = self.link_field.read(cx).text.trim().to_string();
+        let Some(q) = t.strip_prefix('#') else { return vec![] };
+        let q = q.to_lowercase();
+        let level = |id: BlockId| match self.core.block(id).map(|b| &b.kind) { Some(BlockKind::Heading { level, .. }) => *level, _ => 1 };
+        crate::markdown::heading_anchors(&self.core.doc).into_iter()
+            .filter(|(_, text, slug)| !text.is_empty() && (text.to_lowercase().contains(&q) || slug.contains(&q)))
+            .take(8).map(|(id, text, slug)| (id, level(id), text, slug)).collect()
+    }
+
+    fn pick_anchor(&mut self, text: &str, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let only_link = matches!(self.menu, Some(Menu::Link { only_link: true, .. }));
+        if !only_link && self.link_text_field.read(cx).text.is_empty() {
+            self.link_text_field.update(cx, |f, cx| f.set_text(text, cx));
+        }
+        self.link_field.update(cx, |f, cx| f.set_text(&format!("#{slug}"), cx));
+        self.submit_link(window, cx);
     }
 
     /// A link to a file beside the document stays as written: `./` or `../`
@@ -236,20 +280,30 @@ impl Editor {
         let Some(Menu::Link { block, range, only_link }) = self.menu.clone() else { return };
         let link = self.link_field.read(cx).text.trim().to_string();
         let file = self.keeps_file_link(&link);
-        if !is_link_input(&link) && !file {
+        let anchor = is_anchor_input(&link);
+        if !is_link_input(&link) && !file && !anchor {
             return;
         }
+        // `#…`: a heading of this page, kept by its anchor — the first one
+        // offered when what was typed names none; with none offered it stays
+        // as typed.
+        let heading = if anchor { self.anchor_heading(&link).or_else(|| self.anchor_candidates(cx).into_iter().next().map(|(id, _, t, s)| (id, t, s))) } else { None };
         let (orig_text, orig_link) = self.link_ui.orig.clone();
         let mut text = if only_link { orig_text.clone() } else { self.link_text_field.read(cx).text.clone() };
         if text.is_empty() {
-            text = link.clone();
+            text = heading.as_ref().map_or_else(|| link.clone(), |h| h.1.clone());
         }
         self.close_link_panel(window, cx);
-        if text == orig_text && link == orig_link {
+        let url = match (&heading, anchor) {
+            (Some(h), _) => format!("#{}", h.2),
+            (None, true) => link.clone(),
+            _ if file => link.clone(),
+            _ => normalize(&link),
+        };
+        if text == orig_text && (link == orig_link || url == orig_link) {
             return;
         }
-        let url = if file { link.clone() } else { normalize(&link) };
-        if !file && !contains_url(&url) {
+        if !file && !anchor && !contains_url(&url) {
             return self.toast(crate::settings::tr("请输入有效的链接", "Enter a valid link"), cx);
         }
         self.core.sel = Selection { anchor: Pos::new(block, range.start), head: Pos::new(block, range.end) };
@@ -296,6 +350,7 @@ impl Editor {
         };
         let label = |t: &'static str| div().h(px(32.)).mr(px(8.)).flex().items_center().child(t);
         let ok = self.link_input_ok(cx);
+        let candidates = self.anchor_candidates(cx);
         let button = Button::primary("link-ok").sized(ButtonSize::Sm).label(crate::settings::text("确认")).ml(px(16.)).min_w(px(72.)).disabled(!ok)
             .when(ok, |d| d.on_click(cx.listener(|e, _, window, cx| e.submit_link(window, cx))));
         let rows = if only_link {
@@ -306,13 +361,25 @@ impl Editor {
                 .child(div().flex().flex_col().gap(px(10.)).child(label(crate::settings::text("文本"))).child(label(crate::settings::text("链接"))))
                 .child(div().flex().flex_col().gap(px(10.)).child(input("link-text-input", &self.link_text_field)).child(input("link-url-input", &self.link_field)))
         };
+        // Typing `#` offers this page's headings (本文标题) under the fields.
+        let anchors = (!candidates.is_empty()).then(|| {
+            let items = candidates.into_iter().enumerate().map(|(i, (_, level, text, slug))| {
+                let glyph = if level <= 6 { format!("heading-{level}") } else { "heading".into() };
+                let label = text.clone();
+                MenuItem::new(SharedString::from(format!("link-anchor-{i}"))).editor_icon(glyph).label(label)
+                    .on_click(cx.listener(move |e, _, window, cx| e.pick_anchor(&text, &slug, window, cx)))
+            });
+            div().px(px(4.)).pb(px(4.)).flex().flex_col()
+                .child(MenuSeparator::new())
+                .child(MenuLabel::new(crate::settings::tr("本文标题", "Headings in this document")))
+                .children(items)
+        });
         let el = Popover::new("link-panel")
-            .p(px(16.))
             .flex()
-            .items_end()
+            .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(rows)
-            .child(button);
+            .child(div().p(px(16.)).flex().items_end().child(rows).child(button))
+            .children(anchors);
         Some(at(self.rel(point(x, bottom)), Anchor::TopLeft, el))
     }
 
@@ -530,9 +597,15 @@ impl Editor {
         if let Some(url) = self.link_ui.click.take()
             && self.core.sel.is_collapsed()
         {
-            if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
+            // `#heading`: a heading of this page, reached like the outline does.
+            if url.starts_with('#') {
+                match crate::markdown::find_heading(&self.core.doc, &url) {
+                    Some(id) => self.go_to_heading(id, cx),
+                    None => self.toast(crate::settings::tr("找不到这个标题", "Heading not found"), cx),
+                }
+            } else if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
                 cx.emit(super::view::EditorEvent::OpenRelative(url));
-            } else { open(cx, &normalize(&url)); }
+            } else if !open(cx, &normalize(&url)) { self.toast_kind(ToastKind::Info, not_opened(), cx); }
         }
     }
 
@@ -605,7 +678,7 @@ use crate::input::TextField;
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_url, is_link_input, link_at, normalize};
+    use super::{contains_url, is_link_input, link_at, normalize, openable};
     use crate::model::{Marks, RichText};
 
     #[test]
@@ -627,6 +700,20 @@ mod tests {
         assert!(contains_url("http://example.com"));
         assert!(contains_url("http://a.io"));
         assert!(!contains_url("hello"));
+    }
+
+    #[test]
+    fn opens_only_web_and_mail_schemes() {
+        for ok in ["https://example.com/a?b", "HTTP://X.CN", "mailto:a@b.cn", "vscode://file/x", "VSCode:x"] { assert!(openable(ok), "{ok}"); }
+        // Recognized as links, not opened.
+        for scheme in ["ftp", "sftp", "ftps", "nfs", "svn", "git"] { let u = format!("{scheme}://host/x"); assert!(is_link_input(&u) && !openable(&u), "{u}"); }
+        for bad in ["javascript:alert(1)", "JavaScript:x", "file:///etc/passwd", "FILE:/Applications/Calculator.app", "data:text/html,x", "x-apple.systempreferences:", "smb://host/share",
+            " https://x", "https://x\n-a", "https://x\u{7f}", "https://x\u{0}", "/etc/passwd", "\\\\host\\share"] {
+            assert!(!openable(bad), "{bad:?}");
+        }
+        // A bare address gets `http://`, whatever it looks like.
+        assert!(normalize("javascript:alert(1)").starts_with("http://"));
+        assert!(normalize("file:///etc/passwd").starts_with("http://"));
     }
 
     #[test]

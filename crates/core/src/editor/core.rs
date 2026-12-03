@@ -636,6 +636,30 @@ impl Core {
         out
     }
 
+    /// What ⌘C copies: the text for the clipboard and the blocks (for the
+    /// DocxXML and HTML beside it); None with nothing selected. The text is
+    /// the user's text as written, no Markdown marks (「复制为 Markdown」 is
+    /// its own command): whole blocks and cells as the document's plain text,
+    /// a selection inside the text as it reads.
+    /// A caret on a picture or other textless block selects it (`atomic_selected`): ⌘C copies
+    /// it and ⌘X removes it.
+    pub fn caret_on_atomic(&self) -> bool {
+        self.cell_sel.is_none() && !self.in_block_mode() && self.sel.is_collapsed() && self.sel.head.block != TITLE && self.text_of(self.sel.head.block).is_none()
+    }
+
+    pub fn copied(&self) -> Option<(String, Vec<Block>)> {
+        let cells = self.cell_sel.is_some();
+        let blocks = if cells { self.selected_cells_content() } else { self.selected_blocks_content() };
+        let text = if self.in_block_mode() || cells || self.caret_on_atomic() {
+            Document { blocks: blocks.clone(), ..Default::default() }.plain_text()
+        } else if self.sel.is_collapsed() {
+            return None;
+        } else {
+            self.selected_text()
+        };
+        Some((text, blocks))
+    }
+
     // ---- undo
 
     /// Record a snapshot before mutating. Consecutive typing in the same block
@@ -777,6 +801,7 @@ impl Core {
         self.cell_sel = None;
         self.last_edit = None;
         self.dirty = true;
+        self.unhide_selection();
         self.fix_selection();
         true
     }
@@ -794,11 +819,27 @@ impl Core {
         self.cell_sel = None;
         self.last_edit = None;
         self.dirty = true;
+        self.unhide_selection();
         self.fix_selection();
         true
     }
 
     /// Clamp the selection to existing blocks / valid char boundaries.
+    /// A selection put back by undo / redo was taken with the folds of its time, but folds stay
+    /// outside the history (`keep_outside_history`): an end a fold now hides goes, as a caret, to
+    /// the end of the shown block just before it (the fold's own block), as `fix_selection_after_fold`
+    /// does. Left alone, `fix_selection` would send it to the page's first block, out of its table.
+    fn unhide_selection(&mut self) {
+        let us = self.units();
+        let shown = |id: BlockId| us.iter().any(|u| u.id == id);
+        let Some(hidden) = [self.sel.head.block, self.sel.anchor.block].into_iter().find(|&id| !shown(id) && self.block(id).is_some()) else { return };
+        let order = self.block_order(false);
+        let Some(i) = order.iter().position(|&id| id == hidden) else { return };
+        if let Some(&to) = order[..i].iter().rev().find(|&&id| shown(id)) {
+            self.sel = Selection::caret(Pos::new(to, self.len_of(to)));
+        }
+    }
+
     pub fn fix_selection(&mut self) {
         let us = self.units();
         let fix = |core: &Core, p: Pos| -> Pos {
@@ -2043,10 +2084,8 @@ impl Core {
     /// history). A caret inside the code it hides leaves for the block itself.
     /// Returns whether anything changed.
     pub fn set_code_folded(&mut self, id: BlockId, folded: bool) -> bool {
+        if !self.block(id).is_some_and(|b| matches!(b.kind, BlockKind::Code { .. }) && b.folded != folded) { return false; }
         let Some(b) = self.block_mut(id) else { return false };
-        if !matches!(b.kind, BlockKind::Code { .. }) || b.folded == folded {
-            return false;
-        }
         b.folded = folded;
         self.generation += 1;
         self.dirty = true;
@@ -2509,6 +2548,15 @@ impl Core {
         }
         self.block_sel = Some(BlockSel { anchor: id, head: id });
         self.cell_sel = None;
+    }
+
+    /// Block selection from `anchor` to `head` in the visible order (a marquee dragged from the
+    /// page's margin, Feishu's 框选); either one missing or the title leaves things as they are.
+    pub fn select_blocks(&mut self, anchor: BlockId, head: BlockId) {
+        if [anchor, head].iter().any(|&id| id == TITLE || self.block(id).is_none()) {
+            return;
+        }
+        self.select_range(anchor, head);
     }
 
     fn select_range(&mut self, anchor: BlockId, head: BlockId) {
@@ -3779,6 +3827,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unchanged_code_fold_keeps_pending_edit_generation_valid() {
+        let mut c = doc("<title>T</title><p>a</p><pre lang=\"plaintext\"><code>x</code></pre>");
+        let code = id(&c, 2);
+        let generation = c.generation;
+        for block in [code, TITLE, id(&c, 1)] {
+            assert!(!c.set_code_folded(block, false));
+            assert_eq!(c.generation, generation);
+        }
+        assert!(c.set_code_folded(code, true));
+        let folded_generation = c.generation;
+        assert!(folded_generation > generation);
+        assert!(!c.set_code_folded(code, true));
+        assert_eq!(c.generation, folded_generation);
+    }
+
     /// A code block's fold is saved with the document, outside the edit history.
     #[test]
     fn code_folds_are_saved_not_undone() {
@@ -3984,6 +4048,31 @@ mod tests {
     }
 
     #[test]
+    fn undo_into_a_folded_block_puts_the_caret_on_the_fold() {
+        // fuzz seed 1470: a selection inside a cell taken before an edit; the block holding one end
+        // folded after it; undo put that end back in the hidden block (folds stay outside the
+        // history), out of the cell's units, so the selection crossed the table's edge
+        let mut c = doc("<title>T</title><p>top</p><table><tbody><tr><td><p>A<p>B</p></p><p>C</p></td></tr></tbody></table>");
+        let (a, b, cc) = (id(&c, 2), id(&c, 3), id(&c, 4));
+        c.sel = Selection { anchor: Pos::new(b, 0), head: Pos::new(cc, 1) };
+        c.insert_text("x");
+        c.toggle_fold(a);
+        assert!(c.undo());
+        assert_eq!(c.sel, Selection::caret(Pos::new(a, 1)), "the caret on the folded block, not in what it hides");
+        let us = c.units();
+        assert!(us.iter().any(|u| u.id == a && u.scope.is_some()), "still in the cell");
+        assert!(c.redo());
+        assert_eq!(c.sel, Selection::caret(Pos::new(a, 1)));
+        // with nothing hidden the selection comes back as it was
+        let mut c = doc("<title>T</title><p>top</p><table><tbody><tr><td><p>A<p>B</p></p><p>C</p></td></tr></tbody></table>");
+        let (b, cc) = (id(&c, 3), id(&c, 4));
+        c.sel = Selection { anchor: Pos::new(b, 0), head: Pos::new(cc, 1) };
+        c.insert_text("x");
+        assert!(c.undo());
+        assert_eq!(c.sel, Selection { anchor: Pos::new(b, 0), head: Pos::new(cc, 1) });
+    }
+
+    #[test]
     fn backspace_at_body_start_stays_in_body() {
         // Text, empty or not, never goes into the title, and no undo step is spent.
         for body in ["abc", ""] {
@@ -4053,6 +4142,43 @@ mod tests {
         assert_ne!(t, b);
         assert_eq!(c.trailing_line(), t);
         assert!(xml(&c).ends_with("</pre>\n<p></p>\n"), "{}", xml(&c));
+    }
+
+    #[test]
+    fn copy_text_has_no_markdown_marks() {
+        let mut c = doc("<title>T</title><h2>Head</h2><p>a <b>b</b></p><ul><li>one</li></ul>");
+        let us = c.units();
+        assert!(c.copied().is_none());
+        let marks = |t: &str| ["#", "- ", "**", "*", "`"].iter().any(|m| t.contains(m));
+        // Inside one block: the text as it reads.
+        c.sel = Selection { anchor: Pos::new(us[2].id, 0), head: Pos::new(us[2].id, 3) };
+        assert_eq!(c.copied().unwrap().0, "a b");
+        // Across blocks, from the title, or blocks selected: still the plain text.
+        c.sel = Selection { anchor: Pos::new(us[1].id, 0), head: Pos::new(us[3].id, 3) };
+        let t = c.copied().unwrap().0;
+        assert!(!marks(&t) && t.contains("Head") && t.contains("a b") && t.contains("one"), "{t:?}");
+        c.sel = Selection { anchor: Pos::new(TITLE, 0), head: Pos::new(us[2].id, 1) };
+        assert_eq!(c.copied().unwrap().0, "T\nHead\na");
+        c.select_block(us[1].id);
+        c.block_sel_move(true, true);
+        c.block_sel_move(true, true);
+        let (t, blocks) = c.copied().unwrap();
+        assert!(!marks(&t) && t.contains("Head") && t.contains("a b") && t.contains("one"), "{t:?}");
+        assert_eq!(blocks.len(), 3);
+    }
+
+    #[test]
+    fn caret_on_picture_copies_and_cuts_it() {
+        let mut c = doc("<title>T</title><p>a</p><img href=\"x.png\"/><p>b</p>");
+        let us = c.units();
+        c.sel = Selection::caret(Pos::new(us[2].id, 0));
+        let (_, blocks) = c.copied().expect("a clicked picture is selected");
+        assert!(matches!(blocks[..], [Block { kind: BlockKind::Image { .. }, .. }]));
+        assert!(c.caret_on_atomic());
+        c.backspace();
+        assert_eq!(c.doc.blocks.len(), 2);
+        c.sel = Selection::caret(Pos::new(us[1].id, 1));
+        assert!(!c.caret_on_atomic() && c.copied().is_none());
     }
 
     #[test]
@@ -4128,6 +4254,36 @@ mod tests {
         assert!(c.in_block_mode());
         c.delete_selected_blocks();
         assert_eq!(xml(&c), "<title>T</title>\n<p>keep</p>\n");
+    }
+
+    #[test]
+    fn a_table_caption_survives_editing_saving_and_reopening() {
+        let mut c = doc("<title>T</title><table><tr><td><p>a</p></td></tr></table><p>b</p>");
+        let t = c.doc.blocks[0].id;
+        // 编辑表注:界面按 Typing 检查点后直接改表字段。
+        c.checkpoint(EditKind::Typing);
+        let Some(b) = c.block_mut(t) else { panic!() };
+        let BlockKind::Table(tt) = &mut b.kind else { panic!("table expected") };
+        tt.caption = Some("材料 $x^2$".into());
+        let saved = xml(&c);
+        assert!(saved.contains("<table caption=\"材料 $x^2$\">"), "{saved}");
+        // 保存后重开:表注仍在,原样再存一次一个字节都不变。
+        let mut c2 = doc(&saved);
+        let t2 = c2.doc.blocks[0].id;
+        let BlockKind::Table(t2t) = &c2.doc.blocks[0].kind else { panic!() };
+        assert_eq!(t2t.caption.as_deref(), Some("材料 $x^2$"));
+        assert_eq!(xml(&c2), saved);
+        // 清空表注等于没有:不写属性,读回是 None。
+        c2.checkpoint(EditKind::Typing);
+        let BlockKind::Table(t3) = &mut c2.block_mut(t2).unwrap().kind else { panic!() };
+        t3.caption = None;
+        assert!(!xml(&c2).contains("caption="), "{}", xml(&c2));
+        // 撤销回到有表注的版本。
+        assert!(c2.undo());
+        assert!(xml(&c2).contains("caption=\"材料 $x^2$\""));
+        // 最初那次编辑也只是一步撤销。
+        assert!(c.undo());
+        assert!(!xml(&c).contains("caption="));
     }
 
     #[test]
@@ -4687,6 +4843,20 @@ mod tests {
         c.delete_selected_blocks();
         assert_eq!(xml(&c), "<title>T</title>\n<p>d</p>\n");
         assert_eq!(c.sel.head, Pos::new(d, 0));
+    }
+
+    /// 框选: a marquee's range either way round; the title or a block gone leaves things as they are.
+    #[test]
+    fn select_blocks_takes_a_range() {
+        let mut c = doc("<title>T</title><p>a</p><p>b</p><p>c</p><p>d</p>");
+        let (a, b, cc, d) = (id(&c, 1), id(&c, 2), id(&c, 3), id(&c, 4));
+        c.select_blocks(cc, a);
+        assert_eq!(c.block_sel_ids(), vec![a, b, cc]);
+        c.select_blocks(TITLE, d);
+        assert_eq!(c.block_sel_ids(), vec![a, b, cc]);
+        c.select_blocks(b, d);
+        c.delete_selected_blocks();
+        assert_eq!(xml(&c), "<title>T</title>\n<p>a</p>\n");
     }
 
     #[test]

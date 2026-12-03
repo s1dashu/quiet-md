@@ -111,6 +111,7 @@ impl Editor {
                 TableEvent::OpenNote(doc) => cx.emit(EditorEvent::OpenDoc(doc.clone())),
                 TableEvent::LibraryChanged => cx.emit(EditorEvent::LibraryChanged),
                 TableEvent::NoteSaved(n) => cx.emit(EditorEvent::NoteSaved(n.clone())),
+                TableEvent::Toast(msg) => e.toast_kind(crate::ui::ToastKind::Info, msg, cx),
             });
             self.datatables.views.insert(id, (view, sub));
         }

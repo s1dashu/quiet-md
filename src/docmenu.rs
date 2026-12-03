@@ -30,7 +30,7 @@ thread_local! {
 /// 窗口保持在最前 switches: the user's order, 2026-11-25; 打字机模式 and 专注模式, a document's only, after 阅读模式),
 /// then what is done to it.
 #[derive(Clone, Copy, PartialEq)]
-enum Item { Width, Read, Typewriter, Dim, Focus, Refs, OnTop, Find, Move, Pin, Child, Window, Copy, Download, CopyMd, Print, Info, History, Delete, Shortcuts, Rule }
+enum Item { Width, Read, Typewriter, Focus, Refs, OnTop, Find, Move, Pin, Child, Window, Copy, Download, CopyMd, Print, Info, History, Delete, Shortcuts, Rule }
 
 /// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
 #[derive(Clone, Copy, PartialEq)]
@@ -44,7 +44,7 @@ fn items(page: Page, child: bool) -> Vec<Item> {
     let top_rule: &[Item] = if crate::on_top::SUPPORTED { &[OnTop, Rule] } else { &[] };
     let list: Vec<&[Item]> = match page {
         // 在新窗口中打开 where the sidebar row's menu has it: after 新建子文档, before 创建副本
-        Page::Doc => vec![&[Width, Read, Typewriter, Dim, Focus, Refs], top, &[Rule, Find, Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, Rule], print, &[Info, History, Rule, Delete, Rule, Shortcuts]],
+        Page::Doc => vec![&[Width, Read, Typewriter, Focus, Refs], top, &[Rule, Find, Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, Rule], print, &[Info, History, Rule, Delete, Rule, Shortcuts]],
         // a board isn't the page: no page width, no find in its text, its own shortcut help (`?`)
         Page::Board => vec![&[Read, Refs], top, &[Rule, Move, Pin, Rule], child, &[Window, Copy, Download, CopyMd, Rule], print, &[Info, History, Rule, Delete]],
         // a board file: no Markdown, no reading mode or references either
@@ -74,6 +74,13 @@ pub(crate) fn sub_item(id: &'static str, label: &'static str) -> MenuItem {
 }
 
 fn divider() -> MenuSeparator { MenuSeparator::new() }
+
+/// `f` on this window's workspace, for what a component calls without a view at hand (a keyboard
+/// menu's `close`: `Popover::keyboard`).
+pub(crate) fn on_ws(cx: &Context<Workspace>, f: impl Fn(&mut Workspace, &mut Context<Workspace>) + 'static) -> impl Fn(&mut Window, &mut App) + 'static {
+    let ws = cx.entity().downgrade();
+    move |_, cx| { let _ = ws.update(cx, |w, cx| f(w, cx)); }
+}
 
 impl Workspace {
     fn close_doc_menu(&mut self, cx: &mut Context<Self>) {
@@ -113,6 +120,71 @@ impl Workspace {
         self.copy_docs(&[id.to_string()], true, crate::settings::tr("创建副本", "Duplicate"), window, cx);
     }
 
+    /// 转换为 Markdown / 转换为 Quiet 文档 (#312): asks first, listing it,
+    /// when the other format cannot keep something.
+    pub fn ask_convert(&mut self, id: &str, markdown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_doc_menu(cx);
+        self.row_menu = None;
+        if self.current.as_deref() == Some(id) {
+            let retry = id.to_string();
+            if !self.save_before(cx, move |w, window, cx| w.ask_convert(&retry, markdown, window, cx)) { return; }
+        }
+        if !self.document_peers(id, window, cx).is_empty() {
+            self.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr("请先关闭正在编辑这篇文档的其他窗口，再转换", "Close the other windows editing this document first, then convert it"), cx);
+            return;
+        }
+        let losses = if !markdown {
+            if self.store.front_matter_of(id).trim().is_empty() { vec![] } else { vec![crate::markdown::Loss::FrontMatter] }
+        } else {
+            match self.store.load(id) {
+                Ok(doc) => crate::markdown::losses(&doc),
+                Err(e) => return self.convert_failed(&e, cx),
+            }
+        };
+        if losses.is_empty() { return self.convert_doc(id, markdown, window, cx); }
+        self.confirm = Some(crate::app::Confirm::Convert { id: id.to_string(), markdown, losses });
+        cx.notify();
+    }
+
+    /// The conversion itself; the open document is reopened in its new format.
+    pub(crate) fn convert_doc(&mut self, id: &str, markdown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.file_task_busy() || self.file_history.busy || self.tree_writes_pending() { return; }
+        let open = self.current.as_deref() == Some(id);
+        if open {
+            let retry = id.to_string();
+            if !self.save_before(cx, move |w, window, cx| w.convert_doc(&retry, markdown, window, cx)) { return; }
+        }
+        if let Err(e) = self.store.convert(id, markdown) { return self.convert_failed(&e, cx); }
+        if open {
+            self.save_task = None;
+            self.unsaved = false;
+            self.current = None;
+            self.editor = None;
+            self.editor_sub = None;
+        }
+        let (entries, trash) = (self.store.list(), self.store.list_trash());
+        self.sync_peers(cx, &entries, Some(&trash));
+        self.entries.set(entries);
+        self.trash = trash;
+        self.sort();
+        if open {
+            let view = self.view;
+            self.open(id, window, cx);
+            self.view = view;
+        }
+        let warnings = self.store.take_warnings();
+        if warnings.is_empty() { self.show_toast(if markdown { crate::settings::tr("已转换为 Markdown", "Converted to Markdown") } else { crate::settings::tr("已转换为 Quiet 文档", "Converted to a Quiet document") }, cx); }
+        else { self.show_toast_kind(crate::ui::ToastKind::Error, &warnings.iter().map(|s| crate::settings::diagnostic(s)).collect::<Vec<_>>().join(crate::settings::tr("；", "; ")), cx); }
+        cx.notify();
+    }
+
+    fn convert_failed(&mut self, e: &anyhow::Error, cx: &mut Context<Self>) {
+        let msg = crate::localized_format!("转换失败：{}", "Could not convert document: {}", crate::settings::diagnostic(&e.to_string()));
+        self.show_toast_kind(crate::ui::ToastKind::Error, &msg, cx);
+        self.status = crate::app::SaveStatus::Failed(msg);
+        cx.notify();
+    }
+
     /// 创建副本 of each of `ids` ("<标题> 副本", beside it; a folder with
     /// everything in it, `Store::duplicate`), written off the window's thread
     /// as 删除 is: the copies show when they are on disk, from the list read
@@ -142,7 +214,7 @@ impl Workspace {
         }
         if writers.is_empty() { return; }
         let Some(task_guard) = self.store.begin_file_task() else { return };
-        let keys = self.sidebar_keys(window);
+        let keys = self.sidebar_keys(window, cx);
         let task = cx.background_executor().spawn(async move {
             let (mut made, mut errors, mut changes, mut listed) = (vec![], vec![], vec![], vec![]);
             for (key, n, mut writer, jobs) in writers {
@@ -184,7 +256,7 @@ impl Workspace {
                 }
                 // the copy is on disk and the window's: the task is over, so opening it (`save_before`) isn't held back
                 drop(task_guard);
-                if open && let [new] = &made[..] { w.open_beside(new, keys, window, cx); }
+                if open && let [new] = &made[..] { w.reveal_in_tree(new); w.open_beside(new, keys, window, cx); }
                 cx.notify();
             });
         }).detach();
@@ -213,7 +285,6 @@ impl Workspace {
         let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
         let reading = self.reading();
         let typewriter = crate::settings::typewriter();
-        let dim = crate::settings::paragraph_focus();
         let on_top = self.on_top;
         let focus = self.focus_mode.switch();
         let sub = self.doc_sub;
@@ -232,8 +303,11 @@ impl Workspace {
         let list = items(page, child);
         let child_id = id.clone();
         let window_id = id.clone();
+        // → opens a row's submenu from the keyboard, as the pointer resting on it does
+        let open_sub = |s: DocSub| on_ws(cx, move |w, cx| { w.doc_sub = Some(s); cx.notify(); });
         let mut menu = Popover::new("doc-menu")
             .menu()
+            .keyboard(on_ws(cx, |w, cx| w.close_doc_menu(cx)))
             .w(px(MENU_W))
             .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
                 if sub_bounds.get().is_none_or(|b| !b.contains(&ev.position)) {
@@ -246,6 +320,7 @@ impl Workspace {
                 Item::Rule => divider().into_any_element(),
                 Item::Width => menu_item("dm-width", "page-width", crate::settings::text("页宽设置"), true, sub == Some(DocSub::Width))
                     .child(record_row("dm-width"))
+                    .opens(open_sub(DocSub::Width))
                     .on_hover(hover_sub(Some(DocSub::Width))).into_any_element(),
                 // switch rows keep the menu open (`MenuItem::switch`): the click flips, nothing else
                 Item::Read => menu_item("dm-read", "eye-open", crate::settings::text("阅读模式"), false, false)
@@ -257,11 +332,6 @@ impl Workspace {
                     .tip_right(crate::settings::tr("正在写的一行停在窗口中间", "Keeps the line you write in the middle"), Some(crate::shortcuts::hint("workspace::ToggleTypewriter", "⌘ + Shift + T")))
                     .on_hover(hover_sub(None))
                     .on_click(cx.listener(move |w, _, _, cx| w.set_typewriter(!typewriter, false, cx))).into_any_element(),
-                Item::Dim => menu_item("dm-dim", crate::typewriter::FOCUS_ICON, crate::settings::tr("段落聚焦", "Paragraph Focus"), false, false)
-                    .switch(dim)
-                    .tip_right(crate::settings::tr("正在写的一段保持清晰，其余变淡", "The paragraph you write stays clear, the rest fade"), Some(crate::shortcuts::hint("workspace::ToggleParagraphFocus", "⌘ + Shift + F")))
-                    .on_hover(hover_sub(None))
-                    .on_click(cx.listener(move |w, _, _, cx| w.set_paragraph_focus(!dim, false, cx))).into_any_element(),
                 Item::Refs => menu_item("dm-refs", "list", crate::settings::text("显示引用列表"), false, false)
                     .switch(refs_shown)
                     .on_hover(hover_sub(None))
@@ -308,6 +378,7 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup_id, window, cx))).into_any_element(),
                 Item::Download => menu_item("dm-download", "export", crate::settings::text("下载为"), true, sub == Some(DocSub::Download))
                     .child(record_row("dm-download"))
+                    .opens(open_sub(DocSub::Download))
                     .on_hover(hover_sub(Some(DocSub::Download))).into_any_element(),
                 Item::CopyMd => menu_item("dm-copy-md", "doc-md", crate::settings::text("复制为 Markdown"), false, false)
                     .on_hover(hover_sub(None))
@@ -351,17 +422,19 @@ impl Workspace {
                 .with_priority(2)
                 .into_any_element(),
         ];
-        // Submenus open to the left, 4px from the menu, level with their item.
-        let sub_at = point(right - px(MENU_W + 4.), px(0.));
+        // Submenus open to the left, 4px from the menu, level with their item; on the right when
+        // the left has no room (`design::beside`).
         let record = self.doc_sub_bounds.clone();
         record.set(None);
         let recorder = move || {
             let record = record.clone();
             canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()
         };
+        let ws = cx.entity().downgrade();
+        let shut_sub = move || { let ws = ws.clone(); move |_: &mut Window, cx: &mut App| { let _ = ws.update(cx, |w, cx| { w.doc_sub = None; cx.notify(); }); } };
         let sub_el = match sub {
             // each levels its first item with its row, where the row was last painted
-            Some(DocSub::Width) => row_top("dm-width").map(|top| (top - PAD, self.width_panel(width, cx).submenu().child(recorder()).into_any_element())),
+            Some(DocSub::Width) => row_top("dm-width").map(|top| (top - PAD, self.width_panel(width, cx).submenu().keyboard(shut_sub()).child(recorder()).into_any_element())),
             // Level the submenu's first item with 下载为.
             Some(DocSub::Download) => row_top("dm-download").map(|top| (
                 top - PAD,
@@ -370,6 +443,7 @@ impl Workspace {
                     Popover::new("dm-download-menu")
                         .menu()
                         .submenu()
+                        .keyboard(shut_sub())
                         .w(px(crate::design::menu_w::SM))
                         .child(recorder())
                         .when(crate::printing::SUPPORTED, |d| d.child(sub_item("dm-pdf", "PDF").on_click(cx.listener(move |w, _, window, cx| w.export_pdf(&pdf, window, cx)))))
@@ -381,7 +455,7 @@ impl Workspace {
         };
         if let Some((top, el)) = sub_el {
             out.push(
-                deferred(anchored().anchor(Anchor::TopRight).position(point(sub_at.x, px(top))).snap_to_window_with_margin(px(8.)).child(el))
+                deferred(crate::design::beside(Bounds::new(point(right - px(MENU_W), px(top)), size(px(MENU_W), px(0.))), 4., true).child(el))
                     .with_priority(2)
                     .into_any_element(),
             );
@@ -390,8 +464,8 @@ impl Workspace {
     }
 
     /// 为当前窗口选择合适页宽: 默认 / 较宽 / 全宽 cards. The panel takes its width from its
-    /// contents (the caption, or three cards each as wide as its longest label) so no
-    /// language wraps; the cards share it equally.
+    /// contents (the caption, or three equal cards each as wide as the longest label) so no
+    /// language wraps or runs into a card's edge; the cards share it equally.
     fn width_panel(&self, current: PageWidth, cx: &mut Context<Self>) -> Popover {
         use crate::design::{color, geo};
         // A choice card: the focus ring round the picked one, `accent` under the pointer.
@@ -400,7 +474,6 @@ impl Workspace {
             let line_color = if on { color::foreground() } else { color::muted_foreground() };
             div()
                 .id(id)
-                .flex_1()
                 .min_w(px(64.))
                 .h(px(66.))
                 .px(px(8.))
@@ -441,7 +514,15 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |ws, _, _, cx| ws.set_page_width(w, cx)))
         };
+        // ← → pick the width before or after (a radio group's arrows: the pick follows the keys)
+        let order = [PageWidth::Standard, PageWidth::Wide, PageWidth::Full];
+        let at = order.iter().position(|w| *w == current).unwrap_or(0);
         Popover::new("dm-width-panel")
+            .on_key_down(cx.listener(move |ws, ev: &KeyDownEvent, _, cx| {
+                let to = match ev.keystroke.key.as_str() { "left" | "up" => at.checked_sub(1), "right" | "down" => (at + 1 < order.len()).then_some(at + 1), _ => return };
+                if let Some(i) = to { ws.set_page_width(order[i], cx); }
+                cx.stop_propagation();
+            }))
             .relative()
             .min_w(px(238.))
             .p(px(16.))
@@ -457,13 +538,44 @@ impl Workspace {
                     .child(crate::settings::text("为当前窗口选择合适页宽")),
             )
             .child(
+                // three equal columns, each at least as wide as the longest label (CSS: an `fr`
+                // track sized without room to fill takes its widest item's max-content)
                 div()
                     .w_full()
-                    .flex()
+                    .grid()
+                    .grid_cols_min_content(3)
                     .gap(px(12.))
                     .child(card("pw-standard", crate::settings::text("默认"), PageWidth::Standard, 20.))
                     .child(card("pw-wide", crate::settings::text("较宽"), PageWidth::Wide, 28.))
                     .child(card("pw-full", crate::settings::text("全宽"), PageWidth::Full, 38.)),
             )
+    }
+}
+
+/// What 转换为 Markdown would drop, as the confirmation lists it.
+pub(crate) fn loss_label(l: crate::markdown::Loss) -> &'static str {
+    use crate::markdown::Loss::*;
+    use crate::settings::tr;
+    match l {
+        IconCover => tr("文档图标和封面", "document icon and cover"),
+        Colors => tr("文字颜色和背景色", "text and background colors"),
+        LineBreaks => tr("段内换行", "line breaks within a paragraph"),
+        Align => tr("对齐方式", "alignment"),
+        Indent => tr("缩进", "indentation"),
+        HeadingNumbers => tr("标题自动编号", "heading numbering"),
+        DeepHeadings => tr("七到九级标题", "headings below level 6"),
+        CodeOptions => tr("代码块名称和自动换行", "code block names and wrapping"),
+        Callout => tr("高亮块", "callouts"),
+        Grid => tr("分栏", "columns"),
+        Table => tr("表格的合并单元格、单元格背景和格内排版", "merged cells, cell colors and layout inside table cells"),
+        ImageSize => tr("图片尺寸和裁剪", "image sizes and cropping"),
+        Files => tr("文件和视频卡片", "file and video cards"),
+        Objects => tr("提及、日期提醒和按钮", "mentions, date reminders and buttons"),
+        Board => tr("画板", "whiteboards"),
+        DataTable => tr("数据表", "data tables"),
+        Countdown => tr("倒计时", "countdowns"),
+        SubPages => tr("子页面列表", "subpage lists"),
+        Unknown => tr("无法识别的内容（如书签、电子表格）", "content Quiet doesn't recognize (bookmarks, sheets …)"),
+        FrontMatter => tr("文件开头的 YAML 信息（front matter）", "the YAML front matter at the top of the file"),
     }
 }

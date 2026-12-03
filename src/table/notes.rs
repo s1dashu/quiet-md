@@ -57,6 +57,21 @@ pub(crate) struct OpenNote {
     _sub: Subscription,
 }
 
+thread_local! {
+    /// Every 记录详情's note, by id: one document with the windows showing it as a page
+    /// (`Workspace::document_peers`, `mirror_note`) and with each other (#488).
+    static OPEN: std::cell::RefCell<Vec<(String, WeakEntity<Editor>)>> = Default::default();
+}
+
+/// The 记录详情 editors showing note `id`, but `but`.
+pub(crate) fn editors(id: &str, but: Option<&Entity<Editor>>) -> Vec<Entity<Editor>> {
+    OPEN.with(|o| {
+        let mut o = o.borrow_mut();
+        o.retain(|(_, e)| e.upgrade().is_some());
+        o.iter().filter(|(i, _)| i == id).filter_map(|(_, e)| e.upgrade()).filter(|e| Some(e) != but).collect()
+    })
+}
+
 /// Records or fields about to go, whose notes are asked about first.
 pub(crate) struct Ask {
     records: Vec<RecId>,
@@ -278,7 +293,9 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
     if v.notes.open.as_ref().is_some_and(|o| o.cell == cell && o.id == id) { return; }
     close(v, cx);
     let Some(store) = store(cx) else { return };
-    let doc = match store.load_for_edit(id, false) {
+    // Open elsewhere already (a window's page, another 记录详情): its live state, its save baseline (#488).
+    let peer = crate::app::Workspace::showing(id, cx).into_iter().map(|(_, e)| e).chain(editors(id, None)).next();
+    let doc = match store.load_for_edit(id, peer.is_some()) {
         Ok(d) => d,
         Err(e) => { log::error!("笔记打不开 {id}: {e:#}"); return; }
     };
@@ -290,6 +307,8 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
         e.cat_pinned = false;
         e
     });
+    if let Some(p) = peer { let core = p.read(cx).core.clone(); editor.update(cx, |e, cx| e.receive_document(&core, cx)); }
+    OPEN.with(|o| o.borrow_mut().push((id.to_string(), editor.downgrade())));
     let sub = cx.subscribe_in(&editor, window, |v, _, ev: &EditorEvent, _, cx| match ev {
         EditorEvent::Changed => changed(v, cx),
         EditorEvent::Save => save(v, cx),
@@ -304,6 +323,10 @@ fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut
 fn changed(v: &mut TableView, cx: &mut Context<TableView>) {
     let Some(o) = v.notes.open.as_mut() else { return };
     o.dirty = true;
+    // The windows and other 记录详情 showing it follow at once.
+    let (id, core) = (o.id.clone(), o.editor.read(cx).core.clone());
+    crate::app::Workspace::mirror_note(&id, &core, cx);
+    for e in editors(&id, Some(&o.editor)) { e.update(cx, |e, cx| e.receive_document(&core, cx)); }
     o.save = Some(cx.spawn(async move |this, cx| {
         cx.background_executor().timer(Duration::from_millis(800)).await;
         let _ = this.update(cx, save);
@@ -347,7 +370,9 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
 pub(crate) fn close(v: &mut TableView, cx: &mut Context<TableView>) {
     save(v, cx);
     if let Some(o) = v.notes.open.take() {
-        if let Some(store) = store(cx) { store.forget_loaded(&o.id); }
+        // The baseline stays while a window or another 记录详情 shows it.
+        let shown = !crate::app::Workspace::showing(&o.id, cx).is_empty() || !editors(&o.id, Some(&o.editor)).is_empty();
+        if !shown && let Some(store) = store(cx) { store.forget_loaded(&o.id); }
         cx.notify();
     }
 }
@@ -694,7 +719,8 @@ pub(crate) fn ask(v: &TableView, window: &mut Window, cx: &Context<TableView>) -
             .child(crate::design::Button::destructive("tb-note-ask-all").label(label("一起删除")).on_click(cx.listener(move |v, _, window, cx| finish(v, records.clone(), fields.clone(), true, window, cx)))));
     Some(deferred(anchored().position(point(px(0.), px(0.))).child(
         crate::design::scrim().id("tb-note-ask-scrim").occlude().relative().w(vp.width).h(vp.height)
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| { v.notes.ask = None; cx.notify(); }))
+            // an alert closes by its buttons and Esc only (Radix's AlertDialog): a press outside does nothing
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(crate::design::Dialog::alert("tb-note-ask").w(px(420.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .title(label(if a.fields.is_empty() { "删除记录" } else { "删除字段/列" }))

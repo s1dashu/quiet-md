@@ -137,6 +137,12 @@ pub(crate) fn face(e: &Entry) -> Entry {
         reminders: vec![], links: vec![], note: e.note.clone(), top: e.top.clone() }
 }
 
+/// Of row `id` under the folders `above` (top level first), the row that shows it: the
+/// outermost of them `open` says is folded, else `id` itself.
+pub(crate) fn shown_row<'s>(above: &[&'s str], id: &'s str, open: impl Fn(&str) -> bool) -> &'s str {
+    above.iter().copied().find(|f| !open(f)).unwrap_or(id)
+}
+
 /// The one top-level folder of all `keys` (`None` for one not known, or none at all).
 fn one_top(mut keys: impl Iterator<Item = Option<String>>) -> Option<String> {
     let first = keys.next()??;
@@ -208,10 +214,53 @@ impl Workspace {
         for (f, title, icon) in picks { let e = &mut entries[f]; e.title = title; e.icon = icon; }
     }
 
-    /// Expand the sidebar down to `id`.
+    /// Expand the sidebar down to `id`. Only where the row was just made or changed (renamed,
+    /// imported, created) and for 在侧栏中显示: opening a page leaves the folders as they are (#556).
     pub(crate) fn reveal_in_tree(&mut self, id: &str) {
         let ids: Vec<String> = self.ancestors(id).iter().map(|e| e.id.clone()).collect();
         self.expanded.extend(ids);
+    }
+
+    /// The row the sidebar marks for the open page (the document, else the folder page): its own,
+    /// or, inside folded folders, the outermost folded one holding it (#556).
+    pub(crate) fn here_row(&self) -> Option<String> {
+        let id = match self.view {
+            crate::app::View::Doc => self.row_of(self.current.as_deref()?),
+            crate::app::View::Folder => self.folder_current.clone()?,
+            _ => return None,
+        };
+        let above: Vec<&str> = self.ancestors(&id).iter().map(|e| e.id.as_str()).collect();
+        Some(shown_row(&above, &id, |f| self.expanded.contains(f)).to_string())
+    }
+
+    /// `here_row` for this frame's sidebar, worked out again only when what it reads changed.
+    pub(crate) fn update_sidebar_here(&mut self) {
+        let from = (self.view, self.current.clone(), self.folder_current.clone(), self.entries.generation(), self.expanded.clone());
+        if self.here_from.as_ref() == Some(&from) { return; }
+        self.sidebar_here = self.here_row();
+        self.here_from = Some(from);
+    }
+
+    /// 在侧栏中显示: the open page's row, its folders unfolded, the sidebar shown and
+    /// scrolled to it (after the next layout, which places the rows that just appeared).
+    pub(crate) fn reveal_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match self.view {
+            crate::app::View::Doc => self.current.as_deref().map(|c| self.row_of(c)),
+            crate::app::View::Folder => self.folder_current.clone(),
+            _ => None,
+        };
+        let Some(id) = id else { return };
+        if self.focus_mode.on() { self.leave_focus(window, cx); }
+        self.set_sidebar(true, cx);
+        self.reveal_in_tree(&id);
+        // Two frames: the first lays out the unfolded rows, the second has measured them.
+        let this = cx.entity().downgrade();
+        window.on_next_frame(move |window, _| window.on_next_frame(move |_, cx| {
+            let _ = this.update(cx, |w, cx| {
+                if let Some(i) = w.tree_rows().iter().position(|(r, _)| *r == id) { w.tree_reveal(i); cx.notify(); }
+            });
+        }));
+        cx.notify();
     }
 
     /// Hand the open document its child pages (for 子页面列表 blocks).
@@ -505,6 +554,19 @@ mod tests {
     use super::Tree;
 
     #[test]
+    fn hidden_page_marks_its_outermost_folded_folder() {
+        let open = |set: &'static [&'static str]| move |f: &str| set.contains(&f);
+        let above = ["top", "a", "b"];
+        // every folder above open: the page's own row
+        assert_eq!(super::shown_row(&above, "doc", open(&["top", "a", "b"])), "doc");
+        // b folded: b's row; a folded too: a's, the outermost (b's row isn't shown)
+        assert_eq!(super::shown_row(&above, "doc", open(&["top", "a"])), "b");
+        assert_eq!(super::shown_row(&above, "doc", open(&["top", "b"])), "a");
+        assert_eq!(super::shown_row(&above, "doc", open(&[])), "top");
+        assert_eq!(super::shown_row(&[], "doc", open(&[])), "doc");
+    }
+
+    #[test]
     fn move_source_is_one_top_folder() {
         let k = |v: &[Option<&str>]| super::one_top(v.iter().map(|k| k.map(str::to_string)));
         assert_eq!(k(&[Some("a"), Some("a")]).as_deref(), Some("a"));
@@ -612,6 +674,38 @@ mod tests {
         assert!(t.subtree("a").contains(&"c".to_string()) && !t.subtree("b").contains(&"a".to_string()));
     }
 
+    /// #479: in every sort (each field, both directions, folders first or not, a visit held),
+    /// a folder's page lists its level in the order the sidebar shows it.
+    #[test]
+    fn folder_page_and_sidebar_agree() {
+        let mut seed = 11u64;
+        let mut next = |n: u64| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n };
+        let fields = [PageSort::Manual, PageSort::Visited, PageSort::Modified, PageSort::Created, PageSort::Title];
+        for round in 0..200 {
+            let n = 1 + next(40) as usize;
+            let mut entries: Vec<Entry> = (0..n).map(|i| {
+                let parent = if i > 0 && next(2) == 0 { Some(format!("e{}", next(i as u64))) } else { None };
+                let mut e = entry(format!("e{i}"), next(3) == 0, parent, next(9));
+                e.meta.opened = next(4) * next(30);
+                e
+            }).collect();
+            // Only folders take children: a page under a page sits at the top level in both.
+            let folders: HashSet<String> = entries.iter().filter(|e| e.meta.folder.is_some()).map(|e| e.id.clone()).collect();
+            for e in &mut entries { if e.meta.parent.as_ref().is_some_and(|p| !folders.contains(p)) { e.meta.parent = None; } }
+            if n > 2 { crate::folder_page::hold(&entries[next(n as u64) as usize]); }
+            for field in fields { for dir in [SortDir::Asc, SortDir::Desc] { for folders_first in [false, true] {
+                let order = Order { field, dir, folders_first };
+                let tree = Tree::with_order(&entries, Some(order));
+                for level in std::iter::once(None).chain(folders.iter().map(|f| Some(f.as_str()))) {
+                    let side: Vec<&str> = tree.children(level).iter().map(|e| e.id.as_str()).collect();
+                    let page: Vec<String> = crate::folder_page::level_of(&entries, level, order).into_iter().map(|e| e.id).collect();
+                    assert_eq!(side, page, "round {round}, {order:?}, level {level:?}");
+                }
+            } } }
+            crate::folder_page::release_visits(None);
+        }
+    }
+
     /// Same rows, depths and children as the old build, on random libraries
     /// with cycles, pages that are their own parent, 本机文件 and folders' 正文.
     #[test]
@@ -619,6 +713,7 @@ mod tests {
         let mut seed = 7u64;
         let mut next = |n: u64| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n };
         let orders = [None, Some(Order { field: PageSort::Title, dir: SortDir::Asc, folders_first: true }),
+            Some(Order { field: PageSort::Kind, dir: SortDir::Desc, folders_first: false }),
             Some(Order { field: PageSort::Modified, dir: SortDir::Desc, folders_first: false })];
         for round in 0..300 {
             let n = 1 + next(60) as usize;

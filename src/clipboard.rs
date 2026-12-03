@@ -48,14 +48,23 @@ pub fn clipboard_html(item: Option<&gpui::ClipboardItem>) -> Option<String> {
 }
 
 /// Our copy for the clipboard: the text, the blocks as DocxXML for pasting
-/// back here and, on Windows, as CF_HTML for Word and browsers.
-pub fn copied(text: String, xml: String, _blocks: &[fdl_core::model::Block]) -> gpui::ClipboardItem {
-    #[allow(unused_mut)]
-    let mut s = gpui::ClipboardString::new(text).with_json_metadata(xml);
-    #[cfg(target_os = "windows")]
-    {
-        let html = fdl_core::clip_html::blocks_to_html(_blocks, &crate::store::Store::active_dir());
-        s = s.with_html(fdl_core::clip_html::cf_html(&html));
+/// back here and as HTML for Word, browsers and online documents (Feishu
+/// pastes the HTML): CF_HTML on Windows, a page elsewhere (`public.html`,
+/// `text/html`). A copy of pictures alone is the picture itself instead of
+/// HTML: chat inputs (豆包, WorkBuddy) paste images, not HTML, and Feishu's
+/// chat input takes an HTML picture as nothing. Not with text: WeChat would
+/// send the picture and drop the text.
+pub fn copied(text: String, xml: String, blocks: &[fdl_core::model::Block]) -> gpui::ClipboardItem {
+    use fdl_core::clip_html::{blocks_to_html, cf_html, html_page};
+    let dir = crate::store::Store::active_dir();
+    let s = gpui::ClipboardString::new(text).with_json_metadata(xml);
+    if let Some((bytes, mime)) = fdl_core::clip_html::picture_only(blocks, &dir) {
+        let format = match mime { "image/png" => gpui::ImageFormat::Png, "image/jpeg" => gpui::ImageFormat::Jpeg, "image/gif" => gpui::ImageFormat::Gif, "image/webp" => gpui::ImageFormat::Webp, _ => gpui::ImageFormat::Bmp };
+        let entries = vec![gpui::ClipboardEntry::String(s), gpui::ClipboardEntry::Image(gpui::Image::from_bytes(format, bytes))];
+        return gpui::ClipboardItem { entries };
     }
-    gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::String(s)] }
+    let html = blocks_to_html(blocks, &dir);
+    let html = if cfg!(target_os = "windows") { cf_html(&html) } else { html_page(&html) };
+    let entries = vec![gpui::ClipboardEntry::String(s.with_html(html))];
+    gpui::ClipboardItem { entries }
 }

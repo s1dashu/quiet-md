@@ -779,7 +779,7 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
     }
     let head = trs.iter().take_while(|(_, h)| *h).count();
     let header_rows = if head > 0 { head } else { usize::from(all_th.first().copied().unwrap_or(false)) };
-    let mut t = Table { col_widths: col_widths(n, &trs, ncols), header_rows, header_col: false, rows };
+    let mut t = Table { col_widths: col_widths(n, &trs, ncols), header_rows, header_col: false, caption: None, rows };
     t.repair();
     Some(Block::new(BlockKind::Table(t), RichText::default()))
 }
@@ -791,8 +791,19 @@ fn table(n: &Handle, ctx: &Ctx) -> Option<Block> {
 pub fn markdown_to_blocks(text: &str, off: Off) -> Vec<Block> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let _file = FileRules::set(off.file);
     md_blocks(&lines, off, None)
 }
+
+thread_local! { static FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+/// While a whole file is read (`Off::file`), its own rules: `~x~` is the text
+/// itself (Obsidian, Typora and GitHub never read it as an underline, which a
+/// paste from Feishu means by it). Restores the previous setting when dropped.
+struct FileRules(bool);
+impl FileRules {
+    fn set(on: bool) -> Self { FileRules(FILE.with(|f| f.replace(on))) }
+}
+impl Drop for FileRules { fn drop(&mut self) { FILE.with(|f| f.set(self.0)) } }
 
 /// `markdown_to_blocks`, and the lines (`[start, end)` of `text` split at
 /// `\n`, CRs removed) each top-level block was read from.
@@ -800,6 +811,7 @@ pub fn markdown_to_blocks_with_lines(text: &str, off: Off) -> (Vec<Block>, Vec<(
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
     let mut spans = vec![];
+    let _file = FileRules::set(off.file);
     let blocks = md_blocks(&lines, off, Some(&mut spans));
     (blocks, spans)
 }
@@ -852,6 +864,7 @@ pub fn has_math(text: &str) -> bool {
 
 /// Runs of tabs become one space.
 fn tabs(s: &str) -> String {
+    if !s.contains('\t') { return s.to_string() }
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if c != '\t' {
@@ -942,9 +955,18 @@ fn list_item(line: &str) -> Option<(Marker, usize, &str)> {
     Some((marker, ind + mlen + usize::from(!tight), content))
 }
 
+/// `---`, `***` or `___`, or four or five `-`, spaces anywhere. Asked of every line, so it
+/// looks without building a string.
 fn divider(line: &str) -> bool {
-    let t: String = line.trim().chars().filter(|c| *c != ' ').collect();
-    matches!(t.as_str(), "---" | "***" | "___") || (t.len() > 3 && t.len() < 6 && t.chars().all(|c| c == '-'))
+    let mut chars = line.trim().chars().filter(|c| *c != ' ');
+    let Some(first) = chars.next() else { return false };
+    if !matches!(first, '-' | '*' | '_') { return false }
+    let mut n = 1;
+    for c in chars {
+        if c != first || n == 5 { return false }
+        n += 1;
+    }
+    n == 3 || (first == '-' && n > 3)
 }
 
 fn fence(line: &str) -> Option<(char, usize, &str)> {
@@ -1046,7 +1068,10 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 code.push(dedent(lines[j], ind));
                 j += 1;
             }
-            let lang = crate::lang::resolve(info.split_whitespace().next().unwrap_or("")).to_string();
+            // A file's fence keeps its label as written when it names no language we know
+            // (`dataview`, `query`, a plugin's): guessing one would rewrite it on the next save.
+            let word = info.split_whitespace().next().unwrap_or("");
+            let lang = if off.file { crate::lang::from_token(word) } else { crate::lang::resolve(word).to_string() };
             out.push(Block::new(BlockKind::Code { lang, caption: None, wrap: false, show_code: false }, RichText::plain(code.join("\n"))));
             i = j + 1;
             last_list = false;
@@ -1072,16 +1097,23 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                 if indent_of(l) <= ind {
                     break;
                 }
-                sub.push(dedent(l, col.min(indent_of(l))));
+                sub.push(l);
                 j += 1;
             }
+            // Set back by the least indented of them, not the marker's width: a child written four
+            // spaces in (as the writer does, and Obsidian under `- `) is not words starting with spaces.
+            let base = sub.iter().filter(|l| !l.trim().is_empty()).map(|l| indent_of(l)).min().unwrap_or(col).min(col.max(4));
+            let sub: Vec<&str> = sub.into_iter().map(|l| dedent(l, base)).collect();
             let (kind, text) = match todo_prefix(content) {
                 Some((done, rest)) => (BlockKind::Todo { done }, rest),
                 None => match marker {
                     Marker::Bullet => (BlockKind::Bullet, content),
                     Marker::Ordered(n) => {
-                        let cont = last_list && matches!(out.last().map(|b| &b.kind), Some(BlockKind::Ordered { .. }));
-                        (BlockKind::Ordered { seq: (!cont && n != 1).then_some(n) }, content)
+                        let after = matches!(out.last().map(|b| &b.kind), Some(BlockKind::Ordered { .. }));
+                        let cont = last_list && after;
+                        // A list set apart from the one before it starts again, at 1 too: left
+                        // to count on, it would go on from the other (`3.` written back).
+                        (BlockKind::Ordered { seq: (!cont && (n != 1 || after)).then_some(n) }, content)
                     }
                 },
             };
@@ -1099,7 +1131,8 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         // `＃` as typed with a Chinese input method counts too.
         let hashes = body.chars().take_while(|&c| c == '#' || c == '＃').count();
         let hlen: usize = body.chars().take(hashes).map(char::len_utf8).sum();
-        if (1..=9).contains(&hashes) && body[hlen..].starts_with([' ', '\t']) {
+        // A file's headings go to six levels, as anywhere Markdown is read: `####### x` is words there.
+        if (1..=if off.file { 6 } else { 9 }).contains(&hashes) && body[hlen..].starts_with([' ', '\t']) {
             let t = body[hlen..].trim().trim_end_matches(['#', '＃']).trim_end();
             out.push(Block::new(BlockKind::Heading { level: hashes as u8, seq_auto: false }, md_inline(t)));
             i += 1;
@@ -1113,7 +1146,16 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         if quote_line(body).is_some() && !off.quote {
             let mut sub = vec![];
             while i < lines.len() {
-                let Some(r) = quote_line(lines[i].trim()) else { break };
+                let Some(r) = quote_line(lines[i].trim()) else {
+                    // In a file, a line going on from a quote's words without `>` is still the quote's (CommonMark's lazy line).
+                    let l = lines[i];
+                    let lazy = off.file && sub.last().is_some_and(|s: &&str| !s.trim().is_empty()) && !l.trim().is_empty() && list_item(l).is_none()
+                        && fence(l).is_none() && !divider(l) && !l.trim_start().starts_with(['#', '|']) && indent_of(l) < 4;
+                    if !lazy { break }
+                    sub.push(l.trim());
+                    i += 1;
+                    continue;
+                };
                 sub.push(r);
                 i += 1;
             }
@@ -1209,7 +1251,7 @@ fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
     } else {
         // Our export: `> 💡 body`, first line only. Colours aren't exported: a new callout's.
         let (e, body) = first.split_once(' ')?;
-        if !crate::emoji::TSV.lines().any(|l| l.split('\t').nth(2) == Some(e)) { return None; }
+        if !crate::emoji::is_emoji(e) { return None; }
         let mut rest = lines.to_vec();
         rest[0] = body;
         (e.to_string(), "orange", None, rest, None)
@@ -1307,7 +1349,7 @@ fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
         })
         .collect();
     let col_widths = pipe_table_widths(&rows, ncols);
-    let mut t = Table { col_widths, header_rows: 1, header_col: false, rows };
+    let mut t = Table { col_widths, header_rows: 1, header_col: false, caption: None, rows };
     t.repair();
     Some((Block::new(BlockKind::Table(t), RichText::default()), n))
 }
@@ -1573,7 +1615,7 @@ pub fn md_inline(s: &str) -> RichText {
                 ('*' | '_', 2) => Some(|m| m.bold = true),
                 ('*' | '_', 1) => Some(|m| m.italic = true),
                 ('~', 2) => Some(|m| m.strike = true),
-                ('~', 1) => Some(|m| m.underline = true),
+                ('~', 1) if !FILE.with(|f| f.get()) => Some(|m| m.underline = true),
                 _ => None,
             };
             let bounded = c == '_' || (c == '~' && n == 1);
@@ -1724,6 +1766,20 @@ fn cjk_link_at(s: &str) -> Option<(&str, &str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::html_to_blocks;
+
+    #[test]
+    fn divider_as_before() {
+        // The rule `divider` had when it built a string per line.
+        let old = |line: &str| {
+            let t: String = line.trim().chars().filter(|c| *c != ' ').collect();
+            matches!(t.as_str(), "---" | "***" | "___") || (t.len() > 3 && t.len() < 6 && t.chars().all(|c| c == '-'))
+        };
+        for line in ["---", "***", "___", "----", "-----", "------", "- - -", " * * * ", "__", "--", "-", "", "  ", "****", "____",
+                     "-*-", "--- x", "—", "-\t--", "\t---\t", "- -- --", "──", "***_", "_ _ _ _"] {
+            assert_eq!(super::divider(line), old(line), "{line:?}");
+        }
+        assert!(crate::emoji::is_emoji("💡") && !crate::emoji::is_emoji("x") && !crate::emoji::is_emoji(""));
+    }
     use crate::docxml;
     use crate::model::{Document, RichText};
 

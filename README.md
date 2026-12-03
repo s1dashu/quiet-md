@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a>
+  English · <a href="README.zh-CN.md">简体中文</a> · <a href="docs/readme/README.zh-TW.md">繁體中文</a> · <a href="docs/readme/README.ja.md">日本語</a> · <a href="docs/readme/README.ko.md">한국어</a> · <a href="docs/readme/README.es.md">Español</a> · <a href="docs/readme/README.fr.md">Français</a>
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@
 </p>
 
 > [!NOTE]
-> Quiet is in **beta** and changing quickly. If you hit a bug or have an idea, please [open an issue](https://github.com/s1dashu/quiet-md/issues) — or better, send a pull request.
+> Quiet is in **beta** and changing quickly. If you hit a bug or have an idea, please [open an issue](https://github.com/s1dashu/quiet-md/issues). For now we prefer issues over pull requests: our bandwidth for reviewing PRs is limited.
 
 ## Why Quiet
 
@@ -57,7 +57,7 @@
   <img src="docs/images/readme-write.webp" width="100%" alt="A long note open in Quiet, with headings, inline math and a table of ion concentrations.">
 </p>
 
-Headings, lists, to-dos, quotes, callouts, columns, tables with merged cells, code with syntax highlighting, LaTeX math, images, files and covers. Markdown shortcuts work as you type, and the `/` menu has everything else. Mention another note to link it; the other note lists its backlinks. Databases keep records with select, date, number, formula, lookup and link fields, in views you filter, sort and group; each cell of a Notes column is a real note. The … menu has Focus Mode, Typewriter Mode and Paragraph Focus, and View › Zoom In enlarges the text alone.
+Headings, lists, to-dos, quotes, callouts, columns, tables with merged cells, code with syntax highlighting, LaTeX math, images, files and covers. Markdown shortcuts work as you type, and the `/` menu has everything else. Mention another note to link it; the other note lists its backlinks. Databases keep records with select, date, number, formula, lookup and link fields, in views you filter, sort and group; each cell of a Notes column is a real note. The … menu has Focus Mode and Typewriter Mode, ⌘⇧F turns on Paragraph Focus, and View › Zoom In enlarges the text alone.
 
 ### Draw
 
@@ -173,7 +173,7 @@ A 120 Hz display gives each frame 8.3 ms. Even at P95 on a million-character doc
 
 ## Contributors
 
-Thanks to everyone who has helped build Quiet. Issues and pull requests are welcome: building, testing and code conventions are in [CONTRIBUTING.md](CONTRIBUTING.md).
+Thanks to everyone who has helped build Quiet. Issues are welcome; for now we prefer them over pull requests. Building, testing and code conventions are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
@@ -185,15 +185,16 @@ WeChat users can scan the code below to join our user group. A Discord server is
 
 ## Recent updates
 
-- **0.2.0** (Nov 28): a simpler interface built on one design system, databases for everyone, three writing modes and a command line your AI agent can use.
-  - **Folders are the top level**: there is no separate Home page any more. The sidebar groups top-level folders under headings that fold, and each heading's … menu has Manage, Show in Finder and Remove from sidebar. Add Folder uses a folder where it is. My documents and Files on this computer are gone: a Markdown file opened on its own gets a window of its own, and folders you opened before become top-level folders. Drag a page or folder into another top-level folder, or use Move To; its pictures, links and version history go with it, and it can be undone. Favorites fold into Pinned.
-  - **One design system**: menus, buttons, dialogs, switches, tooltips and scrollbars are one set of components after shadcn/ui, with continuous (squircle) corners on macOS, a thin ring and soft shadow around popovers, one shadow scale and Nucleo icons throughout. Menus that don't fit scroll, and moving toward a submenu no longer lights the rows you cross. The header reads + · Search · … on every page (+ · View · Search · … on folders), and the breadcrumbs line up with the window buttons by the height of their capitals.
-  - **Databases**: make one from the New menu, the `/` menu or a CSV file. Fields include text, single and multiple select, date, number, formula, lookup and link; views filter, sort, group and colour rows by rule, with a Fit to content row height. Each cell of a Notes column is a real note in your library.
-  - **Writing modes**, in the document's … menu: Focus Mode (⌘.) leaves the document alone in its window; Typewriter Mode (⌘⇧T) keeps the line you are writing in the middle; Paragraph Focus (⌘⇧F) keeps the current paragraph clear and fades the rest. View › Zoom In / Out (⌘+ / ⌘−) scales the note's text alone, headings, tables, code and equations with it.
-  - **Command line and agents**: the new `quiet` tool lists, searches, reads and edits notes and databases from a terminal, adds and removes sidebar folders, and opens a document at a given block. Settings › Agent Connector sets up Claude Code, Codex and other agents with one command; `quiet` ships with the app and joins your PATH (Install Command on macOS, the installer on Windows).
-  - **Clearer dark mode**: links, text colours, highlights, reminder dates, countdowns and button labels all reach readable contrast; the sidebar is brighter, and ⌃⌘D switches between dark and light.
-  - **Also new**: child pages are back; pasting from Word, browsers or Feishu keeps its formatting on Windows and Linux; import SiYuan workspaces, with SiYuan, Obsidian, Typora and Markdown folders under one Import from Another App…; the Trash empties itself after 1 to 30 days; any shortcut can be cleared; Open in New Window follows the main window's size and sidebar; renaming or moving a folder shows at once while the files follow in the background; first launch opens straight into Documents › Quiet Notes and the regrouped guides, with example Markdown, board and database files; anonymous daily usage counts, which you can turn off in Settings › General.
-  - **Library format**: opening a library upgrades it to FORMAT 6, after which 0.1.14 and earlier can't open it. Libraries in iCloud and other synced folders are not upgraded for now.
+- **0.2.1** (Dec 1): the app is now called Quiet, large libraries use far less memory and feel smoother, and many fixes for what people reported after 0.2.0.
+  - **Now called Quiet**: Quiet.app on macOS; quiet.md is the website. The in-app update replaces the old quiet.md.app with Quiet.app and moves the old copy to the Trash; on Windows the shortcuts are renamed and the install folder stays. Libraries, settings and the `quiet` command line are unchanged.
+  - **Lighter and smoother**: a 15,000-note library in two windows takes about 330 MB instead of about 935 MB. The CPU is no longer kept busy when idle, a folder page draws only the rows in view, and hovering folder cards, opening pages, switching windows and opening large databases are all faster.
+  - **Editing**: drag from the page's left or right margin to select several blocks; hold ⌘ and scroll, or pinch on the trackpad, to zoom the note's text (Ctrl+wheel on Windows and Linux); the `/` menu filters while an input method is still composing and reads labels in pinyin, so `/biao` finds 表格 (Table).
+  - **Copy and paste**: copies carry formatting on all three platforms, for Feishu, Word and browsers; a picture copied on its own pastes straight into chat inputs such as Doubao, WorkBuddy, WeChat and Feishu.
+  - **Markdown**: footnotes and callouts such as `> [!tip]` show and are saved as they were; Obsidian pictures with `|width` show; column widths set in a Markdown table survive reopening; Obsidian-style files no longer gain blank lines.
+  - **Folders and sidebar**: Pinned items and top-level folders can be reordered by dragging; titles sort the way the Finder lists names ("Chapter 2" before "Chapter 10"); opening an item no longer reorders the list; folders made or emptied in the Finder show up; folders have Open in New Window.
+  - **Security**: links open only in a browser, mail or VS Code; table attachments open only when they are files of the library, and runnable ones (apps, scripts, installers) are shown in the file manager instead.
+  - **Also fixed**: a version is saved before another program rewrites a document (#488); emptying text while an input method is composing no longer crashes (#505); a table nobody resized fills the text column (#485).
+- **0.2.0** (Nov 28): folders became the top level, with no separate Home; one design system after shadcn/ui; databases for everyone; Focus, Typewriter and Paragraph Focus writing modes; the `quiet` command line for AI agents; clearer dark mode; libraries upgrade to FORMAT 6.
 - **0.1.14** (Nov 22): regular-expression find and replace; Obsidian `[[wikilinks]]` open their note; Turkish and right-to-left Arabic interfaces; choose interface and document fonts; clean up unused images and files; faster search and bulk delete in large libraries.
 - **0.1.13** (Nov 17): boards, a whiteboard ported from Excalidraw, inside a note or as a `.excalidraw` file; version history for every note; French and Arabic interfaces; Copy as Markdown; pasted web images are saved into the library.
 - **0.1.12** (Nov 14): drag files from Finder straight into sidebar folders; squircle Home cards; Open in Finder; a minimum window width that keeps room for the note.

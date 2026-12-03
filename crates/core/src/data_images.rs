@@ -40,7 +40,13 @@ pub fn absorb(blocks: &mut [Block], root: &Path) -> usize {
         // The library's asset folder for its layout (`.assets`, or `assets` before real folders).
         let dir = crate::store::Store::assets_in(root);
         let path = dir.join(&name);
-        if !path.fs_is_file() && (crate::vfs::create_dir_all(&dir).is_err() || crate::vfs::write(&path, &bytes).is_err()) {
+        if crate::vfs::create_dir_all(&dir).is_err() || !dir.fs_symlink_metadata().is_ok_and(|m| m.is_dir()) { continue; }
+        let ready = match path.fs_symlink_metadata() {
+            Ok(m) => m.is_file(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::store::write_atomic(&path, &bytes).is_ok(),
+            _ => false,
+        };
+        if !ready {
             continue;
         }
         *src = format!("{}/{name}", dir.file_name().unwrap_or_default().to_string_lossy());
@@ -90,6 +96,11 @@ fn sniff(b: &[u8]) -> Option<&'static str> {
         [b'B', b'M', ..] => Some("bmp"),
         _ => None,
     }
+}
+
+/// The MIME type of an image by its magic bytes (`sniff`).
+pub fn image_mime(b: &[u8]) -> Option<&'static str> {
+    Some(match sniff(b)? { "png" => "image/png", "jpg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => "image/bmp" })
 }
 
 /// FNV-1a, 64 bit: a short, stable name for the payload. A collision only
@@ -164,13 +175,38 @@ mod tests {
         crate::vfs::remove_dir_all(&root).unwrap();
     }
 
+    /// A link where the asset folder or the file would be is not written through.
+    #[cfg(unix)]
+    #[test]
+    fn links_in_the_asset_folder_are_not_written_through() {
+        let tmp = crate::vfs::temp_dir().join(format!("quiet-b64-{}", uuid::Uuid::new_v4()));
+        let (root, outside) = (tmp.join("lib"), tmp.join("outside"));
+        crate::vfs::create_dir_all(&root).unwrap();
+        crate::vfs::create_dir_all(&outside).unwrap();
+        let bytes = b"\x89PNG\r\n\x1a\nlinked";
+        // The folder a link elsewhere.
+        std::os::unix::fs::symlink(&outside, root.join(".assets")).unwrap();
+        let mut blocks = vec![image_block(&png(bytes))];
+        assert_eq!(absorb(&mut blocks, &root), 0);
+        assert!(src_of(&blocks[0]).starts_with("data:"), "left inline");
+        assert_eq!(crate::vfs::read_dir(&outside).unwrap().count(), 0, "nothing written elsewhere");
+        // The file a link (to nothing yet) elsewhere.
+        crate::vfs::remove_file(root.join(".assets")).unwrap();
+        crate::vfs::create_dir_all(root.join(".assets")).unwrap();
+        let name = format!("b64-{:016x}.png", hash(bytes));
+        std::os::unix::fs::symlink(outside.join("planted.png"), root.join(".assets").join(&name)).unwrap();
+        assert_eq!(absorb(&mut blocks, &root), 0);
+        assert!(!outside.join("planted.png").fs_exists(), "not written through the link");
+        crate::vfs::remove_dir_all(&tmp).unwrap();
+    }
+
     #[test]
     fn images_inside_a_table_are_absorbed() {
         let root = crate::vfs::temp_dir().join(format!("quiet-b64-{}", uuid::Uuid::new_v4()));
         crate::vfs::create_dir_all(root.join("assets")).unwrap();
         let mut cell = crate::model::TableCell::empty();
         cell.blocks = vec![image_block(&png(b"\x89PNG\r\n\x1a\nin a cell"))];
-        let table = crate::model::Table { col_widths: vec![100.], header_rows: 0, header_col: false, rows: vec![vec![cell]] };
+        let table = crate::model::Table { col_widths: vec![100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![cell]] };
         let mut blocks = vec![Block::new(BlockKind::Table(table), Default::default())];
         assert_eq!(absorb(&mut blocks, &root), 1);
         crate::vfs::remove_dir_all(&root).unwrap();

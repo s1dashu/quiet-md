@@ -1,5 +1,7 @@
 # Editor performance benchmarks
 
+Launch, opening, typing and scrolling for any build (shipped binaries included) are measured with [tools/perf/launch](../tools/perf/launch/README.md); the 0.1.14 and 0.2.1 baseline is in [performance/baseline-0.1.14-0.2.1.md](performance/baseline-0.1.14-0.2.1.md).
+
 The README reports results from this procedure. Use the same scripts to reproduce it on your own machine.
 
 ## Environment

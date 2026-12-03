@@ -24,38 +24,38 @@ source = work / "source"
 (source / "Inbox" / "Start.md").write_text("# Start\n\nstart\n")
 run_dir = work / "run"
 script = work / "script.txt"
-# Window points at 1000 wide: the 「…」 at 904,24; its menu hangs right-aligned under it, 页宽设置
-# at y 48–80 and 阅读模式 at 80–112 (x 668–916); the submenu opens to the left of x 664.
+# Window points at 1000 wide: the 「…」 at 976,24; its menu hangs right-aligned under it, 页宽设置
+# at y 48–80 and 阅读模式 at 80–112 (x 740–988); the submenu opens to the left of x 736.
 script.write_text("""resize 1000 760
 wait 2000
 row Start
 wait 600
 move 600 700
 wait 200
-click 904 24
+click 976 24
 wait 500
-move 870 64
-move 860 64
+move 942 64
+move 932 64
 wait 400
 shot open
-move 809 75
-move 775 83
-move 700 100
-move 655 110
+move 881 75
+move 847 83
+move 772 100
+move 727 110
 wait 500
 shot across
-move 760 70
-move 860 64
+move 832 70
+move 932 64
 wait 400
-move 860 84
-move 860 96
+move 932 84
+move 932 96
 wait 400
 shot down
-move 860 64
+move 932 64
 wait 400
-move 809 75
-move 775 83
-move 720 96
+move 881 75
+move 847 83
+move 792 96
 wait 600
 shot stopped
 """)
@@ -64,7 +64,7 @@ assert subprocess.run([sys.executable, str(here / "run.py"), str(script), str(so
 
 def lit(name, y):
     """Whether the menu row at window y (its left padding, at 2x) has a fill."""
-    r, g, b = Image.open(run_dir / f"{name}.png").convert("RGB").getpixel((1350, y * 2))
+    r, g, b = Image.open(run_dir / f"{name}.png").convert("RGB").getpixel((1494, y * 2))
     return max(r, g, b) < 252
 
 

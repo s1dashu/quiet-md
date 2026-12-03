@@ -8,6 +8,9 @@ use super::style::*;
 use super::*;
 use crate::ui::ui_text;
 
+/// How far the sort's arrow (`arrow-right`) turns: down for descending, up for ascending.
+pub(crate) fn sort_turn(desc: bool) -> f32 { if desc { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 } }
+
 /// The columns of a view as laid out: ids, widths, left edges (the gutter at 0).
 pub(crate) struct Cols {
     pub ids: Vec<FieldId>,
@@ -472,7 +475,8 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                         })))
                     .into_any_element()
             })
-            .when_some(sorted, |d, desc| d.child(icon(if desc { "caret-down" } else { "caret-up" }, 12., Theme::primary())))
+            // the sort's direction as an arrow (as Supabase's head), never a chevron: beside the ▾ that opens the menu a ∨ read as two
+            .when_some(sorted, |d, desc| d.child(icon("arrow-right", 12., Theme::primary()).flex_none().with_transformation(Transformation::rotate(radians(sort_turn(desc))))))
             .child(div().id(("tb-hdr-menu", fid)).relative().flex_none().flex().items_center().justify_center().size(px(18.)).rounded(px(4.)).cursor_pointer()
                 .child(v.anchor(format!("tb-hdr-menu-{fid}")))
                 .hover(|s| s.bg(Theme::fill_hover_strong())).when(!on, |d| d.invisible().group_hover("tb-hdr", |s| s.visible()))
@@ -491,11 +495,11 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 // a double click edits the name in place (the type's icon opens the field's settings)
                 // (the name's box keeps the focus: the press must not reach the view's own track_focus)
                 if ev.click_count >= 2 { v.drag = None; v.col_sel = vec![fid]; v.begin_rename(Rename::Field(fid), window, cx); window.prevent_default(); return; }
-                // ⇧: every column from the last picked one to this; ⌘: this one in or out
-                if ev.modifiers.shift || ev.modifiers.platform {
+                // ⇧: every column from the last picked one to this; ⌘ (Ctrl off the Mac): this one in or out
+                if ev.modifiers.shift || crate::shortcuts::secondary(&ev.modifiers) {
                     v.sel = None;
                     v.rows_sel.clear();
-                    if ev.modifiers.platform { if let Some(i) = v.col_sel.iter().position(|f| *f == fid) { v.col_sel.remove(i); } else { v.col_sel.push(fid); } }
+                    if crate::shortcuts::secondary(&ev.modifiers) { if let Some(i) = v.col_sel.iter().position(|f| *f == fid) { v.col_sel.remove(i); } else { v.col_sel.push(fid); } }
                     else if let Some(from) = v.col_sel.last().copied() {
                         let order = { let st = v.state.read(cx); st.doc.base.table(v.table).and_then(|t| t.view(v.view).map(|view| t.visible_fields(view).iter().map(|f| f.id).collect::<Vec<_>>())).unwrap_or_default() };
                         if let (Some(a), Some(b)) = (order.iter().position(|f| *f == from), order.iter().position(|f| *f == fid)) {
@@ -713,9 +717,9 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                         .child(div().w_full().h(px(row_h.min(one_line_h()) - 1.)).flex().items_center().when(row_h > one_line_h(), |d| d.h_full().items_start().py(px(10.)))
                             // a taller row shows whole lines only, the rest cut at a line's end (not halfway through the next)
                             .child(div().w_full().when(row_h > one_line_h(), |d| d.max_h(px(((row_h - 20.) / 20.).floor() * 20.)).overflow_hidden()).child(content)))
-                        .when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(&crate::settings::label("⌘ + 点击"))) })
+                        .when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(crate::shortcuts::keys(crate::settings::text("⌘ + 点击")))) })
                         .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
-                            if ev.modifiers.platform && let Some(url) = &link { crate::editor::open_link(cx, url); return; }
+                            if crate::shortcuts::secondary(&ev.modifiers) && let Some(url) = &link { if !crate::editor::open_link(cx, url) { cx.emit(super::TableEvent::Toast(crate::editor::link_not_opened())); } return; }
                             if v.editing == Some(id) { return; }
                             v.commit_edit(true, window, cx);
                             window.focus(&v.focus, cx);
@@ -862,7 +866,9 @@ fn scrollbars(v: &TableView, max_x: f32, max_y: f32, size_: Size<f32>, (lx, ly):
             .into_any_element());
     }
     // drawn as the shared ScrollArea's (`design::scroll::Thumb`): its width, inset, colour and tones,
-    // shown while the pointer is over the grid, a thumb is held or it scrolls, fading out after
+    // the one down shown while the pointer is over the grid, a thumb is held or it scrolls, fading out
+    // after; the one across always, while the columns are wider than their room (as Feishu's: a mouse
+    // wheel on Windows scrolls only down, and a bar that waited for the pointer was never found)
     let thumbs = v.bar_thumbs.clone();
     let (sx, sy) = (v.scroll.x, v.scroll.y);
     let held = match v.drag { Some(Drag::Thumb { across, .. }) => Some(across), _ => None };
@@ -876,7 +882,7 @@ fn scrollbars(v: &TableView, max_x: f32, max_y: f32, size_: Size<f32>, (lx, ly):
         if let Some((left, len, _)) = across {
             let thumb = Bounds::new(point(b.left() + px(left), b.bottom() - px(PAD + THUMB)), size(px(len), px(THUMB)));
             let zone = Bounds::new(point(b.left() + px(left), b.bottom() - px(BAR)), size(px(len), px(BAR)));
-            thumbs[1].paint(thumb, zone, over || held.is_some(), held == Some(true), sx, window, cx);
+            thumbs[1].paint(thumb, zone, true, held == Some(true), sx, window, cx);
         }
     }).absolute().inset_0().into_any_element());
     out

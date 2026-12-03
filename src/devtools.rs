@@ -17,6 +17,7 @@
 //!   window <n> (the steps after it play in the n-th window, 0 the main one, in the order they opened) |
 //!   windows <n> (that many windows are open; else the run ends with exit code 3) |
 //!   caret (logs `caret <y> of <height> at <top>`: the caret line's middle on the page, the page's top in the window) |
+//!   sel [label] (logs the caret's unit, offset, x/y on the page, goal column and the text after it) |
 //!   showing <title> (the document or folder page in front has that title; else the run ends with exit code 3) |
 //!   frame (logs `frame <w> <h> sidebar <open> <width>`: the window's size and its sidebar) |
 //!   url <quietmd://…> | url @<file> (a link handed over as `quiet open` hands one, or the one in that file; logs the block selected after it) |
@@ -51,6 +52,20 @@ fn fps() -> f64 {
 /// A script drives this run: other apps, dialogs and the updater stay out of it.
 pub fn scripted() -> bool { std::env::var_os("FDL_SCRIPT").is_some() || crate::selftest::active() }
 
+/// Before any window opens in a script: windows stay off screen where they open (`native`).
+pub fn before_windows() {
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("FDL_SCRIPT").is_some() && std::env::var_os("FDL_NOPARK").is_none() { native::keep_windows_off_screen(); }
+}
+
+/// Hide the pointer until it moves, as typing does, except in a script: that pointer is the user's,
+/// on whatever they are doing (`setHiddenUntilMouseMoves` is the whole system's).
+pub fn hide_cursor(cx: &mut App) { if !scripted() { cx.hide_cursor_until_mouse_moves(); } }
+
+/// A scripted window opens parked (`parked`): what it would be fitted to or cascaded from
+/// (another display's size) doesn't apply.
+pub fn parks() -> bool { std::env::var_os("FDL_SCRIPT").is_some() && std::env::var_os("FDL_NOPARK").is_none() }
+
 /// Time spent in the editor's `render` during the last benched frame.
 pub static RENDER_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -67,6 +82,11 @@ static DRAG_AT: Mutex<(f32, f32)> = Mutex::new((0., 0.));
 static ORIGIN: Mutex<(f32, f32)> = Mutex::new((0., 0.));
 /// Modifier keys held for the mouse steps that follow (`mods shift cmd` / `mods none`), as NSEvent flags.
 static MODS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `mods` as GPUI's modifiers, for the steps dispatched as GPUI events (`wheel`, `pinch`).
+fn held() -> Modifiers {
+    let m = MODS.load(std::sync::atomic::Ordering::Relaxed);
+    Modifiers { shift: m & 1 << 17 != 0, control: m & 1 << 18 != 0, alt: m & 1 << 19 != 0, platform: m & 1 << 20 != 0, function: false }
+}
 
 /// The scripted answer to the next open / save dialog, if any.
 /// Files a script is dragging over the window (`filedrag`), as the Finder would.
@@ -98,12 +118,37 @@ type Frames = std::sync::mpsc::Sender<(f64, usize, usize, Vec<u8>)>;
 thread_local! { static RECORDING: std::cell::RefCell<Option<(Instant, Frames)>> = const { std::cell::RefCell::new(None) }; }
 static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A scripted window's options with it opening where `park` puts it first: past the right
+/// edge of the rightmost display, a sliver showing. It never shows at the remembered spot
+/// (mid-screen) while it waits to be parked. `park` still tries the other spots after.
+#[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+pub fn parked(mut options: WindowOptions, cx: &App) -> WindowOptions {
+    let _ = cx;
+    if std::env::var_os("FDL_SCRIPT").is_none() || std::env::var_os("FDL_NOPARK").is_some() { return options }
+    #[cfg(target_os = "macos")]
+    {
+        let size = match options.window_bounds { Some(WindowBounds::Windowed(b)) => b.size, _ => gpui::size(px(1280.), px(800.)) };
+        // GPUI's displays all start at 0,0: the screens' own frames say which edge is outer.
+        if let Some((display, x, y)) = native::open_spot(f32::from(size.width) as f64, f32::from(size.height) as f64) {
+            // Measured from that display's own top-left corner (main_window_options).
+            options.window_bounds = Some(WindowBounds::Windowed(Bounds { origin: point(px(x as f32), px(y as f32)), size }));
+            options.display_id = Some(DisplayId::new(display));
+        }
+    }
+    options
+}
+
 /// Move a scripted window off screen where it still renders (unless `FDL_NOPARK`).
 async fn park(ns_view: usize, cx: &mut AsyncApp) {
     let _ = ns_view;
     cx.background_executor().timer(Duration::from_millis(800)).await;
     #[cfg(target_os = "macos")]
     if std::env::var_os("FDL_NOPARK").is_none() {
+        // Opened parked already (`parked`): kept where it is when it renders there. Moving it
+        // again had AppKit pull it onto the screen's edge, over the user's windows, for a moment.
+        native::float(ns_view);
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        if native::is_visible(ns_view) && native::off_screen(ns_view) { return }
         for origin in native::park_candidates(ns_view) {
             native::place(ns_view, origin);
             cx.background_executor().timer(Duration::from_millis(250)).await;
@@ -292,6 +337,15 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     continue
                 }
                 // `caret`: logs where the caret's line sits on the page (`caret <y> of <height>`).
+                // `sel`: logs the caret's unit, offset, place and goal column (`sel <label> unit …`).
+                "sel" => {
+                    let at = handle.update(cx, |root, _, cx| {
+                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        Some(ws.read(cx).editor.as_ref()?.read(cx).sel_probe())
+                    }).ok().flatten();
+                    eprintln!("devtools: sel {} {}", rest.trim(), at.unwrap_or_else(|| "none".into()));
+                    continue
+                }
                 "caret" => {
                     let at = handle.update(cx, |root, _, cx| {
                         let ws = root.downcast::<crate::app::Workspace>().ok()?;
@@ -744,6 +798,26 @@ mod native {
     use objc::runtime::Object;
     use objc::{class, msg_send, sel, sel_impl};
 
+    /// Scripted windows stay where they are put: AppKit pulls a titled window ordered in mostly off
+    /// screen back onto the nearest display, with its opening animation, so each launch showed over
+    /// the user's windows until `park` moved it out again. GPUI's window class gets
+    /// `constrainFrameRect:toScreen:` that keeps the frame, and no animation. Scripts only.
+    pub fn keep_windows_off_screen() {
+        use objc::runtime::{Class, Sel, class_addMethod};
+        extern "C" fn keep(_: &Object, _: Sel, frame: CGRect, _: *mut Object) -> CGRect { frame }
+        extern "C" fn no_animation(_: &Object, _: Sel) -> isize { 2 } // NSWindowAnimationBehaviorNone
+        unsafe {
+            for name in ["GPUIWindow", "GPUIPanel"] {
+                let Some(cls) = Class::get(name) else { continue };
+                let cls = cls as *const Class as *mut Class;
+                type Keep = extern "C" fn(&Object, Sel, CGRect, *mut Object) -> CGRect;
+                type NoAnimation = extern "C" fn(&Object, Sel) -> isize;
+                class_addMethod(cls, sel!(constrainFrameRect:toScreen:), std::mem::transmute::<Keep, objc::runtime::Imp>(keep), c"{CGRect={CGPoint=dd}{CGSize=dd}}@:{CGRect={CGPoint=dd}{CGSize=dd}}@".as_ptr());
+                class_addMethod(cls, sel!(animationBehavior), std::mem::transmute::<NoAnimation, objc::runtime::Imp>(no_animation), c"q@:".as_ptr());
+            }
+        }
+    }
+
     pub const MOVED: u64 = 5;
 
     /// `FDL_FRAMES`: keeps App Nap off the scripted (never active) app, as the user's own use
@@ -775,6 +849,30 @@ mod native {
     /// the windows on the main display. The caller tries them until one stays
     /// visible (a sliver behind the Dock counts as occluded).
     pub fn park_candidates(ns_view: usize) -> Vec<CGPoint> {
+        let w: CGRect = unsafe { let win: *mut Object = msg_send![ns_view as *mut Object, window]; msg_send![win, frame] };
+        spots(w.size.width, w.size.height).into_iter().map(|(_, o)| o).collect()
+    }
+
+    /// Where a scripted window of this size opens (the first of `park_candidates`):
+    /// the display's id and the top-left corner measured from that display's top-left.
+    pub fn open_spot(ww: f64, wh: f64) -> Option<(u64, f64, f64)> {
+        let (screen, o) = spots(ww, wh).into_iter().next()?;
+        unsafe {
+            let list: *mut Object = msg_send![class!(NSScreen), screens];
+            let sc: *mut Object = msg_send![list, objectAtIndex: screen];
+            let f: CGRect = msg_send![sc, frame];
+            let info: *mut Object = msg_send![sc, deviceDescription];
+            let key: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"NSScreenNumber".as_ptr()];
+            let number: *mut Object = msg_send![info, objectForKey: key];
+            if number.is_null() { return None }
+            let id: u32 = msg_send![number, unsignedIntValue];
+            // AppKit's y runs up from the main display's bottom; GPUI's down from the display's top.
+            Some((id as u64, o.x - f.origin.x, f.origin.y + f.size.height - (o.y + wh)))
+        }
+    }
+
+    /// `park_candidates` for a window of `ww` × `wh`, each with the index of its screen.
+    fn spots(ww: f64, wh: f64) -> Vec<(usize, CGPoint)> {
         use core_graphics::geometry::CGSize;
         const SLIVER: f64 = 24.;
         fn intersects(a: &CGRect, b: &CGRect) -> bool {
@@ -784,10 +882,6 @@ mod native {
                 && b.origin.y < a.origin.y + a.size.height
         }
         unsafe {
-            let view = ns_view as *mut Object;
-            let win: *mut Object = msg_send![view, window];
-            let w: CGRect = msg_send![win, frame];
-            let (ww, wh) = (w.size.width, w.size.height);
             let list: *mut Object = msg_send![class!(NSScreen), screens];
             let n: usize = msg_send![list, count];
             let screens: Vec<CGRect> = (0..n)
@@ -811,11 +905,11 @@ mod native {
                 ] {
                     let r = CGRect::new(&o, &CGSize::new(ww, wh));
                     if !screens.iter().enumerate().any(|(j, f)| j != i && intersects(&r, f)) {
-                        out.push(o);
+                        out.push((i, o));
                     }
                 }
             }
-            out.sort_by(|a, b| b.x.total_cmp(&a.x));
+            out.sort_by(|a, b| b.1.x.total_cmp(&a.1.x));
             out
         }
     }
@@ -834,14 +928,39 @@ mod native {
     }
 
     pub fn place(ns_view: usize, origin: CGPoint) {
+        float(ns_view);
+        unsafe {
+            let win: *mut Object = msg_send![ns_view as *mut Object, window];
+            let _: () = msg_send![win, setFrameOrigin: origin];
+        }
+    }
+
+    /// Floating, on every Space, out of the window cycle: a parked window keeps rendering when the
+    /// user is in another Space or a full-screen app.
+    pub fn float(ns_view: usize) {
         unsafe {
             let win: *mut Object = msg_send![ns_view as *mut Object, window];
             let _: () = msg_send![win, setLevel: 3isize]; // NSFloatingWindowLevel
-            // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary:
-            // stays visible (so it keeps rendering) when the user is in
-            // another Space or a full-screen app.
+            // canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary
             let _: () = msg_send![win, setCollectionBehavior: (1usize | 1 << 4 | 1 << 6 | 1 << 8)];
-            let _: () = msg_send![win, setFrameOrigin: origin];
+        }
+    }
+
+    /// Most of the window is past every display's edge (a sliver at most shows).
+    pub fn off_screen(ns_view: usize) -> bool {
+        unsafe {
+            let win: *mut Object = msg_send![ns_view as *mut Object, window];
+            let w: CGRect = msg_send![win, frame];
+            let list: *mut Object = msg_send![class!(NSScreen), screens];
+            let n: usize = msg_send![list, count];
+            let shown: f64 = (0..n).map(|i| {
+                let sc: *mut Object = msg_send![list, objectAtIndex: i];
+                let f: CGRect = msg_send![sc, frame];
+                let x = (w.origin.x + w.size.width).min(f.origin.x + f.size.width) - w.origin.x.max(f.origin.x);
+                let y = (w.origin.y + w.size.height).min(f.origin.y + f.size.height) - w.origin.y.max(f.origin.y);
+                x.max(0.) * y.max(0.)
+            }).sum();
+            shown < 0.1 * w.size.width * w.size.height
         }
     }
 
@@ -1085,7 +1204,9 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
             for k in rest.split_whitespace() {
                 match crate::shortcuts::parse_key(k) {
                     Ok(ks) => {
-                        let handled = window.dispatch_keystroke(ks, cx);
+                        let handled = window.dispatch_keystroke(ks.clone(), cx);
+                        // and let it go, as a keyboard does: a focused button clicks on the key's release (GPUI's)
+                        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: ks }), cx);
                         if std::env::var_os("FDL_TRACE").is_some() {
                             eprintln!("devtools: key {k} handled={handled} focused={:?}", window.focused(cx).is_some());
                         }
@@ -1156,6 +1277,7 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                     // An optional fourth number is a sideways component, as a
                     // trackpad swipe carries; positive reveals content on the right.
                     delta: ScrollDelta::Pixels(point(px(-n.get(3).copied().unwrap_or(0.)), px(-n[2]))),
+                    modifiers: held(),
                     ..Default::default()
                 };
                 window.dispatch_event(PlatformInput::Scroll(event), cx);
@@ -1164,7 +1286,7 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
         "pinch" => {
             let n = nums(rest);
             if n.len() >= 3 {
-                let event = PinchEvent { position: point(px(n[0]), px(n[1])), delta: n[2], ..Default::default() };
+                let event = PinchEvent { position: point(px(n[0]), px(n[1])), delta: n[2], modifiers: held(), ..Default::default() };
                 window.dispatch_event(PlatformInput::Pinch(event), cx);
             }
         }

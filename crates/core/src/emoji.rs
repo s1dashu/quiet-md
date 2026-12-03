@@ -11,3 +11,12 @@ pub fn by_id(id: &str) -> Option<&'static str> {
         (f.next()? == id).then(|| f.next()).flatten()
     })
 }
+
+/// Whether `s` is one of the table's emoji characters. A set made once: a Markdown file asks it
+/// for every quote (`> 💡 body`, a callout as exported), and scanning the table each time took
+/// half a second on a 100 MB file.
+pub fn is_emoji(s: &str) -> bool {
+    static SET: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
+        std::sync::LazyLock::new(|| TSV.lines().filter_map(|l| l.split('\t').nth(2)).collect());
+    SET.contains(s)
+}

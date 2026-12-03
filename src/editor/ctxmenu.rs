@@ -48,9 +48,15 @@ impl Panel {
     }
 }
 
-/// A submenu panel, hung at `top` beside the main one.
-fn sub_menu(id: &'static str, top: f32) -> Popover {
-    Popover::new(id).menu().submenu().absolute().left(px(MENU_W + SUB_DX)).top(px(top)).w(px(MENU_W))
+/// A submenu panel, to hang at `top` beside the main one (`hang_sub`).
+fn sub_menu(id: &'static str) -> Popover {
+    Popover::new(id).menu().submenu().w(px(MENU_W))
+}
+
+/// `sub` beside the main menu, its top at `top`: on the right, or on the left when the right
+/// has no room (Radix's collision handling, `design::beside`).
+fn hang_sub(top: f32, sub: Popover) -> AnyElement {
+    crate::design::beside_in(MENU_W, top, SUB_DX, sub)
 }
 
 fn item(id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>) -> MenuItem {
@@ -258,34 +264,34 @@ impl Editor {
 
         // The open submenu, hung beside the row that opened it.
         let sub_el: Option<AnyElement> = match (kind, sub) {
-            (CtxKind::Caret | CtxKind::Title, Some(CtxSub::Insert)) => Some(
-                sub_menu("ctx-insert-sub", insert_y)
+            (CtxKind::Caret | CtxKind::Title, Some(CtxSub::Insert)) => Some(hang_sub(
+                insert_y,
+                sub_menu("ctx-insert-sub")
                     .child(fire_row(cx, "ctx-ins-link", "link", crate::settings::text("链接"), k::Link))
                     .child(fire_row(cx, "ctx-ins-table", "table", crate::settings::text("表格"), k::InsertTable))
                     .child(fire_row(cx, "ctx-ins-divider", "divider", crate::settings::text("分隔线"), k::InsertDivider))
                     // A Markdown file can't keep a reminder.
-                    .when(!self.markdown, |m| m.child(fire_row(cx, "ctx-ins-reminder", "reminder", crate::settings::text("提醒"), k::InsertReminder)))
-                    .into_any_element(),
-            ),
+                    .when(!self.markdown, |m| m.child(fire_row(cx, "ctx-ins-reminder", "reminder", crate::settings::text("提醒"), k::InsertReminder))),
+            )),
             (CtxKind::Caret, Some(CtxSub::Turn)) => {
                 // 正文 through 标题 3, lists, 引用, 代码块: 标题 4–9 and 高亮块
                 // stay in the handle menu, which can hold a whole grid.
-                let mut m = sub_menu("ctx-turn-sub", turn_y);
+                let mut m = sub_menu("ctx-turn-sub");
                 for (i, it) in turn_items() {
                     let kind = (it.kind)();
                     m = m.child(act_row(cx, ("ctx-turn", i), it.icon, crate::settings::text(it.label), move |e, window, cx| {
                         e.turn(kind.clone(), false, window, cx);
                     }));
                 }
-                Some(m.into_any_element())
+                Some(hang_sub(turn_y, m))
             }
-            (CtxKind::Caret, Some(CtxSub::Align)) => Some(
-                sub_menu("ctx-align-sub", align_y)
+            (CtxKind::Caret, Some(CtxSub::Align)) => Some(hang_sub(
+                align_y,
+                sub_menu("ctx-align-sub")
                     .child(fire_row(cx, "ctx-al-left", "align-left", crate::settings::text("左对齐"), k::AlignLeft))
                     .child(fire_row(cx, "ctx-al-center", "align-center", crate::settings::text("居中对齐"), k::AlignCenter))
-                    .child(fire_row(cx, "ctx-al-right", "align-right", crate::settings::text("右对齐"), k::AlignRight))
-                    .into_any_element(),
-            ),
+                    .child(fire_row(cx, "ctx-al-right", "align-right", crate::settings::text("右对齐"), k::AlignRight)),
+            )),
             _ => None,
         };
 

@@ -2774,6 +2774,11 @@ impl Window {
         }
     }
 
+    /// quiet.md: the last frame's tab stops in tab order (a focus trap keeps to those it contains).
+    pub fn tab_stops(&mut self) -> Vec<FocusHandle> {
+        self.rendered_frame.tab_stops.ordered()
+    }
+
     /// Move focus to previous tab stop.
     pub fn focus_prev(&mut self, cx: &mut App) {
         if !self.focus_enabled {
@@ -7189,6 +7194,11 @@ impl Window {
     /// into its own Mission Control space. Only has an effect on macOS.
     pub fn toggle_simple_fullscreen(&self) {
         self.platform_window.toggle_simple_fullscreen();
+    }
+
+    /// quiet.md: whether the system input method may compose in this window (`PlatformWindow::set_ime_active`).
+    pub fn set_ime_active(&self, active: bool) {
+        self.platform_window.set_ime_active(active);
     }
 
     /// Updates the IME panel position suggestions for languages like japanese, chinese.

@@ -1032,9 +1032,9 @@ fn ids_union(w: &Walk, index: &rustc_hash::FxHashMap<BlockId, &Block>, ids: &[Bl
 impl R<'_> {
     /// A table on the drag card: cells and borders only (the page's table
     /// keeps its own bar and scroll state).
-    pub(super) fn ghost_table(&self, b: &Block, t: &Table, cx: &mut Context<Editor>) -> AnyElement {
+    pub(super) fn ghost_table(&self, b: &Block, t: &Table, avail: f32, cx: &mut Context<Editor>) -> AnyElement {
         let env = Env { cell: true, root: false, ..TOP };
-        let widths = self.ed.table_widths(b.id, t);
+        let widths = self.ed.table_widths(b.id, t, avail);
         let n = widths.len();
         let mut grid = div().grid().grid_col_widths(widths.clone()).w(px(widths.iter().sum()));
         for (r, c, cell) in t.cells() {

@@ -25,20 +25,24 @@ static PARAGRAPH_FOCUS: AtomicBool = AtomicBool::new(false);
 static PREFS: RwLock<Option<Preferences>> = RwLock::new(None);
 
 /// The active document theme draws blocks the 飞书 way (else Craft's).
-pub fn feishu() -> bool { FEISHU.load(Ordering::Relaxed) }
+pub fn feishu() -> bool {
+    #[cfg(test)]
+    if let Some(f) = crate::themes::test_base() { return f }
+    FEISHU.load(Ordering::Relaxed)
+}
 pub(crate) fn set_base(feishu: bool) { FEISHU.store(feishu, Ordering::Relaxed); }
 /// 界面语言, in the order Settings lists them (English first, then the two Chinese).
 /// `ALL` keeps the variants' order: `LANG` holds a variant's index in it. Chinese strings are the keys:
 /// other languages look them up in `l10n` and fall back to English.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Lang { En, Zh, ZhTw, Ja, Ko, Fr, Es, Ar, Tr }
+pub enum Lang { En, Zh, ZhTw, Ja, Ko, Fr, Es, Ar, Tr, Vi }
 
 impl Lang {
-    pub const ALL: [Lang; 9] = [Lang::En, Lang::Zh, Lang::ZhTw, Lang::Ja, Lang::Ko, Lang::Fr, Lang::Es, Lang::Ar, Lang::Tr];
+    pub const ALL: [Lang; 10] = [Lang::En, Lang::Zh, Lang::ZhTw, Lang::Ja, Lang::Ko, Lang::Fr, Lang::Es, Lang::Ar, Lang::Tr, Lang::Vi];
     /// The `language` preference value.
-    pub fn code(self) -> &'static str { match self { Lang::Zh => "zh", Lang::ZhTw => "zh-TW", Lang::En => "en", Lang::Ja => "ja", Lang::Ko => "ko", Lang::Fr => "fr", Lang::Es => "es", Lang::Ar => "ar", Lang::Tr => "tr" } }
+    pub fn code(self) -> &'static str { match self { Lang::Zh => "zh", Lang::ZhTw => "zh-TW", Lang::En => "en", Lang::Ja => "ja", Lang::Ko => "ko", Lang::Fr => "fr", Lang::Es => "es", Lang::Ar => "ar", Lang::Tr => "tr", Lang::Vi => "vi" } }
     /// The language's own name, as Settings lists it.
-    pub fn name(self) -> &'static str { match self { Lang::Zh => "简体中文", Lang::ZhTw => "繁體中文", Lang::En => "English", Lang::Ja => "日本語", Lang::Ko => "한국어", Lang::Fr => "Français", Lang::Es => "Español", Lang::Ar => "العربية", Lang::Tr => "Türkçe" } }
+    pub fn name(self) -> &'static str { match self { Lang::Zh => "简体中文", Lang::ZhTw => "繁體中文", Lang::En => "English", Lang::Ja => "日本語", Lang::Ko => "한국어", Lang::Fr => "Français", Lang::Es => "Español", Lang::Ar => "العربية", Lang::Tr => "Türkçe", Lang::Vi => "Tiếng Việt" } }
 }
 
 pub fn lang() -> Lang { Lang::ALL.get(LANG.load(Ordering::Relaxed) as usize).copied().unwrap_or(Lang::En) }
@@ -84,11 +88,12 @@ pub fn browsers() -> Vec<&'static str> {
 pub fn browser_at(i: usize) -> String {
     i.checked_sub(1).and_then(|i| browsers().get(i).copied()).unwrap_or_default().to_string()
 }
-/// Whether ⌘N should make a Markdown file: the preferred 快捷新建 type, or the
-/// last one created from the 新建 menu when no fixed type is set.
-pub fn quick_new_markdown() -> bool {
+/// Whether ⌘N should make a Markdown file: the preferred 快捷新建 type; when
+/// none is fixed, Markdown in a folder where it is at home (an Obsidian vault,
+/// mostly `.md` files), else the last type created from the 新建 menu.
+pub fn quick_new_markdown_in(markdown_folder: bool) -> bool {
     let p = prefs();
-    match p.new_default.as_str() { "markdown" => true, "doc" => false, _ => p.last_new == "markdown" }
+    match p.new_default.as_str() { "markdown" => true, "doc" => false, _ => markdown_folder || p.last_new == "markdown" }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -140,6 +145,9 @@ pub struct Preferences {
     /// 外观 › 文档大纲 off: no heading outline (nor its button) beside the page.
     #[serde(default)]
     pub hide_outline: bool,
+    /// The sidebar hidden by hand (⌘\\ or its button): new main windows open with it hidden (#510).
+    #[serde(default)]
+    pub sidebar_closed: bool,
     /// 外观 › 界面字号: "small" or "large"; empty is the 13pt standard.
     pub ui_font: String,
     /// 外观 › 界面字体: the family the sidebar, menus and settings are drawn in
@@ -175,10 +183,24 @@ pub struct Preferences {
     /// or a top-level folder that is gone, is the first open top-level folder (2.8).
     #[serde(default, alias = "quick_note_root")]
     pub quick_note_folder: String,
+    /// 文档库 › 快速笔记 › 子文件夹: folders inside that one, `/`-separated, made when missing; empty: its top.
+    #[serde(default)]
+    pub quick_note_path: String,
+    /// 快速笔记 › 名称格式: the title a new quick note gets (`time::expand_date`); empty: untitled.
+    #[serde(default)]
+    pub quick_note_name: String,
+    /// 快速笔记 › 关闭时删除空白笔记: a quick note closed as it was made goes to the 回收站.
+    #[serde(default)]
+    pub quick_note_drop_empty: bool,
     /// 打字机模式 (typewriter.rs): the caret's line stays in the middle of the page.
     pub typewriter: bool,
     /// 段落聚焦 (typewriter.rs): the paragraph being written stays clear, the others fade.
     pub paragraph_focus: bool,
+    /// Vim 编辑模式 (src/editor/vim.rs, from #286): the editor takes Vim's keys. Off by default.
+    pub vim: bool,
+    /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
+    /// (macOS, Windows). On by default (the struct's `serde(default)`).
+    pub vim_ime: bool,
 }
 
 /// A week between asks to move the library to real folders.
@@ -217,7 +239,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), typewriter: false, paragraph_focus: false }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), doc_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
     }
 }
 
@@ -298,6 +320,8 @@ fn apply(p: Preferences) {
     MOTION_HIGH.store(p.motion == "high", Ordering::Relaxed);
     TYPEWRITER.store(p.typewriter, Ordering::Relaxed);
     PARAGRAPH_FOCUS.store(p.paragraph_focus, Ordering::Relaxed);
+    VIM.store(p.vim, Ordering::Relaxed);
+    VIM_IME.store(p.vim_ime, Ordering::Relaxed);
     // Before the themes are read (startup) the base comes from `feishu`.
     themes::select(&p.theme_id());
     themes::set_doc_font(&p.doc_family);
@@ -411,6 +435,13 @@ pub fn sync_dark(cx: &App) -> bool {
 }
 
 /// The current preferences (loaded on first use).
+static VIM: AtomicBool = AtomicBool::new(false);
+static VIM_IME: AtomicBool = AtomicBool::new(true);
+/// Vim 编辑模式 is on (read on every key and frame, so not through `prefs()`).
+pub fn vim() -> bool { VIM.load(Ordering::Relaxed) }
+/// Vim 编辑模式 › 自动切换输入法.
+pub fn vim_ime() -> bool { VIM_IME.load(Ordering::Relaxed) }
+
 pub fn prefs() -> Preferences {
     if PREFS.read().unwrap().is_none() { load(); }
     PREFS.read().unwrap().clone().unwrap_or_default()
@@ -542,9 +573,9 @@ fn row(title: impl Into<SharedString>, desc: Option<SharedString>, control: impl
 fn desc(s: &'static str) -> Option<SharedString> { Some(s.into()) }
 
 /// A `Switch` that takes the click (the switch itself only draws).
-pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> crate::design::focus::Focusable {
     let id = id.into();
-    div().id(id.clone()).flex_none().flex().items_center().cursor_pointer().child(Switch::new(on).keyed(id))
+    crate::design::focus::focusable(div().id(id.clone()).flex_none().flex().items_center().cursor_pointer().child(Switch::new(on).keyed(id)), 10.)
 }
 
 /// 外观 › 主题 CSS (duplicate, edit, restore a theme's stylesheet): hidden in
@@ -797,7 +828,7 @@ thread_local! {
 
 /// A segmented control, each segment `(id, i)`.
 fn segmented(id: &'static str, labels: &[&'static str], selected: usize, on: impl Fn(&mut Workspace, usize, &mut Context<Workspace>) + Clone + 'static, cx: &mut Context<Workspace>) -> Segmented {
-    Segmented::new().children(labels.iter().enumerate().map(|(i, label)| {
+    Segmented::new().named(id).children(labels.iter().enumerate().map(|(i, label)| {
         let on = on.clone();
         Segment::new((id, i), *label).selected(i == selected).on_click(cx.listener(move |w, _, _, cx| on(w, i, cx)))
     }))
@@ -1390,6 +1421,7 @@ impl Workspace {
         if p.appearance != old.appearance { apply_appearance(&p.appearance); }
         if p.doc_family != old.doc_family { crate::fonts::probe(&p.doc_family, cx); }
         if p.ui_family != old.ui_family { crate::fonts::probe(&p.ui_family, cx); }
+        if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
         if p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.ui_family != old.ui_family || sync_dark(cx) {
             refresh_all(self, cx);
         }
@@ -1451,13 +1483,14 @@ impl Workspace {
         let nav_row = |page: Option<Page>, cx: &mut Context<Self>| {
             let on = if page.is_some() { page == current } else { in_trash };
             let (title, icon) = page.map_or((tr("回收站", "Trash"), "bin"), |p| (p.title(), p.icon()));
-            div().id(SharedString::from(format!("settings-nav-{page:?}"))).h(px(sb::ROW_H)).flex().items_center().pl(px(6.)).pr(px(4.)).rounded(px(sb::ROW_R))
+            // one tab stop for the pages, ↑ ↓ moving through them (Radix's vertical Tabs, `focus::Roving`)
+            crate::design::focus::focusable(div().id(SharedString::from(format!("settings-nav-{page:?}"))).h(px(sb::ROW_H)).flex().items_center().pl(px(6.)).pr(px(4.)).rounded(px(sb::ROW_R))
                 .relative().children(crate::devtools::row_probe(title))
                 .text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).cursor_pointer()
                 .when(on, |d| d.bg(Theme::sidebar_selected()).text_color(Theme::text()))
                 .when(!on, |d| d.text_color(Theme::sidebar_text()).hover(|s| s.bg(Theme::sidebar_hover())))
                 .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(ui::icon(icon, sb::ROW_ICON, Theme::icon())))
-                .child(title)
+                .child(title), sb::ROW_R).picked(on)
                 .on_click(cx.listener(move |w, _, _, cx| match page { Some(p) => w.open_settings(p, cx), None => w.show_view(View::Trash, cx) }))
         };
         div().w(px(self.sidebar_w(window))).h_full().flex_none().flex().flex_col().text_color(Theme::text()).font_family(theme::ui_family())
@@ -1469,7 +1502,7 @@ impl Workspace {
             .child(div().px(px(sb::SB_X)).flex().flex_col().gap(px(sb::ROW_GAP))
                 .child(div().h(px(sb::ROW_H)).flex().items_center().pl(px(4.))
                     .child(div().px(px(4.)).text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::sidebar_section()).child(tr("设置", "Settings"))))
-                .children(NAV.iter().map(|p| nav_row(*p, cx)).collect::<Vec<_>>()))
+                .child(crate::design::focus::Roving::new("settings-nav", div().flex().flex_col().gap(px(sb::ROW_GAP)).children(NAV.iter().map(|p| nav_row(*p, cx)).collect::<Vec<_>>())).picks()))
             .into_any_element()
     }
 
@@ -1480,8 +1513,8 @@ impl Workspace {
         let bar_button = |id: &'static str, glyph: &'static str| Button::ghost(id).icon(glyph).no_drag();
         div().flex().items_center().ml(px(4.)).gap(px(crate::app::HEADER_ACTIONS_GAP))
             .child(bar_button("settings-collapse", "sidebar")
-                .tip(if open { tr("收起侧栏", "Hide sidebar") } else { tr("展开侧栏", "Show sidebar") }, Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ]")))
-                .on_click(cx.listener(|w, _, _, cx| { w.sidebar_open = !w.sidebar_open; cx.notify(); })))
+                .tip(if open { tr("收起侧栏", "Hide sidebar") } else { tr("展开侧栏", "Show sidebar") }, Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
+                .on_click(cx.listener(|w, _, _, cx| { let open = !w.sidebar_open; w.set_sidebar(open, cx); })))
             // no 返回 beside it: it sits where the document sidebar's 添加文件夹 does, and that hides
             // with the sidebar too, so the toggle stays the only thing by the traffic lights (Esc goes back)
             .into_any_element()
@@ -1525,6 +1558,7 @@ impl Workspace {
     fn general_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = prefs();
         let new_key = crate::shortcuts::hint("workspace::NewDoc", "⌘N");
+        let vim_key = crate::shortcuts::hint("workspace::ToggleVim", "⌘ + Shift + J");
         // 打开链接: which browser a clicked link (and 网页搜索) opens in. The
         // list is what this Mac has, so the row is only there when there is a
         // choice to make.
@@ -1567,7 +1601,12 @@ impl Workspace {
                     switch("pref-backspace-title", p.backspace_to_title).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.backspace_to_title = !p.backspace_to_title, cx)))).into_any_element(),
                 row(tr("中英文之间自动加空格", "Space between Chinese and English"), desc(tr("输入时在汉字和英文字母、数字之间自动加一个空格，代码、链接和公式里不加。已有的文字可用「编辑 › 整理本文空格」。", "While typing, adds a space between Chinese characters and Latin letters or digits, except in code, links and formulas. For existing text use Edit › Add Spaces Between Chinese and English.")),
                     switch("pref-cjk-spacing", p.cjk_spacing).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.cjk_spacing = !p.cjk_spacing, cx)))).into_any_element(),
-            ]))
+                row(tr("Vim 编辑模式", "Vim mode"), Some(tr("在正文里使用 Vim 的按键：普通、插入和可视模式，按 Esc 回到普通模式。按 ⌘⇧J 随时开关。", "Use Vim keys in the document: Normal, Insert and Visual modes; Esc returns to Normal. ⌘⇧J turns it on and off.").replace("⌘⇧J", vim_key).into()),
+                    switch("pref-vim", p.vim).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.vim = !p.vim, cx)))).into_any_element(),
+            ].into_iter().chain((p.vim && !cfg!(target_os = "linux")).then(|| {
+                row(tr("自动切换输入法", "Switch input method automatically"), desc(tr("离开插入模式时切到英文输入，回到插入模式时切回来。", "Switches to English input outside Insert mode and back when you insert.")),
+                    switch("pref-vim-ime", p.vim_ime).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.vim_ime = !p.vim_ime, cx)))).into_any_element()
+            })).collect()))
             .child(group("group-links", Some(tr("链接与搜索", "Links and search")), links.into_iter().chain([
                 // 网页搜索 opens the selection in the browser; which site is the
                 // user's habit, so it is a preference rather than a constant.
@@ -1767,10 +1806,21 @@ impl Workspace {
                 self.select("quick-note-folder", open.into_iter().map(|r| r.1).collect(), at, move |w, i, cx| { let k = keys[i].clone(); w.set_pref(|p| p.quick_note_folder = k, cx) }, cx)).into_any_element());
         }
         // A new folder is made in the system's own open panel (its 新建文件夹 button), not here.
-        folders.push(row(tr("添加文件夹", "Add a folder"), Some(tr("电脑上的文件夹原位使用，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "A folder on your computer is used in place and shows in the sidebar; for a new one, make it in the picker.").into()),
+        folders.push(row(tr("添加文件夹", "Add a folder"), Some(tr("原位使用电脑上的文件夹，直接编辑里面的文件，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "Uses a folder on your computer where it is, editing its files directly, and shows it in the sidebar; for a new one, make it in the picker.").into()),
             button("open-folder", tr("添加…", "Add…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))).into_any_element());
+        let field = |id: &'static str, f: &Entity<TextField>| Field::new(id).sized(FieldSize::Sm).w(px(200.)).child(div().flex_1().min_w_0().child(f.clone()));
+        let drop_empty = prefs().quick_note_drop_empty;
+        let quick = vec![
+            row(tr("子文件夹", "Subfolder"), desc(tr("放在快速笔记文件夹里的哪个文件夹，用 / 分隔，没有就新建。也可以用下面的日期代码。", "Where in the quick notes folder they go, separated by /; missing folders are made. The date codes below work here too.")),
+                field("quick-note-path", &self.quick_path_field)).into_any_element(),
+            row(tr("名称格式", "Name format"), desc(tr("新快速笔记的标题：YYYY 年、MM 月、DD 日、HH 时、mm 分、ss 秒，方括号里的文字原样保留。留空则不命名。", "The title a new quick note gets: YYYY year, MM month, DD day, HH hour, mm minute, ss second; text in [brackets] stays as written. Empty: untitled.")),
+                field("quick-note-name", &self.quick_name_field)).into_any_element(),
+            row(tr("关闭时删除空白笔记", "Remove empty notes on close"), desc(tr("什么都没写就关掉的快速笔记移到回收站。", "A quick note closed with nothing written in it goes to the Trash.")),
+                switch("pref-quick-drop-empty", drop_empty).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.quick_note_drop_empty = !p.quick_note_drop_empty, cx)))).into_any_element(),
+        ];
         div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
             .child(group("group-folders", Some(tr("文件夹", "Folders")), folders))
+            .child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), quick))
             .child(group("group-library", None, vec![
                 row(tr("回收站", "Trash"), Some(crate::localized_format!("删除的文档保留 {} 天后自动清除。", "Deleted documents are kept for {} days.", self.store.trash_days()).into()),
                     button("open-trash", tr("打开", "Open")).on_click(cx.listener(|w, _, _, cx| w.show_view(View::Trash, cx)))).into_any_element(),
@@ -1810,7 +1860,7 @@ impl Workspace {
             .child(group("group-guide", None, vec![row(tr("开始指南", "Getting started"), desc(tr("把这个版本的开始指南放进一个新文件夹，已有的指南和文档不变。", "Puts this version’s guide in a new folder; your existing guides and documents stay as they are.")),
                 button("import-guide", tr("导入最新的开始指南", "Import the latest guide")).on_click(cx.listener(|w, _, window, cx| w.import_guides(window, cx)))).into_any_element()]))
             .child(group("group-repo", None, vec![row(tr("项目主页", "Project page"), Some(REPO.trim_start_matches("https://").into()),
-                button("open-repo", tr("打开", "Open")).on_click(|_, _, cx| crate::editor::open_link(cx, REPO))).into_any_element()]))
+                button("open-repo", tr("打开", "Open")).on_click(|_, _, cx| { crate::editor::open_link(cx, REPO); })).into_any_element()]))
             .into_any_element()
     }
 }
@@ -1818,32 +1868,28 @@ impl Workspace {
 /// 关于 › 项目主页: the source repository, opened in the 打开链接 browser.
 const REPO: &str = "https://github.com/s1dashu/quiet-md";
 
-/// The sidebar bar's 更新 pill, only while a new version is on offer:
-/// 更新 downloads it (the pill then fills with its progress), 重启更新
-/// installs it. Labels stay short: the bar keeps 72pt for it at the
-/// narrowest sidebar, and a longer one ellipsizes rather than clips.
+/// The 更新 pill in the window's header, only once a new version has
+/// downloaded and verified in the background (update.rs): one click restarts
+/// into it. Over the sidebar, beside its buttons; with the sidebar hidden, by
+/// the button that shows it again. Labels stay short: the bar keeps 72pt for
+/// it at the narrowest sidebar, and a longer one ellipsizes rather than clips.
 pub(crate) fn update_pill(cx: &mut Context<Workspace>) -> Option<AnyElement> {
     use crate::update::State;
     let state = crate::update::state(cx);
     let (label, tip) = match &state {
-        State::Available(m) => (tr("更新", "Update").to_string(), crate::localized_format!("下载 Quiet {}", "Download Quiet {}", m.version)),
-        State::Downloading(m) => (format!("{:.0}%", crate::update::progress(m) * 100.), crate::localized_format!("正在下载 {}…", "Downloading {}…", m.version)),
-        State::Ready(m, _) => (tr("重启更新", "Restart").to_string(), crate::localized_format!("重启后更新到 {}，打开的文档会先保存", "Restart into {}; open documents are saved first", m.version)),
+        State::Ready(m, _) => (tr("更新", "Update").to_string(), crate::localized_format!("重启后更新到 {}，打开的文档会先保存", "Restart into {}; open documents are saved first", m.version)),
         State::Installing(m) => (tr("即将更新", "Updating").to_string(), crate::localized_format!("Quiet 退出后安装 {}", "{} installs when Quiet quits", m.version)),
         _ => return None,
     };
-    let fill = if let State::Downloading(m) = &state { Some(crate::update::progress(m)) } else { None };
-    let busy = matches!(state, State::Downloading(_) | State::Installing(_));
+    let busy = matches!(state, State::Installing(_));
     Some(div().id("update-pill").no_drag().flex_shrink_1().min_w_0().h(px(24.)).px(px(10.)).relative().overflow_hidden().flex().items_center().justify_center().rounded_full()
         .text_size(px(theme::ui_font_small())).line_height(px(theme::ui_font_small() + 4.)).font_weight(FontWeight::MEDIUM)
         .when(!busy, |d| d.cursor_pointer().bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()).hover(|s| s.opacity(0.9)))
         .when(busy, |d| d.bg(Theme::sidebar_hover()).text_color(Theme::text_caption()))
-        // Downloading: a fixed width (no jitter as the digits change), filled left
-        // to right behind a moving wave.
-        .when_some(fill, |d, f| d.w(px(56.)).child(ui::wave_fill(f, crate::design::color::primary().opacity(0.18))))
         .child(div().relative().min_w_0().truncate().child(label))
+        .children(crate::devtools::anchor_probe("update-pill"))
         .tip(&tip, None)
-        .on_click(move |_, _, cx| match &state { State::Available(_) => crate::update::download(cx), State::Ready(..) => crate::update::install(cx), _ => {} })
+        .on_click(move |_, _, cx| if let State::Ready(..) = &state { crate::update::install(cx) })
         .into_any_element())
 }
 
@@ -2091,6 +2137,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "切换为列表视图" => "Switch to list view",
         "当前列表暂无内容" => "Nothing here yet",
         "标题" => "Title",
+        "类型" => "Kind",
         "空白文档" => "Untitled",
         "退出" => "Exit",
         "退出批量操作" => "Exit selection mode",
@@ -2641,6 +2688,10 @@ fn diagnostic_for(message: &str, english: bool) -> String {
         ("回收站目录读取不完整：{}", "Could not fully read the Trash directory: {}"),
         ("无法清理过期回收站文档 {}：{}", "Could not remove expired Trash document {}: {}"),
         ("回收站索引保存失败：{}", "Could not save Trash index: {}"),
+        ("无效的文档编号", "Invalid document ID"),
+        ("回收站中的这项内容指向文档库以外，未恢复", "This Trash item points outside the library and was not restored"),
+        ("恢复的文档原是文档库以外的文件，已放进文档库", "The restored document was a file outside the library; it was put in the library"),
+        ("上次未完成的格式升级留下的记录无效，没有按它清理（记录保留为 {}）", "The record left by an unfinished format upgrade is invalid and was not used for cleanup (kept as {})"),
         ("{}还在 iCloud 上没有下载，这次没有读取", "{} is still only in iCloud and wasn't read this time"),
         ("{}还在 iCloud 上没有下载，没有写入，以免覆盖其他设备的内容", "{} is still only in iCloud and wasn't written, so as not to overwrite another device's data"),
         ("这篇文档还在从 iCloud 下载，请稍后再打开", "This document is still downloading from iCloud. Open it again in a moment."),
@@ -2835,5 +2886,21 @@ mod tests {
         assert_eq!((p.ui_family.as_str(), p.doc_family.as_str(), p.ui_font.as_str()), ("", "", "large"));
         // …and 正文字号 follows the theme.
         assert_eq!(p.doc_size, "");
+    }
+}
+
+#[cfg(test)]
+mod prefs_tests {
+    use super::Preferences;
+
+    /// #510: preferences from before the sidebar was remembered open it; a hidden one is read back.
+    #[test]
+    fn sidebar_closed_is_remembered() {
+        let old: Preferences = serde_json::from_str("{\"theme\":\"craft\"}").unwrap();
+        assert!(!old.sidebar_closed);
+        let mut p = old.clone();
+        p.sidebar_closed = true;
+        let back: Preferences = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(back.sidebar_closed);
     }
 }

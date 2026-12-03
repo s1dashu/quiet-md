@@ -195,7 +195,7 @@ impl Render for Tooltip {
 
 /// Tooltip anchored on the element rather than the mouse.
 pub trait TipExt: Sized {
-    /// Window chrome: below, shortcut in full-width parens ("展开面板（⌘ + ]）").
+    /// Window chrome: below, shortcut in full-width parens ("展开面板（⌘ + ⌥ + B）").
     fn tip(self, text: &str, keys: Option<&str>) -> Self {
         let text = crate::settings::label(text);
         let label = match keys {
@@ -422,10 +422,11 @@ pub struct UiText {
     text: SharedString,
     hit: Option<(std::ops::Range<usize>, Hsla)>,
     optical: bool,
+    strut: bool,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None, optical: false }
+    UiText { text: text.into(), hit: None, optical: false, strut: false }
 }
 
 pub struct UiTextLayout {
@@ -434,6 +435,7 @@ pub struct UiTextLayout {
     line_height: Pixels,
     ellipsis: Option<SharedString>,
     full: Rc<RefCell<Option<ShapedLine>>>,
+    font: Font,
 }
 
 impl UiText {
@@ -442,6 +444,12 @@ impl UiText {
     /// ascent drops the text half a point under its neighbours (the header row, lined up on the
     /// traffic lights). Lifted so the middle of the capitals sits on the line's middle.
     pub fn optical(mut self) -> Self { self.optical = true; self }
+
+    /// The baseline where the text's own font puts it, as a CSS strut does under a fixed line height
+    /// and as `TextField` (the editor's text) does: GPUI takes the tallest run's ascent, so a line with
+    /// a full-width bracket or comma (`CJK_PUNCT_FONT`) or a fallback face sat half a point off the
+    /// same text being edited.
+    pub fn strut(mut self) -> Self { self.strut = true; self }
 
     pub fn hit(mut self, range: Option<std::ops::Range<usize>>, color: Hsla) -> Self {
         self.hit = range.map(|r| (r, color));
@@ -572,7 +580,7 @@ impl Element for UiText {
             }
             size(w, line_height)
         });
-        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full })
+        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full, font: style.font() })
     }
 
     fn prepaint(
@@ -614,6 +622,13 @@ impl Element for UiText {
                 // the capitals' middle sits (ascent - descent - cap) / 2 below the box's; to whole device pixels
                 let sf = window.scale_factor();
                 origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+            }
+            if self.strut {
+                let ts = window.text_system().clone();
+                let id = ts.resolve_font(&layout.font);
+                let (a, d) = (ts.ascent(id, layout.font_size), px(f32::from(ts.descent(id, layout.font_size)).abs()));
+                // GPUI's baseline is (lh - ascent - descent) / 2 + ascent of the line's; moved to the font's
+                origin.y += ((a - d) - (line.ascent - line.descent)) / 2.;
             }
             let _ = line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx);
         }
@@ -725,33 +740,6 @@ pub fn squircle_surface(radius: f32, color: Hsla) -> Div {
 pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElement {
     canvas(|b, _, _| b, move |_, b, window, _| {
         if let Some(p) = squircle_path(b, radius, width / 2., PathBuilder::stroke(px(width))) { window.paint_path(p, color); }
-    }).absolute().inset_0()
-}
-
-/// A capsule filled to `fraction` from the left, its edge a moving wave (the
-/// update pill's download progress). Redraws every frame while shown.
-pub fn wave_fill(fraction: f32, color: Hsla) -> impl IntoElement {
-    static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
-    let t = START.get_or_init(web_time::Instant::now).elapsed().as_secs_f32();
-    canvas(|bounds, _, _| bounds, move |_, b, window, _| {
-        window.request_animation_frame();
-        let f = fraction.clamp(0., 1.);
-        if f <= 0. { return }
-        let (x, y) = (f32::from(b.left()), f32::from(b.top()));
-        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-        let r = h / 2.;
-        // The capsule's left and right walls at height v (0 = top).
-        let wall = |v: f32| (r * r - (v - r).powi(2)).max(0.).sqrt();
-        // A 2pt swell, one crest per pill height, drifting downwards; flat when full.
-        let amp = if f >= 1. { 0. } else { 2. };
-        let edge = |v: f32| (x + f * w + amp * (std::f32::consts::TAU * v / h - t * 5.).sin()).clamp(x + r - wall(v), x + w - r + wall(v));
-        const N: usize = 24;
-        let mut path = PathBuilder::fill();
-        path.move_to(point(px(edge(0.)), px(y)));
-        for i in 1..=N { let v = h * i as f32 / N as f32; path.line_to(point(px(edge(v)), px(y + v))); }
-        for i in (0..=N).rev() { let v = h * i as f32 / N as f32; path.line_to(point(px(x + r - wall(v)), px(y + v))); }
-        path.close();
-        if let Ok(path) = path.build() { window.paint_path(path, color); }
     }).absolute().inset_0()
 }
 

@@ -66,16 +66,18 @@ pub struct Button {
     icon_end: Option<SharedString>,
     label: Option<SharedString>,
     selected: bool,
+    has_popup: bool,
     disabled: bool,
     on_wash: bool,
     still: bool,
     optical: bool,
+    autofocus: bool,
 }
 element!(Button, parent);
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, variant: ButtonVariant) -> Self {
-        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, editor: false, icon_end: None, label: None, selected: false, disabled: false, on_wash: false, still: false, optical: false }
+        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, editor: false, icon_end: None, label: None, selected: false, has_popup: false, disabled: false, on_wash: false, still: false, optical: false, autofocus: false }
     }
     pub fn primary(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Primary) }
     pub fn outline(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Outline) }
@@ -98,6 +100,9 @@ impl Button {
     /// Pressed or in use (a toolbar tool with a filter on, a menu's trigger while it is open:
     /// `aria-expanded` / `aria-pressed`): `muted` (one step up on a raised surface in the dark).
     pub fn selected(mut self, on: bool) -> Self { self.selected = on; self }
+    /// Opens a menu or a popover (`aria-haspopup`): it never sinks when pressed (shadcn's
+    /// `active:not-aria-[haspopup]:translate-y-px`), so what hangs from it opens where it rests.
+    pub fn has_popup(mut self) -> Self { self.has_popup = true; self }
     /// A ghost on a sidebar row that has its own hover wash: under the pointer and when on it takes
     /// `background` instead of `muted`, which on the wash over the glass sidebar reads as no step at
     /// all (docs/design/SHADCN_AUDIT.md).
@@ -108,12 +113,16 @@ impl Button {
     /// The label centred by its look (`UiText::optical`): on the header row, level with the
     /// traffic lights and the crumbs.
     pub fn optical(mut self) -> Self { self.optical = true; self }
-    /// Not available: the whole button at 50% (`disabled:opacity-50`), no pointer.
+    /// Not available: the whole button at 50% (`disabled:opacity-50`), no pointer; its click and
+    /// tooltip don't fire (`disabled:pointer-events-none`).
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    /// Takes the focus when the dialog or popover around it opens (`focus::autofocus`): the
+    /// primary button of a confirmation, so ↩ answers it as before and Tab goes on from there.
+    pub fn autofocus(mut self) -> Self { self.autofocus = true; self }
 }
 
 impl RenderOnce for Button {
-    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (g, dark, v, sz) = (geo(), crate::theme::dark(), self.variant, self.size);
         // the press nudge moves a relative box; one the caller placed absolutely keeps still
         let placed = self.base.style().position == Some(Position::Absolute) || self.base.style().inset.top.is_some();
@@ -127,11 +136,12 @@ impl RenderOnce for Button {
         };
         // `rounded-md`; `rounded-[min(var(--radius-md),8px)]` at xs and `…10px` at sm: 8 either way at R = 10
         let r = g.button_r.min(if sz == ButtonSize::Xs { 8. } else { 10. });
-        let (icon_l, icon_r, label_s, disabled, selected, editor) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor);
-        let (still, optical) = (self.still, self.optical);
+        let (icon_l, icon_r, label_s, disabled, selected, editor, has_popup) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor, self.has_popup);
+        let (still, optical, autofocus) = (self.still, self.optical, self.autofocus);
         // a ghost's fills: `muted` (`muted/50` under the pointer in the dark); on a raised surface in the dark, a step up
         let (ghost_hover, ghost_on) = if self.on_wash { (color::background(), color::background()) } else { super::toolbar::ghost_fills(false) };
-        under(self.base, |d| {
+        let id = self.base.interactivity().element_id.clone();
+        let out = under(self.base, |d| {
             let d = d.flex_none().h(px(sz.h())).flex().items_center().justify_center().gap(px(sz.gap())).rounded(px(r))
                 .text_size(px(if sz == ButtonSize::Xs { g.text_xs } else { g.text })).text_color(fg).whitespace_nowrap()
                 .when(square, |d| d.w(px(sz.h())))
@@ -148,11 +158,19 @@ impl RenderOnce for Button {
                 ButtonVariant::Destructive => d.bg(color::destructive_soft()).when(!disabled, |d| d.hover(|s| s.bg(color::destructive_hover()))),
                 ButtonVariant::Link => d.when(!disabled, |d| d.hover(|s| s.underline())),
             };
-            // `active:translate-y-px`, not on a menu's trigger (`aria-haspopup`): those come `selected` while open
-            let d = d.when(!disabled && !selected && !placed, |d| d.relative().active(|s| s.top(px(1.))));
+            // `active:not-aria-[haspopup]:translate-y-px` (shadcn style-vega's .cn-button): a menu's trigger never sinks,
+            // open or not; `selected` only paints
+            let d = d.when(!disabled && !has_popup && !placed, |d| d.relative().active(|s| s.top(px(1.))));
+            // in the tab order with its ring; a disabled button leaves it (as `disabled` does in a browser)
+            let d = if disabled { d } else { super::focus::control(d, r, v == ButtonVariant::Outline, autofocus, window, cx) };
             d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
                 .when_some(label_s, |d, s| d.child(if optical { label(s).optical() } else { label(s) }))
                 .when_some(icon_r, |d, n| d.child(icon(&n, sz.icon(square), fg)))
-        })
+                // `disabled:pointer-events-none`: a sheet over it takes the pointer, so its click, its
+                // tooltip and its hover never fire
+                .when(disabled, |d| d.when(!placed, |d| d.relative()).child(div().absolute().inset_0().occlude()))
+        });
+        // one that shows on hover only (a row's 「…」 and "+", faded by the caller) shows while it has the keys
+        match id { Some(id) if !disabled && super::focus::showing(&id, window, cx) => out.opacity(1.), _ => out }
     }
 }

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::design::{Badge, Button, ButtonSize, Card, Dialog, Field, Popover, Item, Kbd, Label, MenuItem, MenuLabel, MenuSeparator, Radio, Segment, Segmented, Separator, Slider, Switch, Textarea, Toast, ToastTone, geo};
+use crate::design::focus::{Focusable, Roving, focusable};
 
 type Cx<'a> = Context<'a, Gallery>;
 
@@ -12,14 +13,14 @@ const OPS: [&str; 6] = ["是", "不是", "包含", "不包含", "为空", "不�
 const FIELDS: [(&str, &str); 5] = [("ft-text", "Title"), ("ft-text", "Author"), ("ft-select", "Status"), ("ft-number", "Pages"), ("star", "Rating")];
 
 /// A checkbox to click.
-fn check(k: K, cx: &mut Cx, on: bool) -> Stateful<Div> { div().id(k).cursor_pointer().child(checkbox(on)).on_click(tap(cx, move |g, _, _| g.flip(k))) }
+fn check(k: K, cx: &mut Cx, on: bool) -> Focusable { focusable(div().id(k).cursor_pointer().child(checkbox(on)), 6.).on_click(tap(cx, move |g, _, _| g.flip(k))) }
 /// A switch to click.
-fn toggle(k: K, cx: &mut Cx, on: bool, enabled: bool) -> Stateful<Div> {
-    div().id(k).when(enabled, |d| d.cursor_pointer().on_click(tap(cx, move |g, _, _| g.flip(k)))).child(switch(on, enabled))
+fn toggle(k: K, cx: &mut Cx, on: bool, enabled: bool) -> Focusable {
+    focusable(div().id(k).when(enabled, |d| d.cursor_pointer().on_click(tap(cx, move |g, _, _| g.flip(k)))).child(switch(on, enabled)), 10.).disabled(!enabled)
 }
 /// A segmented control whose segments pick.
 fn segs(g: &Gallery, k: K, opts: &[&'static str], cx: &mut Cx) -> Segmented {
-    let mut s = Segmented::new();
+    let mut s = Segmented::new().named(k);
     for (i, o) in opts.iter().enumerate() { s = s.child(Segment::new((k.0, k.1 * 16 + i), o.to_string()).selected(g.at(k) == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(k, i); }))); }
     s
 }
@@ -42,7 +43,8 @@ fn slider(g: &Gallery, cx: &mut Cx) -> Stateful<Div> {
         let t = (f32::from(x - bd.left()) - 8.) / (f32::from(bd.size.width) - 16.);
         g.pick.insert(("sld", 0), (t.clamp(0., 1.) * 10.).round() as usize);
     };
-    div().id("sld-live").w(px(200.)).relative().py(px(2.)).child(Slider::new("sld-l", g.at(("sld", 0)) as f32 / 10.))
+    let keys = cx.listener(|g, v: &f32, _, cx| { g.pick.insert(("sld", 0), (v * 10.).round() as usize); cx.notify(); });
+    div().id("sld-live").w(px(200.)).relative().py(px(2.)).child(Slider::new("sld-l", g.at(("sld", 0)) as f32 / 10.).keys(0.1, move |v, window, cx| keys(&v, window, cx)))
         .child(canvas(move |bd, _, _| rec.set(bd), |_, _, _, _| {}).absolute().inset_0())
         .on_mouse_down(MouseButton::Left, cx.listener(move |g, e: &MouseDownEvent, _, cx| { set(g, e.position.x, a.get()); cx.notify() }))
         .on_mouse_move(cx.listener(move |g, e: &MouseMoveEvent, _, cx| if e.pressed_button == Some(MouseButton::Left) { set(g, e.position.x, b.get()); cx.notify() }))
@@ -101,14 +103,14 @@ pub fn buttons(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
                 .child(Button::ghost("bx-n").icon("chevron-right").sized(ButtonSize::Xs).on_click(says(cx, "下一个"))).child(close_btn("bx-x").on_click(says(cx, "关闭")))))
             .child(item("工具按钮（点一下加一）", tool_btn("b-t", "text-search", n).on_click(tap(cx, |g, _, _| { let n = g.at(("tool", 0)); g.pick.insert(("tool", 0), (n + 1) % 4); }))))
             .child(item("在用 / 不在用（点一下切换）", Button::ghost("b-sel").icon("view-settings").label("字段配置").selected(g.is(("bsel", 0))).on_click(tap(cx, |g, _, _| g.flip(("bsel", 0))))))
-            .child(item("带下拉", Button::outline("bdd").label("排序").icon_end("chevron-down").on_click(says(cx, "排序")))));
+            .child(item("带下拉", Button::outline("bdd").label("排序").icon_end("chevron-down").has_popup().on_click(says(cx, "排序")))));
     let ghost_hover = if crate::theme::dark() { color::muted_half() } else { color::muted() };
     let still = row()
         .child(item("悬停（主要 / 描边 / 次要 / 文字 / 危险）", div().flex().gap(px(8.)).child(Button::primary("bh0").label("确定").bg(color::primary_hover()))
             .child(Button::outline("bh1").label("取消").bg(if crate::theme::dark() { color::field_hover() } else { color::muted() })).child(Button::secondary("bh6").label("次要").bg(color::secondary_hover()))
             .child(Button::ghost("bh2").icon("plus").label("添加").bg(ghost_hover)).child(Button::destructive("bh7").label("删除").bg(color::destructive_hover()))))
         .child(item("文字按钮 · 悬停 / 在用（Toggle 按下、菜单展开）", div().flex().gap(px(8.)).child(Button::ghost("bh4").icon("view-settings").label("字段配置").bg(ghost_hover))
-            .child(Button::ghost("bh5").icon("view-settings").label("字段配置").selected(true)).child(Button::outline("bh8").label("排序").icon_end("chevron-down").selected(true))))
+            .child(Button::ghost("bh5").icon("view-settings").label("字段配置").selected(true)).child(Button::outline("bh8").label("排序").icon_end("chevron-down").has_popup().selected(true))))
         .child(item("弹层上的文字按钮 · 悬停 / 在用（深色提一档）", Popover::new("bpop").padded().flex_row().child(Button::ghost("bp0").icon("view-settings").label("悬停")
             .bg(if crate::theme::dark() { color::accent_hover() } else { color::muted() })).child(Button::ghost("bp1").icon("view-settings").label("在用").selected(true))))
         .child(item("不可用", div().flex().gap(px(8.)).child(Button::primary("bx0").label("确定").disabled(true)).child(Button::outline("bx1").label("取消").disabled(true)).child(Button::ghost("bx2").icon("plus").label("添加").disabled(true))))
@@ -154,15 +156,16 @@ pub fn fields(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
 pub fn toggles(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     let live = row()
         .child(item("Checkbox", div().flex().gap(px(16.)).child(check(("chk", 0), cx, g.is(("chk", 0)))).child(check(("chk", 1), cx, g.is(("chk", 1))))))
-        .child(item("带文字", div().id("chk-l").flex().items_center().gap(px(8.)).cursor_pointer().on_click(tap(cx, |g, _, _| g.flip(("chk", 2)))).child(checkbox(g.is(("chk", 2)))).child(t("允许多选"))))
+        .child(item("带文字", focusable(div().id("chk-l").flex().items_center().gap(px(8.)).cursor_pointer().child(checkbox(g.is(("chk", 2)))).child(t("允许多选")), 6.).on_click(tap(cx, |g, _, _| g.flip(("chk", 2))))))
         .child(item("Switch", div().flex().gap(px(16.)).child(toggle(("sw", 0), cx, g.is(("sw", 0)), true)).child(toggle(("sw", 1), cx, g.is(("sw", 1)), true))))
         .child(item("Segmented（两段）", segs(g, ("seg", 0), &["A → Z", "Z → A"], cx).w(px(200.))))
         .child(item("Segmented（四段）", segs(g, ("seg", 1), &["低", "中等", "高", "超高"], cx).w(px(260.))))
-        .child(item("Segmented（图标）", Segmented::new()
+        .child(item("Segmented（图标）", Segmented::new().named("seg-ic")
             .child(Segment::new("seg-ic-0", "").icon("view-grid").selected(g.at(("seg-ic", 0)) == 0).on_click(tap(cx, |g, _, _| { g.pick.insert(("seg-ic", 0), 0); })))
             .child(Segment::new("seg-ic-1", "").icon("view-list").selected(g.at(("seg-ic", 0)) == 1).on_click(tap(cx, |g, _, _| { g.pick.insert(("seg-ic", 0), 1); })))))
-        .child(item("Radio", div().flex().gap(px(16.)).children((0..2).map(|i| div().id(("rd", i)).flex().items_center().gap(px(8.)).cursor_pointer()
-            .on_click(tap(cx, move |g, _, _| { g.pick.insert(("rd", 0), i); })).child(Radio::new(g.at(("rd", 0)) == i)).child(t(["仅文本", "所有内容"][i]))))))
+        .child(item("Radio", Roving::new("rd-group", div().flex().gap(px(16.)).children((0..2).map(|i| focusable(div().id(("rd", i)).flex().items_center().gap(px(8.)).cursor_pointer()
+            .child(Radio::new(g.at(("rd", 0)) == i)).child(t(["仅文本", "所有内容"][i])), 6.).picked(g.at(("rd", 0)) == i)
+            .on_click(tap(cx, move |g, _, _| { g.pick.insert(("rd", 0), i); }))))).picks()))
         .child(item("Swatch（选项、填色、画板颜色）", swatches(g, ("sw-c", 0), 10, 22., cx).w(px(200.))))
         .child(item("Slider（按下、拖动）", slider(g, cx)));
     let still = row()
@@ -171,7 +174,7 @@ pub fn toggles(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("Switch · 关 / 开 / 不可用", div().flex().gap(px(16.)).child(switch(false, true)).child(switch(true, true)).child(switch(true, false))))
         .child(item("Slider · 0 / 40% / 混合 / 不可用", div().w(px(200.)).flex().flex_col().gap(px(16.))
             .child(Slider::new("sld0", 0.)).child(Slider::new("sld1", 0.4)).child(Slider::new("sld2", 0.7).mixed(true)).child(Slider::new("sld3", 0.6).disabled(true))))
-        .child(item("Segmented · 一段不可用", Segmented::new().w(px(260.)).child(Segment::new("sgd0", "低").selected(true)).child(Segment::new("sgd1", "中等")).child(Segment::new("sgd2", "高").disabled(true))));
+        .child(item("Segmented · 一段不可用", Segmented::new().named("sgd").w(px(260.)).child(Segment::new("sgd0", "低").selected(true)).child(Segment::new("sgd1", "中等")).child(Segment::new("sgd2", "高").disabled(true))));
     two(live, still)
 }
 
@@ -265,10 +268,10 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
     }
     let mode = ["编辑", "阅读"][g.at(("mode", 0))];
     let app = row()
-        .child(item("「…」菜单（子菜单、快捷键、勾选、不可用、危险）", drop(g, ("doc", 0), Button::ghost("doc-b").icon("ellipsis"), doc, cx)))
-        .child(item("新建菜单（插画图标）", drop(g, ("new", 0), Button::outline("new-b").icon("plus").label("新建").icon_end("chevron-down"), new, cx)))
-        .child(item("排序菜单（标题、勾选，选了不收起）", drop(g, ("sortm", 0), Button::ghost("sort-b").icon("sort-down").label("排序"), sort, cx)))
-        .child(item("模式菜单（两行）", drop(g, ("modem", 0), Button::ghost("mode-b").label(mode).icon_end("chevron-down"), modes, cx)));
+        .child(item("「…」菜单（子菜单、快捷键、勾选、不可用、危险）", drop(g, ("doc", 0), Button::ghost("doc-b").icon("ellipsis").has_popup(), doc, cx)))
+        .child(item("新建菜单（插画图标）", drop(g, ("new", 0), Button::outline("new-b").icon("plus").label("新建").icon_end("chevron-down").has_popup(), new, cx)))
+        .child(item("排序菜单（标题、勾选，选了不收起）", drop(g, ("sortm", 0), Button::ghost("sort-b").icon("sort-down").label("排序").has_popup(), sort, cx)))
+        .child(item("模式菜单（两行）", drop(g, ("modem", 0), Button::ghost("mode-b").label(mode).icon_end("chevron-down").has_popup(), modes, cx)));
     // the 数据库's
     let k = ("opt", 0);
     let (name, slot) = OPTIONS[g.at(k)];
@@ -277,10 +280,10 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
     let more = Popover::new("more").menu().occlude().w(px(220.)).child(menu_title("视图"))
         .child(act("mm1", "导出为 CSV", cx).icon("export")).child(act("mm2", "复制为 Markdown 表格", cx).icon("copy"));
     let table = row()
-        .child(item("字段菜单", drop(g, ("fm", 0), Button::outline("fm-b").label("字段菜单").icon_end("chevron-down"), fm, cx)))
+        .child(item("字段菜单", drop(g, ("fm", 0), Button::outline("fm-b").label("字段菜单").icon_end("chevron-down").has_popup(), fm, cx)))
         .child(item("单选的选项列表（可以搜）", drop(g, k, pick_box("opt-b", div().flex().child(tag(name, slot))).open(g.open == Some(k)).w(px(200.)), opts, cx)))
         .child(item("下拉选择", small_select(g, ("op", 1), &OPS, 140., cx)))
-        .child(item("「…」菜单", drop(g, ("more", 0), Button::ghost("more-b").icon("ellipsis"), more, cx)));
+        .child(item("「…」菜单", drop(g, ("more", 0), Button::ghost("more-b").icon("ellipsis").has_popup(), more, cx)));
     let mut dropl = Popover::new("g-dl").menu().w(px(160.));
     for (i, s) in OPS.iter().enumerate() { dropl = dropl.child(list_row(("sdl", i)).selected(i == 4).child(div().flex_1().text_color(color::foreground()).child(s.to_string())).when(i == 2, |d| d.child(icon("check", 14., color::foreground())))); }
     // a submenu, as Radix: open on its row, shut when the pointer reaches a sibling; its row lit while it is open
@@ -294,7 +297,7 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(MenuItem::new("sd1").icon("page-width").label("页面宽度").submenu(true).open(sub_open)
             .on_hover(crate::design::sub_hover(cx.listener(move |g, on: &bool, _, cx| if *on && !g.is(sub_k) { g.on.insert(sub_k); cx.notify(); })))
             .on_click(tap(cx, move |g, _, _| g.flip(sub_k)))
-            .when(sub_open, |d| d.child(div().absolute().left_full().top(px(-crate::design::menu::PAD)).child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().pl(px(4.)).child(sub))).with_priority(1)))))
+            .when(sub_open, |d| d.child(div().absolute().top_0().left_0().child(deferred(crate::design::beside(Bounds::new(point(px(0.), px(-crate::design::menu::PAD)), size(px(220. - 2. * crate::design::menu::PAD), px(0.))), 4., false).position_mode(AnchoredPositionMode::Local).child(sub)).with_priority(1)))))
         .child(MenuItem::new("sd2").icon("search").label("查找和替换").shortcut("⌘F").on_hover(shut(cx)).on_click(says(cx, "查找和替换")))
         .child(MenuItem::new("sd5").icon("copy").label("创建副本").shortcut("⌘D").on_hover(shut(cx)).on_click(says(cx, "创建副本")))
         .child(MenuItem::new("sd7").icon("info").label("文档信息").disabled(true).on_hover(shut(cx)))
@@ -687,7 +690,7 @@ pub fn editors(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
 fn text_toolbar(id: &'static str, pressed: [bool; 6], open: Option<usize>, live: Option<&Gallery>, cx: &mut Cx) -> crate::design::Toolbar {
     use crate::design::{ButtonGroup, ButtonGroupSeparator, Toggle, Toolbar};
     const MARKS: [&str; 6] = ["bold", "strikethrough", "italic", "underline", "link", "code"];
-    let trigger = |k: usize, ic: &'static str| Button::ghost((id, k)).sized(ButtonSize::Sm).editor_icon(ic).icon_end("chevron-down").selected(open == Some(k));
+    let trigger = |k: usize, ic: &'static str| Button::ghost((id, k)).sized(ButtonSize::Sm).editor_icon(ic).icon_end("chevron-down").has_popup().selected(open == Some(k));
     let turn = if live.is_some() { trigger(0, "type").on_click(tap(cx, |g, _, _| g.flip(("tb-turn", 0)))) } else { trigger(0, "type") };
     let mut bar = Toolbar::new(id).child(turn).child(ButtonGroupSeparator::new()).child(trigger(1, "align-left")).child(ButtonGroupSeparator::new());
     for (i, ic) in MARKS.iter().enumerate() {
@@ -698,9 +701,9 @@ fn text_toolbar(id: &'static str, pressed: [bool; 6], open: Option<usize>, live:
     // the A shows the last colours (content): the editor's default, the light-yellow highlight
     let hl = crate::editor_theme::bg_color("light-yellow").unwrap_or(color::muted());
     let a = div().size(px(20.)).rounded(px(2.)).bg(hl).flex().items_center().justify_center().text_size(px(16.)).text_color(crate::theme::on_mark(color::foreground())).child("A");
-    bar.child(ButtonGroup::new().child(Button::ghost((id, 20usize)).sized(ButtonSize::Sm).child(a)).child(Button::ghost((id, 21usize)).sized(ButtonSize::Sm).icon("chevron-down").selected(open == Some(2))))
+    bar.child(ButtonGroup::new().child(Button::ghost((id, 20usize)).sized(ButtonSize::Sm).child(a)).child(Button::ghost((id, 21usize)).sized(ButtonSize::Sm).icon("chevron-down").has_popup().selected(open == Some(2))))
         .child(ButtonGroupSeparator::new())
-        .child(Button::ghost((id, 22usize)).sized(ButtonSize::Sm).editor_icon("layout-grid").selected(open == Some(3)))
+        .child(Button::ghost((id, 22usize)).sized(ButtonSize::Sm).editor_icon("layout-grid").has_popup().selected(open == Some(3)))
 }
 
 pub fn toolbars(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
@@ -730,8 +733,8 @@ pub fn toolbars(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("Toggle default / lg · 带文字", div().flex().items_center().gap(px(8.)).child(t("td0").sized(ToggleSize::Default).pressed(true)).child(t("tl0").sized(ToggleSize::Lg)).child(Toggle::new("tlb").editor_icon("italic").label("斜体").sized(ToggleSize::Default))))
         .child(item("Toggle outline · 关 / 开", div().flex().gap(px(8.)).child(t("to0").outline()).child(t("to1").outline().pressed(true))))
         .child(item("ButtonGroup · outline / ghost 分体按钮", div().flex().gap(px(16.))
-            .child(ButtonGroup::new().child(Button::outline("bg0").sized(ButtonSize::Sm).label("合并")).child(Button::outline("bg1").sized(ButtonSize::Sm).icon("chevron-down")))
-            .child(ButtonGroup::new().child(Button::ghost("bg2").sized(ButtonSize::Sm).label("应用")).child(Button::ghost("bg3").sized(ButtonSize::Sm).icon("chevron-down").selected(true)))))
+            .child(ButtonGroup::new().child(Button::outline("bg0").sized(ButtonSize::Sm).label("合并")).child(Button::outline("bg1").sized(ButtonSize::Sm).icon("chevron-down").has_popup()))
+            .child(ButtonGroup::new().child(Button::ghost("bg2").sized(ButtonSize::Sm).label("应用")).child(Button::ghost("bg3").sized(ButtonSize::Sm).icon("chevron-down").has_popup().selected(true)))))
         .child(item("工具条 · 粗体开着", text_toolbar("tbs0", [true, false, false, false, false, false], None, None, cx)))
         .child(item("工具条 · T▾ 展开", text_toolbar("tbs1", [false; 6], Some(0), None, cx)))
         .child(item("工具条 · A▾ 展开", text_toolbar("tbs2", [false; 6], Some(2), None, cx)))

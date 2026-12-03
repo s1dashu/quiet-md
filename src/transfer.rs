@@ -25,6 +25,24 @@ const MARKDOWN_EXTS: [&str; 4] = ["md", "markdown", "mark", "txt"];
 #[derive(Clone, Copy)]
 pub(crate) enum ImportKind { Markdown, Folder, SiYuan, DocxXml, Csv }
 
+/// What a 导入 row does: a kind of file to pick, or the 从其他应用导入… panel.
+#[derive(Clone, Copy)]
+pub(crate) enum ImportPick { Kind(ImportKind), Apps }
+
+/// The 导入 rows, in order: id, glyph, label, a second line, what it does.
+pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Option<&'static str>, ImportPick)> {
+    use crate::settings::tr;
+    vec![
+        // Everything here copies in; only the header's 添加文件夹 uses a folder where it is.
+        ("import-md", "doc-md", tr("导入 Markdown 文件…", "Import Markdown Files…"), None, ImportPick::Kind(ImportKind::Markdown)),
+        // 导入 and 添加文件夹 are easily taken for each other: this one says it copies
+        ("import-folder", "folder", tr("导入文件夹…", "Import Folder…"), Some(tr("复制一份进来，原文件夹保持原样", "Copies it in; the original stays put")), ImportPick::Kind(ImportKind::Folder)),
+        ("import-apps", "import", tr("从其他应用导入…", "Import from Another App…"), None, ImportPick::Apps),
+        ("import-xml", "doc", tr("导入 DocxXML…", "Import DocxXML…"), None, ImportPick::Kind(ImportKind::DocxXml)),
+        ("import-csv", "table-import", tr("从 CSV 新建数据库…", "New Database from CSV…"), None, ImportPick::Kind(ImportKind::Csv)),
+    ]
+}
+
 /// 导入文件夹 refuses folders with more documents than this.
 pub(crate) const IMPORT_FOLDER_LIMIT: usize = 2000;
 /// Bigger files are not documents.
@@ -629,7 +647,7 @@ impl Workspace {
                 if let Some(then) = then { then(w, &made); }
                 for (id, _) in b.made.iter().filter(|(_, folder)| *folder) { w.reveal_in_tree(id); }
                 // The last document, else the last folder.
-                if let Some(id) = b.last.clone().or_else(|| made.last().cloned()).filter(|_| open) { w.open(&id, window, cx); }
+                if let Some(id) = b.last.clone().or_else(|| made.last().cloned()).filter(|_| open) { w.reveal_in_tree(&id); w.open(&id, window, cx); }
                 if let Some(files) = b.too_many {
                     w.show_toast_kind(ToastKind::Error, &crate::localized_format!("共有 {} 个文件，一次最多导入 {} 个", "There are {} files; up to {} can be imported at once", files, IMPORT_FOLDER_LIMIT), cx);
                 } else if b.bad { w.show_toast_kind(ToastKind::Error, crate::settings::text("导入失败，请检查文件格式"), cx); }
@@ -812,27 +830,20 @@ impl Workspace {
             .with_priority(3).into_any_element())
     }
 
-    /// The 导入 menu's rows, bringing things into `parent` (None: the top-level folder in front): that menu, and
-    /// the end of a top-level folder's "+" menu in the sidebar.
+    /// The 导入 rows, bringing things into `parent` (None: the top-level folder in front): the 导入 submenu
+    /// of every 新建 menu.
     pub(crate) fn import_items(&self, parent: Option<String>, cx: &mut Context<Self>) -> Vec<crate::design::MenuItem> {
-        let item = |id: &'static str, glyph: &'static str, label: &'static str, kind: ImportKind| {
+        import_list().into_iter().map(|(id, glyph, label, desc, pick)| {
             let parent = parent.clone();
-            crate::design::MenuItem::new(id).icon(glyph).label(label)
-                .on_click(cx.listener(move |w, _, window, cx| { w.create_menu = None; w.open_import_kind(kind, parent.clone(), window, cx) }))
-        };
-        let mut out = vec![
-            // Everything here copies in; only the header's 添加文件夹 uses a folder where it is.
-            item("import-md", "doc-md", crate::settings::tr("导入 Markdown 文件…", "Import Markdown Files…"), ImportKind::Markdown),
-            item("import-folder", "folder", crate::settings::tr("导入文件夹…", "Import Folder…"), ImportKind::Folder),
-            {
-                let parent = parent.clone();
-                crate::design::MenuItem::new("import-apps").icon("import").label(crate::settings::tr("从其他应用导入…", "Import from Another App…"))
-                    .on_click(cx.listener(move |w, _, window, cx| { w.create_menu = None; w.open_import_apps(parent.clone(), window, cx) }))
-            },
-            item("import-xml", "doc", crate::settings::tr("导入 DocxXML…", "Import DocxXML…"), ImportKind::DocxXml),
-        ];
-        out.push(item("import-csv", "table-import", crate::settings::tr("从 CSV 新建数据库…", "New Database from CSV…"), ImportKind::Csv));
-        out
+            let row = crate::design::MenuItem::new(id).icon(glyph).label(label);
+            match desc { Some(d) => row.description(d), None => row }.on_click(cx.listener(move |w, _, window, cx| w.run_import(pick, parent.clone(), window, cx)))
+        }).collect()
+    }
+
+    /// What a 导入 row does, into `parent` (from a click or the keyboard).
+    pub(crate) fn run_import(&mut self, pick: ImportPick, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_menu = None;
+        match pick { ImportPick::Kind(kind) => self.open_import_kind(kind, parent, window, cx), ImportPick::Apps => self.open_import_apps(parent, window, cx) }
     }
 
     /// 导入文件夹: pick a folder; it lands at the top of 我的文档 as a folder,
@@ -1159,6 +1170,48 @@ mod tests {
             assert!(path.ends_with(std::path::Path::new(&format!("dir-{}", n % 253)).join(format!("{title}.md"))));
             assert_eq!(std::fs::read_to_string(path).unwrap().trim(), format!("body {n}"));
         }
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    /// #469 / #464: a Markdown file's pictures however it names them — relative, absolute, with
+    /// Windows' `\\` (alone or mixed with `/`), percent-encoded, `file://`, `![[…]]`, `<img>` — are
+    /// copied into the library and written relative to the note with `/`; none keeps a path to
+    /// where it came from. The same, imported as part of a folder one level down.
+    #[test]
+    fn imported_pictures_are_copied_in_and_written_relative() {
+        let tmp = fdl_core::vfs::temp_dir().join(format!("quiet-import-pics-{}", uuid::Uuid::new_v4()));
+        let src = tmp.join("from");
+        for d in ["pics/sub", "my pics"] { std::fs::create_dir_all(src.join(d)).unwrap(); }
+        let names = ["pics/a.png", "pics/b.png", "pics/c.png", "pics/sub/d.png", "my pics/e f.png", "pics/g.png", "w.png", "pics/h.png", "pics/i.png"];
+        for (i, f) in names.iter().enumerate() { image::RgbImage::from_pixel(2, 2, image::Rgb([i as u8 * 20, 0, 0])).save(src.join(f)).unwrap(); }
+        let abs = |f: &str| src.join(f).to_string_lossy().into_owned();
+        let md = format!("![a](pics/a.png)\n\n![b]({})\n\n![c](pics\\c.png)\n\n![d](pics\\sub/d.png)\n\n![e](my%20pics/e%20f.png)\n\n![g](file://{})\n\n![[w.png]]\n\n<img src=\"pics/h.png\" width=\"120\">\n\n![i](<pics/i.png>)\n",
+            abs("pics/b.png"), abs("pics/g.png"));
+        std::fs::write(src.join("Note.md"), &md).unwrap();
+        let mut store = crate::store::Store::open_at(tmp.join("library")).unwrap();
+        let check = |store: &mut crate::store::Store, id: &str| {
+            let path = store.file_path(id).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let up = "../".repeat(path.parent().unwrap().strip_prefix(tmp.join("library")).unwrap().components().count());
+            assert_eq!(text.matches(&format!("{up}.assets/")).count(), names.len(), "{text}");
+            assert!(!text.contains('\\') && !text.contains(&*tmp.to_string_lossy()) && !text.contains("file:") && !text.contains("pics"), "{text}");
+            let doc = store.load(id).unwrap();
+            let assets = crate::store::Store::assets_in(&tmp.join("library"));
+            let pics: Vec<std::path::PathBuf> = doc.blocks.iter().filter_map(|b| match &b.kind { BlockKind::Image { src, .. } => Some(src.into()), _ => None }).collect();
+            assert_eq!(pics.len(), names.len(), "{text}");
+            assert!(pics.iter().all(|p| p.starts_with(&assets) && p.is_file()), "{pics:?}");
+            // Each its own picture, in order.
+            let px: Vec<u8> = pics.iter().map(|p| image::open(p).unwrap().to_rgb8().get_pixel(0, 0)[0]).collect();
+            assert_eq!(px, (0..names.len() as u8).map(|i| i * 20).collect::<Vec<_>>());
+        };
+        let one = super::import_file(&mut store, &src.join("Note.md"), None).unwrap();
+        check(&mut store, &one);
+        let tree = super::scan_folder(&src, 0).unwrap();
+        let mut failed = 0;
+        let folder = store.batch(|s| super::import_tree(s, &tree, None, &mut failed)).unwrap().unwrap();
+        assert_eq!(failed, 0);
+        let inner = store.list().into_iter().find(|e| e.title == "Note" && e.meta.parent.as_deref() == Some(folder.as_str())).unwrap();
+        check(&mut store, &inner.id);
         std::fs::remove_dir_all(tmp).unwrap();
     }
 

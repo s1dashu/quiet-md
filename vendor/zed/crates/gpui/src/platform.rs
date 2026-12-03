@@ -1453,6 +1453,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
+    /// quiet.md: let the system input method compose (`true`) or keep it out of the way (`false`),
+    /// for a modal editor whose keys are commands outside its insert mode. Called every frame with
+    /// the same value; implementations act only on a change. A no-op where unsupported.
+    fn set_ime_active(&self, _active: bool) {}
+
     // Mobile platform methods.
 
     /// The regions of this window currently obscured or reserved by the
@@ -3595,7 +3600,8 @@ pub struct ClipboardString {
     pub metadata: Option<String>,
     /// quiet.md: the HTML flavor beside the text, as the platform stores it:
     /// Windows' `HTML Format` (CF_HTML, header and all) or the `text/html`
-    /// target on Linux. Read there and written on Windows; None elsewhere.
+    /// target on Linux; a whole page in macOS's `public.html`. Read on
+    /// Windows and Linux (the app reads macOS's), written everywhere.
     pub html: Option<String>,
 }
 

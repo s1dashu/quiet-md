@@ -994,6 +994,24 @@ impl Clipboard {
         self.inner.write(data, selection, wait)
     }
 
+    /// quiet.md: the text with a `text/html` target beside it.
+    pub(crate) fn set_text_html(
+        &self,
+        message: String,
+        html: Option<String>,
+        selection: ClipboardKind,
+        wait: WaitConfig,
+    ) -> Result<()> {
+        let mut data = vec![ClipboardData {
+            bytes: message.into_bytes(),
+            format: self.inner.atoms.UTF8_STRING,
+        }];
+        if let Some(html) = html {
+            data.push(ClipboardData { bytes: html.into_bytes(), format: self.inner.atoms.HTML });
+        }
+        self.inner.write(data, selection, wait)
+    }
+
     fn image_format_atom(&self, format: ImageFormat) -> Atom {
         match format {
             ImageFormat::Png => self.inner.atoms.PNG__MIME,

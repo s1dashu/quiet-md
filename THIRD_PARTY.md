@@ -4,13 +4,15 @@ Quiet is distributed under the [MIT license](LICENSE). The following third-party
 
 ## Rust dependencies
 
-This table lists 721 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
+This table lists 722 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
 
 Run `scripts/licences.sh` to regenerate the table from the full dependency list.
 
 GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive_refineable`, `sum_tree`, `scheduler`, `http_client`, `ztracing` and `ztracing_macro` packages at versions 0.1.0 / 0.2.2 in the table) come from [Zed](https://github.com/zed-industries/zed) under Apache-2.0. The pinned snapshot lives in `vendor/zed/crates`, with the full license in `vendor/zed/LICENSE-APACHE`. Local patches in `vendor/zed/patches` mark changes with `quiet.md:` comments. See [Vendored patches](vendor/PATCHES.md).
 
 `xim-ctext` is vendored in `vendor/xim-ctext` with a rewritten decoder. It comes from [xim-rs](https://github.com/Riey/xim-rs) under MIT, and the license is in `vendor/xim-ctext/LICENSE`.
+
+`pele-rs` is vendored unchanged in `vendor/pele-rs`; see [Mermaid renderer](#mermaid-renderer).
 
 | Package | Version | License |
 |---|---|---|
@@ -377,6 +379,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | pathfinder_geometry | 0.5.1 | MIT/Apache-2.0 |
 | pathfinder_simd | 0.5.6 | MIT OR Apache-2.0 |
 | pbkdf2 | 0.12.2 | MIT OR Apache-2.0 |
+| pele-rs | 0.6.0 | MIT OR Apache-2.0 OR BSD-3-Clause OR 0BSD |
 | peniko | 0.6.1 | Apache-2.0 OR MIT |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
 | phf | 0.11.3 | MIT |
@@ -780,6 +783,23 @@ SOFTWARE.
 
 rough.js, hachure-fill, points-on-curve, points-on-path, path-data-parser, perfect-freehand and nanoid use the same MIT terms. Copyright holders are listed in the table.
 
+## Mermaid renderer
+
+Mermaid code blocks are drawn by [pele-rs](https://github.com/nexmoe/pele-rs) (commit `06674734`, version 0.6.0), vendored in `vendor/pele-rs` with 13 of its diagram types. It is a Rust port of [Pele](https://github.com/obsidianmd/pele) 1.13.0, Obsidian's Mermaid renderer, by [nexmoe](https://github.com/nexmoe), built on [fermaid](https://github.com/tenyi/fermaid) 0.5.1 by Teng-Yi Tseng ([tenyi](https://github.com/tenyi)). It follows the diagram syntax of [Mermaid](https://github.com/mermaid-js/mermaid). pele-rs is offered under MIT OR Apache-2.0 OR BSD-3-Clause OR 0BSD; Quiet uses it under MIT. Its license texts and `NOTICE` (provenance and the upstream notices) are in `vendor/pele-rs`.
+
+```
+MIT License
+
+Copyright (c) 2026 The pele-rs Contributors
+Copyright (c) 2026 The fermaid Authors
+Changes Copyright (c) 2026 Nexmoe
+
+pele: Copyright (c) 2026 kepano
+Mermaid: Copyright (c) 2014-2022 Knut Sveidqvist
+```
+
+pele-rs, Pele and Mermaid use the MIT terms quoted under Excalidraw above, with the copyright holders listed here.
+
 ## Windows runtime
 
 The Windows installer includes an unmodified Microsoft Visual C++ Runtime, `vcruntime140.dll`, copied from the Visual Studio x64 Redistributable directory. Microsoft's redistribution terms govern this DLL separately from Quiet's MIT license. The source repository does not contain the binary. See [Visual Studio 2022 Redistribution](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
@@ -801,7 +821,7 @@ Upstream distributes the Excalidraw board fonts as WOFF2 subsets by Unicode rang
 
 | Asset | License |
 |---|---|
-| `assets/editor-icons/` (170 editor and document icons) | 24 icons, the block types (block handle, slash menu, 转换为) and the colour pickers' `palette`, are Nucleo UI Outline 18 (see the adjacent `LICENSE-nucleo`), under the same commercial Nucleo license as `assets/icons/` and **likewise excluded from the MIT license**; 14 of them are Nucleo icons not used elsewhere, which brings the project to 87 distinct Nucleo icons of the 100 the license allows. 59 are from Lucide (ISC, see the adjacent `LICENSE-lucide`): 53 unchanged, 6 adapted or from an earlier Lucide version. The other 89 were drawn by the project (MIT): `callout`, `divider`, `board` and `doc-table` to the Nucleo-matching rules in docs/ICONS.md, each opening with a comment saying so, the rest to Lucide's 24 px grid and 2 px stroke. Each icon’s source is listed in [docs/ICONS.md](docs/ICONS.md). |
+| `assets/editor-icons/` (169 editor and document icons) | 24 icons, the block types (block handle, slash menu, 转换为) and the colour pickers' `palette`, are Nucleo UI Outline 18 (see the adjacent `LICENSE-nucleo`), under the same commercial Nucleo license as `assets/icons/` and **likewise excluded from the MIT license**; 14 of them are Nucleo icons not used elsewhere, which brings the project to 87 distinct Nucleo icons of the 100 the license allows. 59 are from Lucide (ISC, see the adjacent `LICENSE-lucide`): 53 unchanged, 6 adapted or from an earlier Lucide version. The other 88 were drawn by the project (MIT): `callout`, `divider`, `board` and `doc-table` to the Nucleo-matching rules in docs/ICONS.md, each opening with a comment saying so, the rest to Lucide's 24 px grid and 2 px stroke. Each icon’s source is listed in [docs/ICONS.md](docs/ICONS.md). |
 | `assets/icons/` (82 interface icons, including `doc-md.svg`, which adds MD lettering to a Nucleo icon, and the insert menu’s `whiteboard.svg` from Nucleo UI Essential Outline 18 under the same license) | Nucleo UI Outline / Fill 18; 82 files drawing on 73 distinct Nucleo icons, each listed with its Nucleo name in [docs/ICONS.md](docs/ICONS.md). The project holds a commercial license permitting up to 100 icons in an open-source project. **These icons are excluded from the MIT license.** If you fork the project, verify your own license coverage or replace the icons. You may not extract them to create an icon library or pack. See the [Nucleo license](https://nucleoapp.com/license). |
 | `assets/icons/folder.svg`, `assets/icons/folder-open.svg`, `assets/icons/disclosure.svg`, `assets/icons/import.svg`, `assets/icons/globe.svg`, `assets/icons/doc-table.svg`, `assets/icons/board.svg`, `assets/icons/doc-blocks.svg`, `assets/icons/diamond.svg`, and the ten data-table field-type icons `assets/icons/ft-*.svg` (`ft-attach`, `ft-check`, `ft-date`, `ft-link`, `ft-lock`, `ft-multi`, `ft-number`, `ft-person`, `ft-select`, `ft-text`) | Drawn by the project and distributed under MIT; each SVG opens with a comment saying so. These 19 are counted separately from the 82 Nucleo icons. |
 | `assets/icons/excalidraw/` (96 board icons; the property panel and its pickers draw with them, showing what each option draws on the canvas; the toolbar, menus and footer use the Nucleo icons in `assets/icons/`) | From Excalidraw `packages/excalidraw/components/icons.tsx` at 3a317b5 (MIT, © Excalidraw), mostly adapted from tabler-icons (MIT, © Paweł Kuna). SVG headers identify upstream icons. Rendering preserves the upstream SVG except for replacing `var(--icon-fill-color)` with `currentColor`, converting root CSS rotation to an SVG transform, and masking the white group/ungroup handles for monochrome drawing. These are separate from the Nucleo set. |

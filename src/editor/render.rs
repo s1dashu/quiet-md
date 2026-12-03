@@ -110,7 +110,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
     b.folded.hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
-        BlockKind::Code { wrap, .. } => wrap.hash(h),
+        BlockKind::Code { wrap, show_code, .. } => (wrap, show_code).hash(h),
         BlockKind::Image { src, width, height, caption, crop, .. } => {
             (src, width.map(f32::to_bits), height.map(f32::to_bits), caption.as_ref().map(String::len), crop.map(|c| c.map(f32::to_bits))).hash(h)
         }
@@ -120,7 +120,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
         BlockKind::DataTable(t) => (&t.src, t.height.to_bits()).hash(h),
         BlockKind::Table(t) => {
             t.col_widths.iter().for_each(|w| w.to_bits().hash(h));
-            (t.header_rows, t.header_col).hash(h);
+            (t.header_rows, t.header_col, t.caption.as_ref().map(String::len)).hash(h);
             for row in &t.rows {
                 for cell in row {
                     (cell.colspan, cell.rowspan, &cell.bg, &cell.valign).hash(h);
@@ -252,8 +252,10 @@ impl R<'_> {
         let bm = core.in_block_mode() || self.ghost;
         let sel = core.sel;
         spec.link_underline = !bm && self.focused && sel.head.block == id;
-        let selection = if bm || sel.is_collapsed() { None } else { core.range_in(id, &self.units) };
-        let caret_here = !bm && core.cell_sel.is_none() && sel.head.block == id && sel.is_collapsed();
+        // Vim's Visual covers the character under the caret, and the caret stays shown in it.
+        let visual = !bm && self.ed.vim_in_visual();
+        let selection = if bm { None } else if visual { self.ed.vim_visual_range_in(id, &self.units) } else if sel.is_collapsed() { None } else { core.range_in(id, &self.units) };
+        let caret_here = !bm && core.cell_sel.is_none() && sel.head.block == id && (sel.is_collapsed() || visual);
         RichTextElement {
             id,
             text: text.clone(),
@@ -268,6 +270,8 @@ impl R<'_> {
             marked: self.ed.marked.as_ref().filter(|(b, _)| *b == id && !self.ghost).map(|(_, r)| r.clone()),
             cache: self.cache.clone(),
             show_caret: caret_here && self.focused && self.ed.caret_visible && !self.ed.read_only,
+            block_caret: !self.ghost && self.ed.vim_block_caret(),
+            line_select: visual && self.ed.vim.is_visual_line(),
             highlight: None,
             found: if self.ghost { vec![] } else { self.ed.find_hits(id) },
             eq_counter: self.eqnos.get(&id).copied().unwrap_or(0),
@@ -443,47 +447,15 @@ impl R<'_> {
             }
             // The default separator ('light'): a dotted rule, 1.5pt dots
             // every 5pt at half the text colour.
-            BlockKind::Divider => div()
-                .h(px(20.))
-                .w_full()
-                .child(
-                    canvas(
-                        |_, _, _| {},
-                        |b, _, window, _| {
-                            let y = b.center().y;
-                            let st = theme::style();
-                            let w = st.num("hr.width");
-                            match st.line("hr.style") {
-                                crate::themes::LineStyle::Dotted => {
-                                    let n = (f32::from(b.size.width) / 5.).floor() as usize;
-                                    let left = b.left() + (b.size.width - px(5. * n as f32 - 3.5)) / 2.;
-                                    for i in 0..n {
-                                        let x = left + px(5. * i as f32);
-                                        window.paint_quad(fill(Bounds::new(point(x, y - px(w / 2.)), size(px(w), px(w))), Theme::separator_dots()).corner_radii(px(w / 2.)));
-                                    }
-                                }
-                                crate::themes::LineStyle::Solid => window.paint_quad(fill(Bounds::new(point(b.left(), y - px(w / 2.)), size(b.size.width, px(w))), Theme::separator_dots())),
-                                crate::themes::LineStyle::Dashed => {
-                                    let mut x = b.left();
-                                    while x < b.right() {
-                                        window.paint_quad(fill(Bounds::new(point(x, y - px(w / 2.)), size(px(6.).min(b.right() - x), px(w))), Theme::separator_dots()));
-                                        x += px(10.);
-                                    }
-                                }
-                            }
-                        },
-                    )
-                    .size_full(),
-                )
-                .into_any_element(),
+            BlockKind::Divider => divider(20., Theme::separator_dots()),
             BlockKind::Image { .. } => self.image(b, env, cx),
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
-            BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, cx),
-            BlockKind::Table(t) => self.table(b, t, env.root, cx),
+            BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, env.width, cx),
+            BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
             BlockKind::Column { .. } => self.blocks(&b.children, env, cx).into_any_element(),
             BlockKind::Raw { tag, .. } => div()
@@ -826,6 +798,7 @@ impl R<'_> {
             metrics: None,
             breaks: None,
             shift: Point::default(),
+            caption_math: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
@@ -848,6 +821,12 @@ impl R<'_> {
         // right-aligned), revealed on hover / while editing.
         let editing = self.focused && self.ed.core.sel.head.block == id;
         let folded = b.folded;
+        let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
+        let mermaid = !folded && lang == crate::mermaid::LANG;
+        // A Mermaid block shows its diagram, under the code while the caret is in it.
+        let reveal = editing && !self.ed.read_only;
+        let diagram = if mermaid && !show_code { self.diagram(b, reveal, 36., 16., cx) } else { None };
+        let (diagram, code_too) = diagram.map_or((None, false), |(d, c)| (Some(d), c));
         // Handle hovered / its menu open (`.hovered`): light blue ring
         // over a clear body so the block tint shows; block-selected: blue
         // border on the gray body.
@@ -976,7 +955,8 @@ impl R<'_> {
             .when(menu_on, |d| {
                 d.child(outer_ring(Theme::code_hover_ring()))
             })
-            .when(!folded && !menu_on && gutter_w > 0., |d| {
+            // With a diagram the gutter runs beside the code only (below).
+            .when(!folded && !menu_on && gutter_w > 0. && diagram.is_none(), |d| {
                 d.child(
                     div()
                         .absolute()
@@ -1034,6 +1014,18 @@ impl R<'_> {
                                         ),
                                 )
                             })
+                            .when(mermaid, |d| {
+                                d.child(
+                                    header_btn("code-view")
+                                        .child(icon(if show_code { "view-preview" } else { "code" }, 14., Theme::icon()))
+                                        .child(if show_code { crate::settings::tr("显示图表", "Show diagram") } else { crate::settings::tr("隐藏图表", "Hide diagram") })
+                                        .child(sep(-3.))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                                            cx.stop_propagation();
+                                            e.toggle_diagram(id, window, cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 header_btn("code-copy")
                                     .child(icon("copy", 14., Theme::icon()))
@@ -1050,13 +1042,17 @@ impl R<'_> {
             )
             .child(fold_btn)
             .when(folded, |d| d.child(div().h(px(36.))))
-            .when(!folded, |d| {
+            .when(!folded && (diagram.is_none() || reveal || code_too), |d| {
                 d.child(
                     div()
+                        .relative()
                         .pt(px(36.))
                         .pb(px(12.))
                         .pr(px(16.))
                         .flex()
+                        .when(!menu_on && gutter_w > 0. && diagram.is_some(), |d| {
+                            d.child(div().absolute().top_0().bottom_0().left_0().w(px(gutter_w)).rounded_tl(px(radius)).bg(Theme::code_gutter()).border_r_1().border_color(Theme::code_gutter_line()))
+                        })
                         .when(gutter_w == 0., |d| d.pl(px(16.)))
                         .when(gutter_w > 0., |d| d.child(
                             // Numbers right-aligned in the gutter, code 10pt past its hairline.
@@ -1082,12 +1078,96 @@ impl R<'_> {
                         .child(self.code_column(id, wrap, el, 12.)),
                 )
             })
+            .children(diagram)
             .into_any_element()
     }
 }
 
 /// Code blocks: SF Mono 13 / 20, a 36pt line-number gutter.
 const GUTTER_W: f32 = 36.;
+
+impl R<'_> {
+    /// A Mermaid block's diagram (mermaid.rs) with its state: below the code
+    /// (`below`) while the caret is in the block, else in its place (`top`
+    /// clears the toolbar), where a click puts the caret in the code.
+    /// The flag: the code shows too (an error with no earlier diagram to keep).
+    fn diagram(&self, b: &Block, below: bool, top: f32, side: f32, cx: &mut Context<Editor>) -> Option<(AnyElement, bool)> {
+        if b.text.text.trim().is_empty() { return None; }
+        let id = b.id;
+        // Shrunk to the text column (inside columns or cells it may still clip).
+        let avail = (self.ed.content_width() - 2. * side - 2.).max(40.);
+        let (shown, note, code_too) = match crate::mermaid::look(id.0, &b.text.text, avail, cx) {
+            crate::mermaid::Look::Ready(d) => (Some(d), None, false),
+            crate::mermaid::Look::Pending(d) => {
+                let note = d.is_none().then(|| crate::settings::tr("正在绘制图表…", "Drawing the diagram…").to_string());
+                (d, note, false)
+            }
+            // With no earlier diagram to keep, the code shows above the error.
+            crate::mermaid::Look::Failed(m, d) => {
+                let m: Vec<&str> = m.lines().take(6).collect();
+                let code_too = d.is_none();
+                (d, Some(format!("{}{}", crate::settings::tr("图表有误：", "Diagram error: "), m.join("\n"))), code_too)
+            }
+        };
+        let below = below || code_too;
+        let pic = shown.map(|d| {
+            let k = (avail / d.size.0).min(1.);
+            div().w(px(d.size.0 * k)).h(px(d.size.1 * k)).max_w_full().child(img(d.image).size_full().object_fit(ObjectFit::Contain))
+        });
+        Some((
+            div()
+                .id(("code-diagram", id.0))
+                .when(below, |d| d.mt(px(-4.)).pt(px(12.)).border_t_1().border_color(Theme::line_divider()))
+                .when(!below, |d| d.pt(px(top)))
+                .pb(px(12.))
+                .px(px(side))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .children(pic)
+                .children(note.map(|n| {
+                    div().w_full().font_family(theme::MONO_FONT).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(n)
+                }))
+                .when(!below && !self.ed.read_only, |d| {
+                    d.cursor_text().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |e, _, window, cx| {
+                            cx.stop_propagation();
+                            e.core.clear_block_sel();
+                            e.menu = None;
+                            e.core.caret_to_end_of(id);
+                            window.focus(&e.focus, cx);
+                            cx.notify();
+                        }),
+                    )
+                })
+                .into_any_element(),
+            code_too,
+        ))
+    }
+}
+
+impl Editor {
+    /// 隐藏图表 / 显示图表 on a Mermaid block: a saved property, like 自动换行.
+    fn toggle_diagram(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        self.core.checkpoint(core::EditKind::Other);
+        if let Some(b) = self.core.block_mut(id)
+            && let BlockKind::Code { show_code, .. } = &mut b.kind
+        {
+            *show_code = !*show_code;
+        }
+        self.changed_preserving_viewport(window, cx);
+    }
+
+    /// The row of a Mermaid block the caret is in shows its code too.
+    fn diagram_nonce(&self, focused: bool) -> Option<(BlockId, u64)> {
+        let id = self.core.sel.head.block;
+        let on = focused && !self.read_only
+            && matches!(self.core.kind_of(id), Some(BlockKind::Code { lang, show_code: false, .. }) if lang == crate::mermaid::LANG);
+        on.then(|| (id, 0x6d65_726d_u64.wrapping_mul(id.0 | 1)))
+    }
+}
 
 pub(super) const TOP: Env = Env { depth: 0, cell: false, color: None, in_callout: false, root: true, column: false, quote: false, width: 0. };
 
@@ -1099,7 +1179,7 @@ impl Editor {
         let mut items = vec![Item::Header];
         let mut h = FxHasher::default();
         // Every row re-measures when the text column changes width.
-        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation);
+        let seed = (self.layout.ml.to_bits(), self.layout.mr.to_bits(), self.column_max().map(f32::to_bits), self.img.generation, crate::themes::generation(), &self.sub_pages, self.links.generation, crate::mermaid::generation());
         seed.hash(&mut h);
         let seed = h.finish();
         self.core.doc.title.text.len().hash(&mut h);
@@ -1111,7 +1191,7 @@ impl Editor {
         let links = self.links_key() ^ (self.below_h.to_bits() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         // Rows whose look depends on editor state, not the document.
         let mut nonces = self.grid_overrides();
-        nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()));
+        nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()).chain(self.diagram_nonce(focused)));
         // Walking a long document costs ~1.5ms (1M chars): skip it when
         // nothing the rows depend on changed, as on every scrolling frame.
         let mut fh = FxHasher::default();
@@ -1361,6 +1441,20 @@ impl Editor {
     }
 
     /// 放大 / 缩小's percentage in the note's corner.
+    /// ⌘-wheel (Ctrl off the Mac) or a pinch over the note, as `amount` steps of 放大 (up) or
+    /// 缩小: whole steps go to the window's ZoomInText / ZoomOutText, as ⌘+ and ⌘− do; a part
+    /// waits for the rest of the gesture, and turning back starts afresh (group report).
+    pub(super) fn zoom_gesture(&mut self, amount: f32, window: &mut Window, cx: &mut App) {
+        if amount == 0. { return }
+        if amount.signum() != self.zoom_acc.signum() { self.zoom_acc = 0. }
+        self.zoom_acc += amount;
+        while self.zoom_acc.abs() >= 1. {
+            let up = self.zoom_acc > 0.;
+            self.zoom_acc -= self.zoom_acc.signum();
+            if up { window.dispatch_action(Box::new(crate::zoom::ZoomInText), cx) } else { window.dispatch_action(Box::new(crate::zoom::ZoomOutText), cx) }
+        }
+    }
+
     pub fn show_zoom_badge(&mut self, pct: u32, cx: &mut Context<Self>) {
         self.zoom_badge = Some((pct, web_time::Instant::now()));
         cx.notify();
@@ -1374,6 +1468,17 @@ impl Editor {
         let view = self.list.viewport_bounds();
         let y = self.cache.borrow().get(&h.block).map(|l| l.position_for(h.offset).y + l.line_height / 2.)?;
         Some((f32::from(y - view.top()), f32::from(view.size.height), f32::from(view.top())))
+    }
+
+    /// devtools `sel`: the caret's unit (in document order), offset, x and y on the page, the
+    /// text just after it, and the goal column `j`/`k` keep.
+    #[cfg(feature = "devtools")]
+    pub fn sel_probe(&self) -> String {
+        let h = self.core.sel.head;
+        let unit = self.core.units().iter().position(|u| u.id == h.block).map_or(-1, |i| i as i64);
+        let at = self.cache.borrow().get(&h.block).map(|l| l.position_for(h.offset)).map_or((-1., -1.), |p| (f32::from(p.x), f32::from(p.y)));
+        let next: String = self.core.text_of(h.block).map(|t| t.text[h.offset.min(t.len())..].chars().take(6).collect()).unwrap_or_default();
+        format!("unit {unit} off {} x {:.1} y {:.1} goal {:?} next {next:?}", h.offset, at.0, at.1, self.goal_x.map(f32::from))
     }
 
     /// 段落聚焦: the rows that stay clear, first to last (the title is row 0):
@@ -1545,6 +1650,11 @@ impl Editor {
         let probes = std::mem::take(&mut *self.probes.borrow_mut());
         let origin0 = self.content_origin.get();
         let zoom_badge = self.zoom_badge_el(window);
+        // 框选's box: the blocks' selected fill, edged.
+        let marquee = self.marquee_box().map(|b| {
+            let o = self.rel(b.origin);
+            div().absolute().left(o.x).top(o.y).w(b.size.width).h(b.size.height).rounded(px(2.)).bg(Theme::block_selected().opacity(0.5)).border_1().border_color(Theme::block_selected())
+        });
         let find_box = self.find_box(window, cx);
         if std::mem::take(&mut self.autoscroll) && self.reveal.is_none() {
             self.reveal = Some((Reveal::Caret, 0));
@@ -1565,7 +1675,7 @@ impl Editor {
             .is_some_and(|b| b.top() < viewport.top() || b.top() + px(26.) > viewport.bottom());
         self.code_rows = code_rows(&self.cache.borrow());
         // Sets the margins `sync_items` keys on.
-        self.update_catalogue();
+        self.update_catalogue(window);
         let catalogue = self.render_catalogue(window, cx);
         // Reads last frame's bar segments.
         self.table_autoscroll(window);
@@ -1590,6 +1700,10 @@ impl Editor {
             window.request_animation_frame();
         }
         let focused = self.focus.is_focused(window);
+        // The which-key card goes when the note or the window loses the focus: it does not wait to come back.
+        let active = window.is_window_active();
+        if (!focused || (self.which_key.2 && !active)) && (self.which_key.0 || self.which_key.1.is_some()) { self.which_key.0 = false; self.which_key.1 = None; }
+        self.which_key.2 = active;
         self.below_h = self.below_height();
         self.sync_items(focused, super::cover::cover_height(window));
         self.sync_lit(window);
@@ -1623,6 +1737,14 @@ impl Editor {
         let file_line = self.file_drop_line();
         let pointer_hidden = self.pointer_hidden;
         let read_only = self.read_only;
+        let takes_text = !read_only && self.vim_accepts_text();
+        let ime_off = focused && self.vim_wants_ime_off();
+        let vim_keys = !read_only && !takes_text;
+        let vim_corner = (focused && !self.history_drawer && self.vim_enabled()).then(|| {
+            div().absolute().bottom(px(12.)).right(px(34.)).flex().flex_col().items_end().gap(px(6.))
+                .children(self.render_which_key()).children(self.render_vim_badge())
+        });
+        let flash = self.render_flash_overlay(cx);
         let origin = self.content_origin.clone();
         let pane0 = self.pane_size();
         let link_rects = self.pointer_rects();
@@ -1632,9 +1754,28 @@ impl Editor {
                 link_rects.into_iter().map(|r| window.insert_hitbox(r, HitboxBehavior::Normal)).collect::<Vec<_>>()
             },
             move |bounds, link_hitboxes, window, cx| {
-                if !read_only {
+                if takes_text {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 }
+                window.set_ime_active(!(ime_off && window.is_window_active()));
+                // ⌘-wheel (Ctrl off the Mac) and a pinch over the note zoom its text, as ⌘+ / ⌘−
+                // do, and never scroll it: a notch or `WHEEL_STEP` points of a trackpad, `PINCH_STEP`
+                // of a pinch is one step (a board or a 数据库 in front keeps its own).
+                const WHEEL_STEP: f32 = 48.;
+                const PINCH_STEP: f32 = 0.08;
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || !ev.modifiers.secondary(cx) || !bounds.contains(&ev.position) { return }
+                    cx.stop_propagation();
+                    let steps = match ev.delta { ScrollDelta::Lines(l) => l.y, ScrollDelta::Pixels(p) => f32::from(p.y) / WHEEL_STEP };
+                    e.update(cx, |ed, cx| ed.zoom_gesture(steps, window, cx));
+                });
+                let e = entity.clone();
+                window.on_mouse_event(move |ev: &PinchEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || !bounds.contains(&ev.position) { return }
+                    cx.stop_propagation();
+                    e.update(cx, |ed, cx| ed.zoom_gesture(ev.delta / PINCH_STEP, window, cx));
+                });
                 // Links point (`cursor: pointer`).
                 for h in &link_hitboxes {
                     window.set_cursor_style(CursorStyle::PointingHand, h);
@@ -1652,7 +1793,7 @@ impl Editor {
                     }
                 }
                 if pointer_hidden {
-                    cx.hide_cursor_until_mouse_moves();
+                    crate::devtools::hide_cursor(cx);
                     let e = entity.clone();
                     window.on_mouse_event(move |_: &MouseMoveEvent, phase, _, cx| {
                         if phase == DispatchPhase::Bubble {
@@ -1797,14 +1938,14 @@ impl Editor {
         .size_full();
 
         let root = div()
-            .key_context(if read_only { "EditorRO" } else { "Editor" })
-            .when(read_only, |d| {
-                d.on_key_down(cx.listener(|ed, ev: &KeyDownEvent, window, cx| {
-                    if ed.focus.is_focused(window) {
-                        ed.read_only_key(ev, cx);
-                    }
-                }))
-            })
+            .key_context(if read_only { "EditorRO" } else if vim_keys { "EditorVim" } else { "Editor" })
+            .on_key_down(cx.listener(|ed, ev: &KeyDownEvent, window, cx| {
+                if ed.read_only {
+                    if ed.focus.is_focused(window) { ed.read_only_key(ev, cx); }
+                } else {
+                    ed.handle_vim_key(ev, window, cx);
+                }
+            }))
             .track_focus(&self.focus)
             .size_full()
             .relative()
@@ -1849,7 +1990,10 @@ impl Editor {
             .children(table_overlay)
             .children(block_overlay)
             .children(image_layer)
+            .children(flash)
+            .children(if zoom_badge.is_some() { None } else { vim_corner })
             .children(zoom_badge)
+            .children(marquee)
             .children(find_box)
             .children(lightbox)
             .children(board)
@@ -1870,6 +2014,12 @@ impl Render for Editor {
         // the board draws, and its keys and pointer handlers sit under it).
         if self.board_open() { return div().size_full().children(self.board_el()).into_any_element(); }
         if self.table_open() { return div().size_full().children(self.table_el()).into_any_element(); }
+        // Which caption (if any) is being typed in this frame. Captions that
+        // are not focused render their inline formulas instead of the source.
+        let editing = self.captions.iter()
+            .find(|(_, (f, _))| f.read(cx).focus_handle(cx).is_focused(window))
+            .map(|(id, _)| *id);
+        self.caption_editing = (!self.read_only).then_some(editing).flatten();
         let el = self.render_editor(window, cx).into_any_element();
         crate::devtools::RENDER_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         el
@@ -1899,33 +2049,75 @@ impl Editor {
     }
 }
 
+/// A divider (`hr`) in the theme's line style and width, centred in `height`.
+fn divider(height: f32, color: Hsla) -> AnyElement {
+    div()
+        .h(px(height))
+        .w_full()
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    let y = b.center().y;
+                    let st = theme::style();
+                    let w = st.num("hr.width");
+                    match st.line("hr.style") {
+                        crate::themes::LineStyle::Dotted => {
+                            let n = (f32::from(b.size.width) / 5.).floor() as usize;
+                            let left = b.left() + (b.size.width - px(5. * n as f32 - 3.5)) / 2.;
+                            for i in 0..n {
+                                let x = left + px(5. * i as f32);
+                                window.paint_quad(fill(Bounds::new(point(x, y - px(w / 2.)), size(px(w), px(w))), color).corner_radii(px(w / 2.)));
+                            }
+                        }
+                        crate::themes::LineStyle::Solid => window.paint_quad(fill(Bounds::new(point(b.left(), y - px(w / 2.)), size(b.size.width, px(w))), color)),
+                        crate::themes::LineStyle::Dashed => {
+                            let mut x = b.left();
+                            while x < b.right() {
+                                window.paint_quad(fill(Bounds::new(point(x, y - px(w / 2.)), size(px(6.).min(b.right() - x), px(w))), color));
+                                x += px(10.);
+                            }
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
 /// How long 放大 / 缩小's percentage stays before it fades (s).
 const ZOOM_BADGE: f32 = 1.;
 
 impl R<'_> {
 fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
-        use crate::feishu_theme::{self as theme, Theme};
-
+        // The feishu base only supplies defaults: whatever the theme sets wins, as on craft.
+        let st = theme::style();
         let mut spec = TextSpec::body();
         if env.cell {
-            spec.size = crate::themes::doc_len(14.);
-            spec.line_height = crate::themes::doc_len(22.);
+            spec.size = theme::doc_len(st.num("table.size"));
+            spec.line_height = theme::doc_len(st.num("table.line-height"));
         }
         if let BlockKind::Heading { level, .. } = b.kind {
             let m = theme::heading_metrics(level);
-            spec.size = crate::themes::doc_len(m.size);
-            spec.line_height = crate::themes::doc_len(m.line_height);
-            spec.weight = FontWeight::MEDIUM;
+            spec.size = m.size;
+            spec.line_height = m.line_height;
+            spec.weight = theme::heading_weight(level);
             spec.letter_spacing = spec.size * -0.02;
-            if let Some(c) = crate::editor_theme::heading_color(level) { spec.color = c; }
+            if let Some(c) = theme::heading_color(level) { spec.color = c; }
+            let f = theme::heading_font(level);
+            if f != theme::body_font() { spec.font = Some(f); }
         }
         spec.dim_marks = env.quote;
+        if env.quote {
+            spec.italic = st.flag("quote.italic");
+        }
         if let Some(c) = env.color {
             spec.color = c;
         }
         if let BlockKind::Todo { done: true } = b.kind {
             spec.color = Theme::todo_done();
-            spec.strike_all = true;
+            spec.strike_all = st.flag("done.strike");
         }
         footnote_def_style(b, &mut spec, Theme::text_caption());
         spec
@@ -1942,8 +2134,6 @@ fn footnote_def_style(b: &Block, spec: &mut TextSpec, caption: Hsla) {
 
 impl R<'_> {
 pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
-        use crate::feishu_theme::{self as theme, Theme};
-
         if !env.cell && !env.in_callout && !matches!(b.kind, BlockKind::Column { .. }) && !self.ghost {
             self.targets.borrow_mut().push(b.id);
         }
@@ -1951,15 +2141,20 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::Text | BlockKind::Heading { .. } => self.text_block(b, env, cx),
             BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } => self.list_item(b, siblings, idx, env, cx),
             BlockKind::Code { lang, wrap, .. } => self.code_block(b, lang, *wrap, cx),
-            BlockKind::Quote => div()
-                .relative()
-                .pl(px(14.))
-                .child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).rounded(px(1.)).bg(Theme::quote_bar()))
-                .child(self.blocks(&b.children, Env { color: Some(Theme::text_caption()), quote: true, width: env.width - 14., ..env }, cx))
-                .into_any_element(),
+            BlockKind::Quote => {
+                let st = theme::style();
+                let (indent, bar) = (st.num("quote.indent"), st.num("quote.bar"));
+                div()
+                    .relative()
+                    .pl(px(indent))
+                    .child(div().absolute().left_0().top_0().bottom_0().w(px(bar)).rounded(px((bar / 2.).min(1.))).bg(Theme::quote_bar()))
+                    .child(self.blocks(&b.children, Env { color: st.color("quote.color").or(env.color), quote: true, width: env.width - indent, ..env }, cx))
+                    .into_any_element()
+            }
             BlockKind::Callout { emoji, bg, border, text_color, .. } => {
-                let bgc = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(0xfff5eb));
-                let bc = border.as_ref().and_then(|c| theme::callout_border(&c.0)).unwrap_or(theme::c(0xfed4a4));
+                // No colour of its own: the base's light orange, or the theme's.
+                let bgc = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).or_else(|| theme::callout_bg("light-orange")).unwrap_or(theme::c(0xfff5eb));
+                let bc = border.as_ref().and_then(|c| theme::callout_border(&c.0)).or_else(|| theme::callout_border("orange")).unwrap_or(theme::c(0xfed4a4));
                 let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).or(env.color);
                 let id = b.id;
                 // `.docx-callout-block.hovered` (handle menu open): `--B200` ring;
@@ -1967,12 +2162,14 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                 // so the block tint shows.
                 let menu_on = matches!(&self.ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
                 let selected = !menu_on && self.selected.contains(&id);
+                let st = theme::style();
                 div()
                     .relative()
                     .flex()
-                    .p(px(16.))
-                    .rounded(px(8.))
-                    .border_1()
+                    .px(px(st.num("callout.pad-x")))
+                    .py(px(st.num("callout.pad-y")))
+                    .rounded(px(st.num("callout.radius")))
+                    .map(|d| match st.num("callout.border").round() as i32 { ..=0 => d, 1 => d.border_1(), _ => d.border_2() })
                     .border_color(if menu_on {
                         Theme::code_hover_ring()
                     } else if selected {
@@ -2008,23 +2205,18 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                                 }),
                             ),
                     )
-                    .child(div().flex_1().min_w_0().ml(px(8.)).child(self.blocks(&b.children, Env { color: tc, in_callout: true, width: env.width - 66., ..env }, cx)))
+                    .child(div().flex_1().min_w_0().ml(px(8.)).child(self.blocks(&b.children, Env { color: tc, in_callout: true, width: env.width - (2. * st.num("callout.pad-x") + 32. + 2. * st.num("callout.border").round().clamp(0., 2.)), ..env }, cx)))
                     .into_any_element()
             }
-            BlockKind::Divider => div()
-                .h(px(25.))
-                .flex()
-                .items_center()
-                .child(div().h(px(1.)).w_full().bg(Theme::line_divider()))
-                .into_any_element(),
+            BlockKind::Divider => divider(25., theme::style().color("hr.color").unwrap_or_else(Theme::line_divider)),
             BlockKind::Image { .. } => self.image(b, env, cx),
             BlockKind::SubPageList => self.sub_page_list(b, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
-            BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, cx),
-            BlockKind::Table(t) => self.table(b, t, env.root, cx),
+            BlockKind::Table(t) if self.ghost => self.ghost_table(b, t, env.width, cx),
+            BlockKind::Table(t) => self.table(b, t, env.root, env.width, cx),
             BlockKind::Grid => self.grid(b, env, cx),
             BlockKind::Column { .. } => self.blocks(&b.children, env, cx).into_any_element(),
             BlockKind::Raw { tag, .. } => div()
@@ -2106,8 +2298,6 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
 
 impl R<'_> {
 fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> AnyElement {
-        use crate::feishu_theme::Theme;
-
         let spec = self.spec_for(b, env);
         let placeholder = match b.kind {
             // Table cells never show the hint (only the caret does).
@@ -2159,8 +2349,6 @@ fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> An
 
 impl R<'_> {
 fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, cx: &mut Context<Editor>) -> AnyElement {
-        use crate::feishu_theme::Theme;
-
         let spec = self.spec_for(b, env);
         let lh = spec.line_height;
         let id = b.id;
@@ -2171,11 +2359,12 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
             // Drawn rather than typeset so the dot size (5.5) and its centring
             // on the line don't depend on how the font's bullet glyph renders.
             BlockKind::Bullet => {
+                let c = theme::style().color("bullet.color").unwrap_or_else(Theme::primary);
                 let dot = div().size(px(5.5)).flex_none();
                 let dot = match env.depth % 3 {
-                    0 => dot.rounded_full().bg(Theme::primary()),
-                    1 => dot.rounded_full().border_1().border_color(Theme::primary()),
-                    _ => dot.size(px(5.)).bg(Theme::primary()),
+                    0 => dot.rounded_full().bg(c),
+                    1 => dot.rounded_full().border_1().border_color(c),
+                    _ => dot.size(px(5.)).bg(c),
                 };
                 div().w(px(18.)).when(!rtl, |d| d.pl(px(4.)).mr(px(6.))).when(rtl, |d| d.pr(px(4.)).ml(px(6.)).justify_end()).flex().child(dot).into_any_element()
             }
@@ -2195,26 +2384,29 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
                 .whitespace_nowrap()
                 .font_family(crate::theme::NUMERAL_FONT)
                 .text_size(px(spec.size))
-                .text_color(Theme::primary())
+                .text_color(theme::style().color("number.color").unwrap_or_else(Theme::primary))
                 .child(core::ordered_marker(core::ordered_number(siblings, idx), env.depth))
                 .into_any_element(),
             _ => {
                 let done = matches!(b.kind, BlockKind::Todo { done: true });
+                let st = theme::style();
+                let box_size = st.num("task.size");
+                let check = st.color("task.check").unwrap_or_else(Theme::primary_500);
                 div()
                     .id(("todo", id.0))
-                    .size(px(16.))
+                    .size(px(box_size))
                     .when(!rtl, |d| d.mr(px(8.)))
                     .when(rtl, |d| d.ml(px(8.)))
-                    .rounded(px(4.))
+                    .rounded(px(st.num("task.radius")))
                     .border_1()
-                    .border_color(Theme::text())
+                    .border_color(st.color("task.border").unwrap_or_else(Theme::text))
                     .hover(|s| s.border_color(Theme::primary()))
                     .bg(crate::theme::raised(Theme::bg_body()))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .when(done, |d| d.child(icon("todo-check", 14., Theme::primary_500())))
+                    .when(done, |d| d.child(icon("todo-check", box_size * 0.875, check)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |e, _, window, cx| {
@@ -2262,16 +2454,15 @@ fn list_item_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env: Env, 
 
 impl R<'_> {
 fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
-        use crate::feishu_theme::{self as theme, Theme};
-
+        let st = theme::style();
         let id = b.id;
         let g = SharedString::from(format!("code-{}", id.0));
-        let line = crate::themes::doc_len(22.);
+        let line = theme::doc_len(st.num("pre.line"));
         let spec = TextSpec {
-            size: crate::themes::doc_len(14.),
+            size: theme::doc_len(st.num("pre.size")),
             line_height: line,
             weight: FontWeight::NORMAL,
-            color: Theme::text_code(),
+            color: st.color("pre.color").unwrap_or_else(Theme::text_code),
             mono: true,
             strike_all: false,
             wrap,
@@ -2285,6 +2476,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             metrics: None,
             breaks: None,
             shift: Point::default(),
+            caption_math: false,
         };
         // Line numbers follow the wrapped rows of the last layout.
         let rows_per_line: Vec<usize> = {
@@ -2307,6 +2499,12 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
         // right-aligned), revealed on hover / while editing.
         let editing = self.focused && self.ed.core.sel.head.block == id;
         let folded = b.folded;
+        let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
+        let mermaid = !folded && lang == crate::mermaid::LANG;
+        // A Mermaid block shows its diagram, under the code while the caret is in it.
+        let reveal = editing && !self.ed.read_only;
+        let diagram = if mermaid && !show_code { self.diagram(b, reveal, 40., 20., cx) } else { None };
+        let (diagram, code_too) = diagram.map_or((None, false), |(d, c)| (Some(d), c));
         // Handle hovered / its menu open (`.hovered`): light blue ring
         // over a clear body so the block tint shows; block-selected: blue
         // border on the gray body.
@@ -2420,15 +2618,15 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
         } else if selected {
             Theme::primary_500()
         } else {
-            Theme::line_border()
+            st.color("pre.border").unwrap_or_else(Theme::line_border)
         };
         div()
             .relative()
             .group(g.clone())
-            .rounded(px(8.))
+            .rounded(px(st.num("pre.radius")))
             .border_1()
             .border_color(border)
-            .when(!menu_on, |d| d.bg(Theme::bg_overlay()))
+            .when(!menu_on, |d| d.bg(st.color("pre.bg").unwrap_or_else(Theme::bg_overlay)))
             .when(menu_on, |d| {
                 d.child(outer_ring(Theme::code_hover_ring()))
             })
@@ -2477,6 +2675,18 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                                         ),
                                 )
                             })
+                            .when(mermaid, |d| {
+                                d.child(
+                                    header_btn("code-view")
+                                        .child(icon(if show_code { "view-preview" } else { "code" }, 16., Theme::icon()))
+                                        .child(if show_code { crate::settings::tr("显示图表", "Show diagram") } else { crate::settings::tr("隐藏图表", "Hide diagram") })
+                                        .child(sep(-9.))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                                            cx.stop_propagation();
+                                            e.toggle_diagram(id, window, cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 header_btn("code-copy")
                                     .child(icon("copy", 16., Theme::icon()))
@@ -2493,14 +2703,16 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             )
             .child(fold_btn)
             .when(folded, |d| d.child(div().h(px(38.))))
-            .when(!folded, |d| {
+            .when(!folded && (diagram.is_none() || reveal || code_too), |d| {
                 d.child(
                     div()
                         .pt(px(40.))
                         .pb(px(26.))
                         .pr(px(20.))
                         .flex()
-                        .child(
+                        // Without line numbers the text keeps the right edge's 20px inset.
+                        .when(!st.flag("pre.numbers"), |d| d.pl(px(20.)))
+                        .when(st.flag("pre.numbers"), |d| d.child(
                             // Number box spans x 0..36 of the outer block, text starts at 60.
                             div()
                                 .flex_none()
@@ -2509,33 +2721,34 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                                 .flex()
                                 .flex_col()
                                 .items_end()
-                                .font_family(theme::MONO_FONT)
+                                .font_family(theme::mono_font())
                                 .text_size(px(14.))
                                 .line_height(px(line))
-                                .text_color(Theme::text_caption())
+                                .text_color(st.color("pre.number-color").unwrap_or_else(Theme::text_caption))
                                 .children(
                                     rows_per_line
                                         .iter()
                                         .enumerate()
                                         .map(|(i, n)| div().h(px(line * *n as f32)).child(format!("{}", i + 1))),
                                 ),
-                        )
+                        ))
                         .child(self.code_column(id, wrap, el, 14.)),
                 )
             })
+            .children(diagram)
             .into_any_element()
     }
 }
 
 impl R<'_> {
 fn children_of_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> Div {
-
         if b.children.is_empty() || b.folded || self.flat == Some(b.id) {
             if b.children.is_empty() && !self.ghost && self.ed.drag_slot_at(Flow::In(b.id)) == Some(0) {
-                return div().pl(px(25.)).child(self.ed.slot_el());
+                return div().pl(px(theme::style().num("list.indent"))).child(self.ed.slot_el());
             }
             return div();
         }
-        div().pl(px(25.)).mt(px(8.)).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - 25., ..env }, cx))
+        let indent = theme::style().num("list.indent");
+        div().pl(px(indent)).mt(px(theme::block_gap())).child(self.blocks(&b.children, Env { depth: env.depth + 1, width: env.width - indent, ..env }, cx))
     }
 }

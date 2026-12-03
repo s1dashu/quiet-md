@@ -84,7 +84,7 @@ pub fn to_html(doc: &Document, opts: &Options) -> String { crate::theme::light(|
 fn page(doc: &Document, opts: &Options) -> String {
     let title = crate::settings::display_title(&doc.title.text);
     let mut out = String::new();
-    let _ = write!(out, "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{}</title><style>{CSS}</style></head><body>", esc(&title));
+    let _ = write!(out, "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{CSS}</style></head><body>", esc(&title));
     if let Some(c) = &doc.cover
         && let Some(uri) = data_uri(&c.src)
     {
@@ -292,9 +292,17 @@ impl Writer<'_> {
 
     fn table(&self, t: &Table, out: &mut String) {
         let total: f32 = t.col_widths.iter().sum();
-        let _ = write!(out, "<table style=\"width:{total:.0}px\"><colgroup>");
-        for w in &t.col_widths {
-            let _ = write!(out, "<col style=\"width:{w:.0}px\">");
+        // a table nobody sized fills the page (`Table::fits`), its columns shared equally
+        if t.fits() {
+            let _ = write!(out, "<table style=\"width:100%\"><colgroup>");
+            for _ in &t.col_widths {
+                let _ = write!(out, "<col style=\"width:{:.4}%\">", 100. / t.ncols() as f32);
+            }
+        } else {
+            let _ = write!(out, "<table style=\"width:{total:.0}px\"><colgroup>");
+            for w in &t.col_widths {
+                let _ = write!(out, "<col style=\"width:{w:.0}px\">");
+            }
         }
         out.push_str("</colgroup>");
         for (r, row) in t.rows.iter().enumerate() {
@@ -309,7 +317,7 @@ impl Writer<'_> {
                 if let Some(bg) = cell.bg.as_ref().and_then(|b| theme::block_bg(&b.0)) {
                     let _ = write!(style, "background:{};", css(bg));
                 }
-                if let Some(v) = &cell.valign {
+                if let Some(v) = cell.valign.as_ref().filter(|v| matches!(v.as_str(), "top" | "center" | "middle" | "bottom")) {
                     let _ = write!(style, "vertical-align:{};", if v == "center" { "middle" } else { v.as_str() });
                 }
                 let _ = write!(out, "<{tag}");
@@ -481,6 +489,19 @@ mod tests {
         text.push("click", Marks { link: Some("javascript:alert(1)".into()), ..Default::default() });
         assert_eq!(inline(&text), "click");
         assert_eq!(esc("'`\"<>"), "&#39;&#96;&quot;&lt;&gt;");
+    }
+
+    /// No script runs in an export (the page says so), and a cell's 垂直对齐 is one of
+    /// the four it can be, never text spliced into the style.
+    #[test]
+    fn exports_forbid_scripts_and_odd_vertical_align() {
+        let cell = |v: &str| TableCell { blocks: vec![Block::new(BlockKind::Text, RichText::plain("x"))], bg: None, valign: Some(v.into()), colspan: 1, rowspan: 1 };
+        let table = Table { col_widths: vec![100., 100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![cell("center"), cell("top\"><img src=x onerror=alert(1)><x \"")]] };
+        let doc = Document { title: RichText::plain("T"), blocks: vec![Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
+        let h = to_html(&doc, &Options { sub_pages: &[] });
+        assert!(h.contains("<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\">"));
+        assert!(h.contains("vertical-align:middle;"));
+        assert!(!h.contains("onerror") && !h.contains("vertical-align:top"), "{h}");
     }
 
     #[test]

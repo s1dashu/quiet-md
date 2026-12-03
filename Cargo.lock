@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "fdl_core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -3879,6 +3879,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pele-rs"
+version = "0.6.0"
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4299,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -4313,7 +4317,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_md"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-lock",
@@ -4341,6 +4345,7 @@ dependencies = [
  "minisign-verify",
  "miniz_oxide 0.9.1",
  "objc",
+ "pele-rs",
  "png 0.18.1",
  "quick-xml 0.37.5",
  "raw-window-handle",

@@ -612,7 +612,9 @@ pub const SIDEBAR_MIN_CONTENT: f32 = 540.0;
 /// Left inset of the header controls that sit beside the macOS traffic lights.
 // On PC, 12pt padding + 4pt margin + half the 28pt button aligns with the sidebar icon at 30pt.
 // The web demo is framed as a macOS window, its traffic lights drawn by the page.
-pub const TRAFFIC_LIGHTS_W: f32 = if cfg!(any(target_os = "macos", target_family = "wasm")) { 92.0 } else { 12.0 };
+/// Whether the window has traffic lights at its top left (macOS, and the web demo's drawn ones).
+pub const TRAFFIC_LIGHTS: bool = cfg!(any(target_os = "macos", target_family = "wasm"));
+pub const TRAFFIC_LIGHTS_W: f32 = if TRAFFIC_LIGHTS { 92.0 } else { 12.0 };
 
 /// (font size, line height, margin top, margin bottom) per block.
 pub struct BlockMetrics {
@@ -641,7 +643,6 @@ pub fn heading_metrics(level: u8) -> BlockMetrics {
 /// Body text: 15pt, 1.25 × natural line height ≈ 22pt; single-line
 /// paragraphs repeat every 35pt, so 13pt between blocks.
 pub const BODY_SIZE: f32 = 15.0;
-pub const BODY_LINE: f32 = 22.0;
 pub const BLOCK_GAP: f32 = 13.0;
 
 /// Heading weight per level (Title / Subtitle 700, Heading / Strong 600).

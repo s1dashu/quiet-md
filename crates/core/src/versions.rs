@@ -133,6 +133,14 @@ pub fn snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &str, ms: u64, 
 
 /// `snapshot` for any kept kind (`xml`, `md`, a 数据表's `sqlite`), as bytes.
 pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
+    snapshot_unbudgeted(quiet_dir, id, ext, previous, ms, limit, force)?;
+    trim_library(quiet_dir);
+    Ok(())
+}
+
+/// `snapshot_bytes` leaving the library's budget to the caller (`fit_budget` once
+/// after many, as a move that rewrites the links in hundreds of pages does).
+pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], mut ms: u64, limit: u32, force: bool) -> Result<()> {
     if previous.is_empty() || !matches!(ext, "xml" | "md" | "sqlite") { return Ok(()) }
     let mut versions = list(quiet_dir, id, false);
     if let Some(last) = versions.first() {
@@ -142,6 +150,9 @@ pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms
         // Autosave fires on a 500ms debounce; the interval keeps a long
         // editing session from filling the list.
         if !force && ms.saturating_sub(last.ms) < MIN_INTERVAL * 1000 { return Ok(()) }
+        // Two saves within a millisecond (a forced one right after an autosave) still list in order:
+        // the names sort by time, and the random suffix would otherwise decide.
+        ms = ms.max(last.ms.saturating_add(1));
     }
     let dir = history_dir(quiet_dir).join(id);
     crate::vfs::create_dir_all(&dir)?;
@@ -149,9 +160,11 @@ pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms
     crate::store::write_atomic(&dir.join(&name), previous)?;
     versions.insert(0, Version { name, ms, size: previous.len() as u64, label: None });
     trim(quiet_dir, id, &mut versions, limit);
-    trim_library(quiet_dir);
     Ok(())
 }
+
+/// The library's history back under `LIBRARY_BUDGET`, after `snapshot_unbudgeted`.
+pub fn fit_budget(quiet_dir: &Path) { trim_library(quiet_dir) }
 
 fn trim(quiet_dir: &Path, id: &str, versions: &mut Vec<Version>, limit: u32) {
     let keep = clamp_limit(limit) as usize;
@@ -233,6 +246,17 @@ mod tests {
         let d = crate::vfs::temp_dir().join(format!("quiet-versions-{}", uuid::Uuid::new_v4()));
         crate::vfs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn forced_snapshots_in_one_millisecond_keep_their_order() {
+        let quiet_dir = lib();
+        let ms = 1_700_000_000_000;
+        for i in 0..5 { snapshot(&quiet_dir, "a", "xml", &format!("body {i}"), ms, 20, true).unwrap(); }
+        let v = list(&quiet_dir, "a", false);
+        let bodies: Vec<String> = v.iter().map(|x| read(&quiet_dir, "a", &x.name, false).unwrap()).collect();
+        assert_eq!(bodies, ["body 4", "body 3", "body 2", "body 1", "body 0"]);
+        crate::vfs::remove_dir_all(&quiet_dir).unwrap();
     }
 
     #[test]

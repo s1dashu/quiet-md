@@ -182,6 +182,13 @@ impl Pasteboard {
             [ClipboardEntry::Image(image)] => {
                 self.write_image(image);
             }
+            // quiet.md: a copy that is a picture: the text flavors, and the picture itself for the
+            // apps that paste only images (chat inputs, Finder).
+            [ClipboardEntry::String(string), ClipboardEntry::Image(image)] => {
+                self.write_plaintext(string);
+                let bytes = NSData::with_bytes(&image.bytes);
+                self.inner.setData_forType(Some(&bytes), UTType::from(image.format).inner());
+            }
             [ClipboardEntry::ExternalPaths(_)] => {}
             _ => {
                 // Agus NB: We're currently only writing string entries to the clipboard when we have more than one.
@@ -231,6 +238,13 @@ impl Pasteboard {
                 let metadata_bytes = NSData::with_bytes(metadata.as_bytes());
                 self.inner
                     .setData_forType(Some(&metadata_bytes), &self.metadata_type);
+            }
+
+            // quiet.md: the HTML flavor, for apps that paste formatting.
+            if let Some(html) = string.html.as_ref() {
+                let html_bytes = NSData::with_bytes(html.as_bytes());
+                self.inner
+                    .setData_forType(Some(&html_bytes), &NSString::from_str("public.html"));
             }
         }
     }

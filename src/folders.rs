@@ -3,27 +3,52 @@ use crate::settings::{display_title, tr};
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 
+/// What a 新建 row makes.
+#[derive(Clone, Copy)]
+enum Make { Doc, Markdown, Table, Board, Folder }
+
+/// The 新建 menu's keyboard and its 导入 submenu (`render_create_menu`), afresh each time it opens.
+#[derive(Default)]
+pub(crate) struct CreateNav {
+    /// 导入's submenu is open.
+    sub: bool,
+    /// The keyboard's row in the menu (the last is 导入), and in the submenu.
+    sel: Option<usize>,
+    sub_sel: Option<usize>,
+    /// Where the 导入 row and the submenu were last painted.
+    row: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    sub_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The menu has the keys while it is open (Radix focuses `DropdownMenuContent`), then hands them back.
+    focus: Option<FocusHandle>,
+    back: Option<FocusHandle>,
+}
+
 impl Workspace {
     /// 新建文档/Markdown under `parent` (None = top level), opened and focused.
     /// `markdown` picks the on-disk format; the choice is remembered for ⌘N.
     pub(crate) fn create_doc(&mut self, markdown: bool, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_titled(markdown, parent, String::new(), window, cx);
+    }
+
+    /// `create_doc` with `title` already written in (a 快速笔记's 名称格式).
+    pub(crate) fn create_titled(&mut self, markdown: bool, parent: Option<String>, title: String, window: &mut Window, cx: &mut Context<Self>) {
         self.create_menu = None;
         // A 快速笔记 window's own note is written as always; it needs no list.
         if !self.quick_note && self.still_loading(cx) { return }
-        let (m, p) = (markdown, parent.clone());
-        if !self.save_before(cx, move |w, window, cx| w.create_doc(m, p.clone(), window, cx)) { return; }
+        let (m, p, t) = (markdown, parent.clone(), title.clone());
+        if !self.save_before(cx, move |w, window, cx| w.create_titled(m, p.clone(), t.clone(), window, cx)) { return; }
         let file_before = self.store.track_file_changes();
+        let doc = crate::model::Document { title: crate::model::RichText::plain(title), ..Default::default() };
         let made = if parent.is_some() {
             // In a folder: written into that folder's top-level folder at once.
-            let doc = crate::model::Document::default();
             if markdown { self.store.create_markdown_in(&doc, "", parent.as_deref()) } else { self.store.create_from_in(&doc, parent.as_deref()) }
         } else if markdown {
-            self.store.create_markdown(&crate::model::Document::default(), "").and_then(|id| {
+            self.store.create_markdown(&doc, "").and_then(|id| {
                 if let Some(p) = &parent { self.store.set_parent(&id, Some(p))?; }
                 Ok(id)
             })
         } else {
-            self.store.create().and_then(|(id, _)| {
+            self.store.create_from(&doc).and_then(|id| {
                 if let Some(p) = &parent { self.store.set_parent(&id, Some(p))?; }
                 Ok(id)
             })
@@ -34,7 +59,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
                 if let Some(ed) = &self.editor { { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); } }
@@ -58,7 +83,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -80,7 +105,7 @@ impl Workspace {
                 self.doc_info = None;
                 self.entries.set(self.store.list());
                 self.sort();
-                if let Some(p) = &parent { self.expanded.insert(p.clone()); }
+                self.reveal_in_tree(&id);
                 self.search.update(cx, |s, cx| s.set_text("", cx));
                 self.open(&id, window, cx);
             }
@@ -88,6 +113,17 @@ impl Workspace {
         }
         self.remember_files(file_before, tr("新建数据库", "New database"));
         cx.notify();
+    }
+
+    /// The 快捷新建 type for a document made under `parent`: Markdown in a
+    /// folder where it is at home (`markdown_by_default`), as Settings say otherwise.
+    pub(crate) fn quick_markdown(&self, parent: Option<&str>) -> bool {
+        let dir = match parent.map(|p| (p, crate::shared_store::top_of_row(p))) {
+            Some((_, Some(key))) => self.store.top_path(key),
+            Some((p, None)) => self.store.folder_dir(Some(p)),
+            None => self.store.folder_dir(None),
+        };
+        crate::settings::quick_new_markdown_in(dir.is_some_and(|d| fdl_core::markdown::markdown_by_default(&d)))
     }
 
     pub(crate) fn creation_parent(&self) -> Option<String> {
@@ -103,7 +139,8 @@ impl Workspace {
         let target = id.to_string();
         if !self.save_before(cx, move |w, window, cx| { w.open_folder(&target, window, cx); }) { return false; }
         self.editor = None;
-        self.current = None;
+        // Left as when another page opens: what was written last stays a version (#488).
+        if let Some(previous) = self.current.take() && self.document_peers(&previous, window, cx).is_empty() { self.store.forget_loaded(&previous); }
         if self.folder_current.as_deref() != Some(id) { self.reset_folder_scroll(); }
         // Shown again: what was opened in it sorts by its latest visit; the folder itself holds its place.
         crate::folder_page::release_visits(Some(id));
@@ -116,8 +153,7 @@ impl Workspace {
         self.row_menu = None;
         self.create_menu = None;
         self.doc_menu = false;
-        self.expanded.insert(id.to_string());
-        self.reveal_in_tree(id);
+        // The sidebar's folders stay as they are (#556); a click on the folder's own row unfolds it (`sidebar_click`).
         window.focus(&self.focus, cx);
         cx.notify();
         true
@@ -143,38 +179,148 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn render_create_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (parent, pos) = self.create_menu.clone()?;
+    pub(crate) fn render_create_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::design::{MenuItem, Popover, menu_w};
+        let nav = &self.create_nav;
+        let Some((parent, pos, _)) = self.create_menu.clone() else {
+            // closed by a click or a key: the keys go back where they were (Radix returns focus)
+            if let (Some(f), Some(back)) = (&nav.focus, &nav.back) && f.is_focused(window) { window.focus(back, cx); }
+            return None;
+        };
         // A header "+" sits at the right edge, so its menu hangs by its right edge.
         let header_new = self.folder_page.anchor("create-folder").is_some_and(|b| crate::design::hang(b, crate::design::Align::End, None).0 == pos);
         let corner = if header_new { Anchor::TopRight } else { Anchor::TopLeft };
         // Only a folder's "+" opens this menu: the sidebar's opens a folder straight away.
         let parent = Some(parent?);
-        // Every 新建 menu ends with the 导入 rows, into the same place it makes things: the same
-        // rows each time it opens, whichever "+" opened it.
-        let import = self.import_items(parent.clone(), cx);
-        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(
-            crate::design::Popover::new("create-items").menu().fit(crate::design::room(pos, corner)).w(px(crate::design::menu_w::MD))
-                .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.create_menu = None; cx.notify(); }))
-                .children(self.create_rows(parent.clone(), cx))
-                .child(crate::design::MenuSeparator::new()).children(import)
-        )).with_priority(3).into_any_element())
+        let (sel, sub, n) = (nav.sel, nav.sub, Self::create_list().len());
+        let made = self.create_rows(parent.clone(), cx);
+        // hovering 导入 opens its submenu, any other row shuts it (on the way to it, after the grace)
+        let hover_sub = |open: bool| crate::design::sub_hover(cx.listener(move |w: &mut Workspace, hovered: &bool, _, cx| {
+            if *hovered && w.create_nav.sub != open { w.create_nav.sub = open; w.create_nav.sub_sel = None; cx.notify(); }
+        }));
+        let (row_at, sub_at) = (nav.row.clone(), nav.sub_bounds.clone());
+        if !sub { sub_at.set(None); }
+        // The kinds to make, then one 导入 row whose submenu holds the ways to bring things in, into
+        // the same place: the same rows each time it opens, whichever "+" opened it.
+        let import = MenuItem::new("create-import")
+            // the glyph in an 18pt slot, so its label lines up with the kinds' 18pt marks above
+            .leading(div().flex_none().w(px(18.)).flex().justify_center().child(icon("import", 16., crate::design::color::foreground()))).label(tr("导入", "Import")).submenu(true).open(sub).selected(sel == Some(n))
+            .child(canvas(move |b, _, _| row_at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+            .on_hover(hover_sub(true))
+            .on_click(cx.listener(|w, _, _, cx| { w.create_nav.sub = true; cx.notify(); }));
+        let focus = nav.focus.clone();
+        let menu = Popover::new("create-items").menu().fit(crate::design::room(pos, corner)).w(px(menu_w::SM))
+            .when_some(focus, |d, f| d.track_focus(&f))
+            .on_key_down(cx.listener(|w, ev: &KeyDownEvent, window, cx| if w.create_menu_key(&ev.keystroke.key, window, cx) { cx.stop_propagation(); }))
+            .on_mouse_down_out(cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
+                if sub_at.get().is_none_or(|b| !b.contains(&ev.position)) { w.create_menu = None; cx.notify(); }
+            }))
+            .children(made.into_iter().enumerate().map(|(i, r)| r.selected(sel == Some(i)).on_hover(hover_sub(false))))
+            .child(crate::design::MenuSeparator::new()).child(import);
+        let mut out = div().child(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3));
+        // `DropdownMenuSubContent`: beside the menu, its first row level with 导入; on the left where the right has no room
+        if let (true, Some(row)) = (sub, nav.row.get()) {
+            let record = nav.sub_bounds.clone();
+            let sub_sel = nav.sub_sel;
+            let rows = self.import_items(parent, cx).into_iter().enumerate().map(|(i, r)| r.selected(sub_sel == Some(i)));
+            let menu = Bounds::new(point(row.left() - px(crate::design::menu::PAD), row.top() - px(crate::design::menu::PAD)), size(px(menu_w::SM), px(0.)));
+            out = out.child(deferred(crate::design::beside(menu, 4., false).child(
+                Popover::new("create-import-menu").menu().submenu().w(px(menu_w::MD))
+                    .child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
+                    .children(rows)
+            )).with_priority(3));
+        }
+        Some(out.into_any_element())
     }
 
-    /// 新建's rows, making things in `parent`: the "+" menus, and the top of a folder page's header "…".
+    /// Opens the 新建 menu `menu` (None shuts it), its keys its own while it is open.
+    pub(crate) fn set_create_menu(&mut self, menu: Option<(Option<String>, Point<Pixels>, SharedString)>, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_menu = menu;
+        let nav = &mut self.create_nav;
+        (nav.sub, nav.sel, nav.sub_sel) = (false, None, None);
+        if self.create_menu.is_some() {
+            let f = nav.focus.get_or_insert_with(|| cx.focus_handle()).clone();
+            if !f.is_focused(window) { nav.back = window.focused(cx); }
+            window.focus(&f, cx);
+        }
+        cx.notify();
+    }
+
+    /// Shuts a row's menu, or the 新建 menu unless it has the keys (its own Esc shuts its submenu
+    /// first): whether one was open.
+    pub(crate) fn close_list_menus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        let create = self.create_menu.is_some() && !self.create_nav.focus.as_ref().is_some_and(|f| f.is_focused(window));
+        // a row's menu with the keys shuts itself on Esc and gives the focus back (`Popover::keyboard`)
+        let row = self.row_menu.is_some() && !crate::design::menu_has_focus(window);
+        if !row && !create { return false; }
+        if row { self.row_menu = None; }
+        if create { self.create_menu = None; }
+        cx.notify();
+        true
+    }
+
+    /// The 新建 menu's keys (Radix's DropdownMenu): ↑ ↓ Home End move, ↩ or Space picks, → opens 导入's
+    /// submenu, ← and Esc shut it, then Esc (or Tab) the menu.
+    fn create_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((parent, _, _)) = self.create_menu.clone() else { return false };
+        let (n, m) = (Self::create_list().len(), crate::transfer::import_list().len());
+        let step = |at: Option<usize>, len: usize| match key {
+            "down" => Some(at.map_or(0, |i| (i + 1).min(len - 1))),
+            "up" => Some(at.map_or(len - 1, |i| i.saturating_sub(1))),
+            "home" => Some(0),
+            _ => Some(len - 1),
+        };
+        let nav = &mut self.create_nav;
+        match key {
+            "up" | "down" | "home" | "end" => if nav.sub { nav.sub_sel = step(nav.sub_sel, m) } else { nav.sel = step(nav.sel, n + 1) },
+            "right" if !nav.sub && nav.sel == Some(n) => (nav.sub, nav.sub_sel) = (true, Some(0)),
+            "left" | "escape" if nav.sub => (nav.sub, nav.sub_sel, nav.sel) = (false, None, Some(n)),
+            "escape" | "tab" => self.create_menu = None,
+            "enter" | "space" => match (nav.sub, nav.sub_sel, nav.sel) {
+                (true, Some(i), _) => { let pick = crate::transfer::import_list()[i].4; self.run_import(pick, parent, window, cx); }
+                (false, _, Some(i)) if i == n => (nav.sub, nav.sub_sel) = (true, Some(0)),
+                (false, _, Some(i)) => { let make = Self::create_list()[i].3; self.make(make, parent, window, cx); }
+                _ => {}
+            },
+            "left" | "right" => {}
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// The kinds the 新建 menu makes, in order: id, illustration, label, what it makes.
+    fn create_list() -> Vec<(&'static str, &'static str, &'static str, Make)> {
+        vec![
+            ("create-document", "doc", tr("文档", "Document"), Make::Doc),
+            ("create-markdown", "markdown", "Markdown", Make::Markdown),
+            // 数据库 above 画板 (the maintainer, 2026-11-25: the more finished of the two first).
+            ("create-table", "datatable", crate::settings::text("数据库"), Make::Table),
+            ("create-board", "board", crate::settings::text("画板"), Make::Board),
+            ("create-folder", "folder", tr("文件夹", "Folder"), Make::Folder),
+        ]
+    }
+
+    /// Makes `make` in `parent` (from a click or the keyboard).
+    fn make(&mut self, make: Make, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        (self.row_menu, self.create_menu) = (None, None);
+        match make {
+            Make::Doc => self.create_doc(false, parent, window, cx),
+            Make::Markdown => self.create_doc(true, parent, window, cx),
+            Make::Table => self.create_table(parent, window, cx),
+            Make::Board => self.create_board(parent, window, cx),
+            Make::Folder => self.new_folder(parent, window, cx),
+        }
+    }
+
+    /// 新建's rows, making things in `parent`.
     pub(crate) fn create_rows(&self, parent: Option<String>, cx: &mut Context<Self>) -> Vec<crate::design::MenuItem> {
         // each kind its own solid, coloured mark (assets/illus/kinds), so a glance tells them apart
-        let row = |id: &'static str, kind: &'static str, label: &'static str| crate::design::MenuItem::new(id).leading(img(format!("illus/kinds/{kind}.svg")).flex_none().size(px(18.))).label(label);
-        let (doc_parent, md_parent, board_parent, table_parent, folder_parent) = (parent.clone(), parent.clone(), parent.clone(), parent.clone(), parent);
-        let mut out = vec![
-            row("create-document", "doc", tr("文档", "Document")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_doc(false, doc_parent.clone(), window, cx) })),
-            row("create-markdown", "markdown", "Markdown").on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_doc(true, md_parent.clone(), window, cx) })),
-        ];
-        // 数据库 above 画板 (the maintainer, 2026-11-25: the more finished of the two first).
-        out.push(row("create-table", "datatable", crate::settings::text("数据库")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_table(table_parent.clone(), window, cx) })));
-        out.push(row("create-board", "board", crate::settings::text("画板")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.create_board(board_parent.clone(), window, cx) })));
-        out.push(row("create-folder", "folder", tr("文件夹", "Folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(folder_parent.clone(), window, cx) })));
-        out
+        Self::create_list().into_iter().map(|(id, kind, label, make)| {
+            let parent = parent.clone();
+            crate::design::MenuItem::new(id).leading(img(format!("illus/kinds/{kind}.svg")).flex_none().size(px(18.))).label(label)
+                .on_click(cx.listener(move |w, _, window, cx| w.make(make, parent.clone(), window, cx)))
+        }).collect()
     }
 
     /// A folder's path from its top-level folder, as its page's header shows it.
@@ -194,10 +340,11 @@ impl Workspace {
             self.crumb_more("folder-crumb-more", hidden, cx)
         });
         let link = |key: String, label: String, target: Option<String>| {
-            div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag().flex_none().max_w(px(220.)).px(px(4.)).rounded(px(6.))
-                .overflow_hidden().whitespace_nowrap().text_ellipsis().cursor_pointer()
+            // the ring goes round the box, so the clipping is the label's own
+            crate::design::focus::focusable(div().id(SharedString::from(format!("folder-crumb-{key}"))).no_drag().flex_none().max_w(px(220.)).px(px(4.)).rounded(px(6.))
+                .cursor_pointer()
                 .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page()))
-                .child(ui_text(label).optical())
+                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(label).optical())), 6.)
                 .on_click(cx.listener(move |w, _, window, cx| match &target { Some(t) => w.open(t, window, cx), None => w.show_view(View::Default, cx) }))
         };
         // The path starts at its top-level folder, by that folder's name (W5).
@@ -236,12 +383,15 @@ impl Workspace {
         let grid = self.folder_page.grid && !children.is_empty();
         let body = if children.is_empty() {
             crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element()
-        } else if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
+        } else {
+            let items = if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
+            self.page_keys(items, children.iter().map(|e| e.id.clone()).collect(), window, cx)
+        };
         div().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).into_any_element()
     }
 
     pub(crate) fn folder_row_menu(&self, m: crate::app::RowMenu, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (doc, folder, rename, dup, mv, del) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
+        let (doc, folder, rename, dup, mv, del, win) = (m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone(), m.id.clone());
         let row = |id: &'static str, glyph: &'static str, label: &'static str| crate::design::MenuItem::new(id).icon(glyph).label(label);
         let pos = m.pos;
         // The row's "…" only manages the folder (新建 is the "+" beside it); a
@@ -253,11 +403,14 @@ impl Workspace {
         let page = m.from.as_deref() == Some(crate::folder_page::header::TB_MORE);
         vec![deferred(anchored().anchor(m.corner).position(pos).snap_to_window_with_margin(px(8.)).child(crate::design::Popover::new("folder-row-menu").menu().fit(crate::design::room(pos, m.corner)).w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.row_menu = None; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.row_menu = None; cx.notify(); }))
             .when(page, |d| d.child(row("fr-batch", "batch", crate::settings::text("批量管理"))
                 .on_click(cx.listener(|w, _, _, cx| { w.row_menu = None; w.batch = Some(vec![]); w.batch_top = None; w.folder_page.view_menu = false; cx.notify(); }))))
             .when(create, |d| d
                 .child(row("fr-new-doc", "doc", tr("新建文档", "New document")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_child(&doc, window, cx); })))
                 .child(row("fr-new-folder", "folder", tr("新建文件夹", "New folder")).on_click(cx.listener(move |w, _, window, cx| { w.row_menu = None; w.new_folder(Some(folder.clone()), window, cx); }))))
+            // as a page's row menu has it (after 新建, before the rest): its page in a window of its own
+            .child(row("fr-window", "copy", crate::settings::text("在新窗口中打开")).on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(win.clone(), window, cx))))
             .child(row("fr-rename", "pen-line", tr("重命名", "Rename")).on_click(cx.listener(move |w, _, window, cx| w.start_rename(&rename, window, cx))))
             // the folder with everything in it, in the background, as a document's 创建副本 is
             .child(row("fr-copy", "copy", tr("创建副本", "Duplicate")).on_click(cx.listener(move |w, _, window, cx| w.duplicate_doc(&dup, window, cx))))
@@ -274,13 +427,13 @@ pub(crate) type Crumb = (String, Option<String>);
 impl Workspace {
     /// A breadcrumb's "…" for the crumbs it folds (shadcn's BreadcrumbEllipsis): a click opens them
     /// as a menu hung from it; hovering shows the path.
-    pub(crate) fn crumb_more(&self, key: &'static str, hidden: Vec<Crumb>, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn crumb_more(&self, key: &'static str, hidden: Vec<Crumb>, cx: &mut Context<Self>) -> crate::design::focus::Focusable {
         let path = hidden.iter().map(|c| c.0.as_str()).collect::<Vec<_>>().join(" / ");
         let open = self.crumb_menu.is_some();
-        div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
+        crate::design::focus::focusable(div().id(key).no_drag().relative().flex_none().size(px(20.)).flex().items_center().justify_center().rounded(px(4.)).cursor_pointer()
             .text_color(crate::ui::crumb_ink()).hover(|s| s.text_color(crate::ui::crumb_page())).when(open, |d| d.text_color(crate::ui::crumb_page()))
             .child(self.folder_page.track(key)).child("…")
-            .when(!open, |d| d.tip(&path, None))
+            .when(!open, |d| d.tip(&path, None)), 4.)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |w, _: &ClickEvent, _, cx| {
                 // hung from the measured "…", never the pointer
@@ -296,6 +449,7 @@ impl Workspace {
         let (items, pos, corner) = self.crumb_menu.clone()?;
         let menu = crate::design::Popover::new("crumb-menu").menu().fit(crate::design::room(pos, corner)).w(px(crate::design::menu_w::SM))
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.crumb_menu = None; cx.notify(); }))
+            .keyboard(crate::docmenu::on_ws(cx, |w, cx| { w.crumb_menu = None; cx.notify(); }))
             .children(items.into_iter().enumerate().map(|(i, (label, target))| crate::design::MenuItem::new(("crumb-item", i)).label(label)
                 .on_click(cx.listener(move |w, _, window, cx| {
                     w.crumb_menu = None;

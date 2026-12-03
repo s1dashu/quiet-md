@@ -257,7 +257,7 @@ impl Editor {
             ButtonAction::OpenLink => {
                 let src = b.src.trim();
                 if is_link_input(src) {
-                    crate::editor::link::open(cx, &normalize(src));
+                    if !crate::editor::link::open(cx, &normalize(src)) { self.toast_kind(ToastKind::Info, crate::editor::link::not_opened(), cx); }
                 } else {
                     self.toast_kind(ToastKind::Error, crate::settings::tr("请输入有效的链接", "Enter a valid link"), cx);
                 }

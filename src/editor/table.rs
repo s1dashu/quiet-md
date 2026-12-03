@@ -49,8 +49,8 @@ pub struct TableUi {
 pub type Stuck = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
 
 pub enum Drag {
-    /// Dragging the right border of column `col`.
-    Resize { table: BlockId, col: usize, x0: f32, w0: f32, live: f32 },
+    /// Dragging the right border of column `col`, the table drawn in a text column `avail` wide.
+    Resize { table: BlockId, col: usize, x0: f32, w0: f32, live: f32, avail: f32 },
     /// Extending a row / column selection along its bar.
     Bars { table: BlockId, cols: bool },
     /// Moving the selected lines `a..=b`, pressed on line `line`. It starts
@@ -76,9 +76,10 @@ impl Drag {
 }
 
 impl Editor {
-    /// Column widths a table is drawn with (live while one is dragged).
-    pub(super) fn table_widths(&self, id: BlockId, t: &Table) -> Vec<f32> {
-        let mut w = t.col_widths.clone();
+    /// Column widths a table is drawn with in a text column `avail` wide (`Table::widths_in`;
+    /// live while one is dragged).
+    pub(super) fn table_widths(&self, id: BlockId, t: &Table, avail: f32) -> Vec<f32> {
+        let mut w = t.widths_in(avail);
         if let Some(Drag::Resize { table, col, live, .. }) = &self.tables.drag
             && *table == id
             && let Some(x) = w.get_mut(*col)
@@ -329,7 +330,7 @@ impl Editor {
         let Some(d) = self.tables.drag.take() else { return };
         self.tables.scrolled = None;
         match d {
-            Drag::Resize { table, col, live, .. } if self.core.table_set_width(table, col, live) => {
+            Drag::Resize { table, col, live, avail, .. } if self.core.table_set_width(table, col, live, avail) => {
                 self.changed_preserving_viewport(window, cx);
             }
             Drag::Move { started: true, drop, .. } => {
@@ -495,11 +496,12 @@ impl Element for Sticky {
 }
 
 impl R<'_> {
-    pub(super) fn table(&self, b: &Block, t: &Table, root: bool, cx: &mut Context<Editor>) -> AnyElement {
+    /// Table `t` in a text column `avail` wide.
+    pub(super) fn table(&self, b: &Block, t: &Table, root: bool, avail: f32, cx: &mut Context<Editor>) -> AnyElement {
         let ed = self.ed;
         let id = b.id;
         let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, quote: false, width: 0. };
-        let widths = ed.table_widths(id, t);
+        let widths = ed.table_widths(id, t, avail);
         let n = widths.len();
         let nrows = t.rows.len();
         let total: f32 = widths.iter().sum();
@@ -546,7 +548,7 @@ impl R<'_> {
             } else {
                 cell.bg.as_ref().and_then(|x| theme::block_bg(&x.0)).or(header.then(Theme::table_header))
             };
-            let table_r = if crate::settings::feishu() { 0. } else { theme::style().num("table.radius") };
+            let table_r = theme::style().num("table.radius");
             let el = div()
                     .relative()
                     // (`row_span` / `col_span` would reset the start line.)
@@ -766,7 +768,7 @@ impl R<'_> {
                         MouseButton::Left,
                         cx.listener(move |e, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: f32::from(ev.position.x), w0, live: w0 });
+                            e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: f32::from(ev.position.x), w0, live: w0, avail });
                             cx.notify();
                         }),
                     ),
@@ -813,6 +815,34 @@ impl R<'_> {
             }
         });
         let (scroll, bar) = ed.tables.hscroll.borrow_mut().entry(id).or_insert_with(|| (ScrollHandle::new(), Default::default())).clone();
+        // 表注: one centred line above the table, as wide as the grid, like an
+        // image description under its image. Inline formulas render unless the
+        // field is being typed in. An empty one only shows while the table is
+        // selected or its caption edited, so it never outshines the table.
+        let caption_text = t.caption.as_deref().unwrap_or_default();
+        let caption_active = !ed.read_only && (whole || caret_in || sel.is_some() || ed.caption_is_editing(id));
+        let show_caption = root && (!caption_text.trim().is_empty() || caption_active);
+        let caption_row = (show_caption && !self.ghost)
+            .then(|| ed.caption_field(id))
+            .flatten()
+            .map(|_| {
+                div()
+                    .id(("table-caption", id.0))
+                    .w_full()
+                    .flex()
+                    .mb(px(6.))
+                    .font_family(theme::DOC_UI_FONT)
+                    .child(ed.caption_view(id, super::caption::CaptionKind::Table, BAR + total, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|e, _, _, cx| {
+                            cx.stop_propagation();
+                            e.core.clear_block_sel();
+                            e.menu = None;
+                            cx.notify();
+                        }),
+                    )
+            });
         div()
             .flex()
             .child(
@@ -834,7 +864,7 @@ impl R<'_> {
                             .pb(px(12.))
                             .overflow_x_scroll()
                             .track_scroll(&scroll)
-                            .child(grid),
+                            .child(div().flex().flex_col().w(px(BAR + total)).when_some(caption_row, |d, c| d.child(c)).child(grid)),
                     )
                     .child(edges.absolute().top_0().left_0().size_full())
                     // In the 12 below the cells, under the text column.

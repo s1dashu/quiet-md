@@ -16,6 +16,8 @@ use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat, h
 /// Text mime types that we'll offer to other programs.
 pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
     ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+/// quiet.md: offered beside the text when our copy has HTML.
+pub(crate) const HTML_MIME_TYPE: &str = "text/html";
 pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
 
 /// Text mime types that we'll accept from other programs.
@@ -178,7 +180,25 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
+    /// quiet.md: the HTML flavor of our copy, if it has one.
+    fn html(&self) -> Option<String> {
+        match self.contents.as_ref()?.entries() {
+            [ClipboardEntry::String(s), ..] => s.html.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn has_html(&self) -> bool {
+        self.html().is_some()
+    }
+
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        if mime_type == HTML_MIME_TYPE {
+            if let Some(html) = self.html() {
+                self.send_bytes(fd, html.into_bytes());
+            }
+            return;
+        }
         if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
             self.send_bytes(fd, text.as_bytes().to_owned());
         }

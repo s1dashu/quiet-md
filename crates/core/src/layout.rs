@@ -137,7 +137,7 @@ pub(super) struct Scan {
     pub pending: Vec<String>,
     /// A folder could not be read: what is missing may just be unreadable.
     pub partial: bool,
-    /// Folders gone into that hold nothing listed: not shown unless the user made them.
+    /// Folders gone into that hold nothing listed, though something is in them: not shown unless the user made them.
     pub empty: Vec<String>,
     /// Folders not gone into (`shown::skips_dir`, `.gitignore`): what is in them is not looked at.
     pub skipped: Vec<String>,
@@ -212,7 +212,10 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
             }
         }
         rules.truncate(rules.len() - n_rules);
-        shows
+        // Nothing in it at all (a `.DS_Store` aside): a folder just made in the Finder, or emptied
+        // there, shows as the Finder shows it (#493). One holding only files that are not notes
+        // (a code checkout's `src`) stays out.
+        shows || (!rel.is_empty() && names.iter().all(|n| n.starts_with('.') && !n.ends_with(".icloud")))
     }
     let mut out = Scan::default();
     walk(root, "", &mut vec![], ours, &mut out, observe);

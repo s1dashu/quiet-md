@@ -1,13 +1,16 @@
-//! Copied blocks as HTML for other apps (Word, browsers) and Windows'
-//! `HTML Format` (CF_HTML) envelope around it. Plain tags with inline
-//! styles, which those apps keep; `paste::html_to_blocks` reads it back.
+//! Copied blocks as HTML for other apps (Word, browsers, Feishu and other
+//! online documents) and the envelopes around it: Windows' `HTML Format`
+//! (CF_HTML), a whole page for macOS's `public.html` and Linux's
+//! `text/html`. Plain tags with inline styles, which those apps keep;
+//! `paste::html_to_blocks` reads it back.
 
 use crate::model::*;
 use crate::palette::Rgba;
 use std::fmt::Write;
 use std::path::Path;
 
-/// `blocks` as an HTML fragment. Local images point at their files.
+/// `blocks` as an HTML fragment. Local images are inlined as data URIs:
+/// a web page cannot read a `file:` URL.
 pub fn blocks_to_html(blocks: &[Block], library_dir: &Path) -> String {
     let mut out = String::new();
     write_blocks(blocks, library_dir, &mut out);
@@ -126,6 +129,9 @@ fn block(b: &Block, dir: &Path, out: &mut String) {
 
 fn table(t: &Table, dir: &Path, out: &mut String) {
     out.push_str("<table border=\"1\" style=\"border-collapse:collapse\">");
+    if let Some(c) = t.caption.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        let _ = write!(out, "<caption>{}</caption>", esc(c));
+    }
     for (r, row) in t.rows.iter().enumerate() {
         out.push_str("<tr>");
         for (c, cell) in row.iter().enumerate() {
@@ -145,12 +151,20 @@ fn table(t: &Table, dir: &Path, out: &mut String) {
     out.push_str("</table>");
 }
 
-/// Remote and inline images as they are; a library file as a `file:` URL.
+/// Inline images up to this size; a larger one stays a `file:` URL.
+const INLINE_IMAGE: u64 = 10 * 1024 * 1024;
+
+/// Remote and inline images as they are; a library image as a data URI
+/// (online documents upload it), or a `file:` URL when too big for that.
 fn image_url(src: &str, dir: &Path) -> Option<String> {
+    use base64::Engine;
     if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:image/") {
         return Some(src.to_string());
     }
     let path = crate::store::export_path_in(dir, src)?;
+    if let Some((bytes, mime)) = crate::store::read_bounded(&path, INLINE_IMAGE).ok().and_then(|b| crate::data_images::image_mime(&b).map(|m| (b, m))) {
+        return Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
+    }
     let p = path.to_string_lossy().replace('\\', "/");
     let p = p.strip_prefix("//?/").unwrap_or(&p);
     let enc: String = p.bytes().map(|c| match c {
@@ -158,6 +172,24 @@ fn image_url(src: &str, dir: &Path) -> Option<String> {
         _ => format!("%{c:02X}"),
     }).collect();
     Some(if enc.starts_with('/') { format!("file://{enc}") } else { format!("file:///{enc}") })
+}
+
+/// A copy that is only pictures (empty lines aside): the first library picture's bytes and MIME
+/// type, for the apps that paste an image but not HTML (chat inputs: 豆包, WorkBuddy). A copy
+/// with text gives none: WeChat would take the picture alone and drop the text.
+pub fn picture_only(blocks: &[Block], dir: &Path) -> Option<(Vec<u8>, &'static str)> {
+    let mut first = None;
+    for b in blocks {
+        match &b.kind {
+            BlockKind::Image { src, .. } if b.children.is_empty() => { first.get_or_insert(src.as_str()); }
+            BlockKind::Text if b.text.text.trim().is_empty() && b.children.is_empty() => {}
+            _ => return None,
+        }
+    }
+    let path = crate::store::export_path_in(dir, first?)?;
+    let bytes = crate::store::read_bounded(&path, INLINE_IMAGE).ok()?;
+    let mime = crate::data_images::image_mime(&bytes)?;
+    Some((bytes, mime))
 }
 
 fn inline(t: &RichText) -> String {
@@ -204,6 +236,12 @@ fn css(c: Rgba) -> String {
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A fragment as a whole UTF-8 page, as browsers put it in macOS's
+/// `public.html` and Linux's `text/html`.
+pub fn html_page(fragment: &str) -> String {
+    format!("<html><head><meta charset=\"utf-8\"></head><body>{fragment}</body></html>")
 }
 
 const START: &str = "<!--StartFragment-->";
@@ -279,5 +317,42 @@ mod tests {
         let back = xml(html_to_blocks(&html));
         assert!(back.contains("colspan=\"2\""), "{html}\n{back}");
         assert!(back.contains("text-color=\"red\""), "{html}\n{back}");
+    }
+
+    #[test]
+    /// 豆包 / WorkBuddy: a copy of pictures alone also hands the first picture over; with text, none.
+    fn picture_only_copies_hand_the_picture_over() {
+        let dir = std::env::temp_dir().join(format!("clip-pic-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".assets")).unwrap();
+        std::fs::write(dir.join(".assets/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, Default::default());
+        let (bytes, mime) = picture_only(&[img(".assets/a.png"), Block::text(""), img(".assets/a.png")], &dir).unwrap();
+        assert_eq!((bytes.len(), mime), (12, "image/png"));
+        assert!(picture_only(&[img(".assets/a.png"), Block::text("words")], &dir).is_none());
+        assert!(picture_only(&[img(".assets/missing.png")], &dir).is_none());
+        assert!(picture_only(&[], &dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn library_images_inline_as_data() {
+        let d = crate::vfs::temp_dir().join(format!("fdl-clip-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(d.join(".assets")).unwrap();
+        std::fs::write(d.join(".assets/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+        std::fs::write(d.join(".assets/b.svg"), b"<svg/>").unwrap();
+        let doc = crate::docxml::parse("<title></title>\n<img href=\".assets/a.png\" width=\"300\"/>\n<img href=\".assets/b.svg\"/>\n<img href=\"https://x/y.png\"/>\n").unwrap();
+        let html = blocks_to_html(&doc.blocks, &d);
+        assert!(html.contains("<img src=\"data:image/png;base64,iVBORw0KGgpyZXN0\" width=\"300\">"), "{html}");
+        // Not an image we show: a link to the file.
+        assert!(html.contains("<img src=\"file://") && html.contains("b.svg"), "{html}");
+        assert!(html.contains("<img src=\"https://x/y.png\">"), "{html}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn page_wraps_fragment() {
+        let page = html_page("<h1>T</h1>");
+        assert!(page.starts_with("<html><head><meta charset=\"utf-8\">") && page.contains("<body><h1>T</h1></body>"), "{page}");
+        assert_eq!(xml(html_to_blocks(&page)), xml(html_to_blocks("<h1>T</h1>")));
     }
 }

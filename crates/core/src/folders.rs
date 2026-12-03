@@ -5,7 +5,7 @@ impl Store {
     /// It takes the parsed documents along, so its `list` reads only files that changed.
     pub fn tree_writer(&self) -> Self {
         Self { file_changes: vec![], top_dir: self.top_dir.clone(), index: self.index.clone(), foreign: self.foreign.clone(), trash: self.trash.clone(), flat: self.flat,
-            loaded: Default::default(), copied: Default::default(), parsed: self.parsed.clone(), checked: self.checked.clone(), inodes: self.inodes.clone(), inodes_due: Default::default(), writes: Default::default(), warnings: vec![], migrated: None, batch: Default::default(), view: Default::default(),
+            loaded: Default::default(), written: Default::default(), copied: Default::default(), parsed: self.parsed.clone(), checked: self.checked.clone(), inodes: self.inodes.clone(), inodes_due: Default::default(), writes: Default::default(), warnings: vec![], migrated: None, batch: Default::default(), view: Default::default(),
             v5: self.v5, me: self.me.clone(), clock: self.clock.clone(), seen: self.seen.clone(), merged: self.merged.clone(), key: self.key.clone(), place_by_hand: self.place_by_hand, v6: self.v6, seen_trash: self.seen_trash.clone(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: self.here.clone() , clean_due: None, v4_stars: self.v4_stars.clone() }
     }
 
@@ -45,6 +45,19 @@ impl Store {
         if let Err(e) = self.save_index() { self.index.remove(&id); let _ = crate::vfs::remove_dir(self.abs(&rel)); return Err(e); }
         self.record_file_change(&id, None);
         Ok(id)
+    }
+
+    /// The folder at `path` (names, outermost first) inside `parent` (`None`: the
+    /// top), each one made where it is missing; `parent` itself for an empty path.
+    /// Where a name is taken twice, the older folder.
+    pub fn folder_at(&mut self, parent: Option<&str>, path: &[&str]) -> Result<Option<String>> {
+        let mut at = parent.map(str::to_string);
+        for name in path {
+            let found = self.index.iter().filter(|(_, m)| !m.local() && m.parent == at && m.folder.as_deref().is_some_and(|f| f == *name || f == file_name_for(name)))
+                .min_by_key(|(k, m)| (m.created, k.as_str())).map(|(k, _)| k.clone());
+            at = Some(match found { Some(id) => id, None => self.create_folder(name, at.as_deref())? });
+        }
+        Ok(at)
     }
 
     /// 创建副本 of `id`, named `title`, beside it: a document of any kind, or a

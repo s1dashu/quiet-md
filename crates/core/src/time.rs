@@ -105,34 +105,58 @@ pub fn now_ms() -> u64 {
 pub fn local_offset() -> i64 {
     use std::sync::OnceLock;
     static OFF: OnceLock<i64> = OnceLock::new();
-    *OFF.get_or_init(|| {
-        // The browser knows the zone; there is no `date` to run.
-        #[cfg(target_family = "wasm")]
-        return -(js_sys::Date::new_0().get_timezone_offset() as i64) * 60;
-        // `date +%z` prints e.g. +0800.
-        let mut date = std::process::Command::new("date");
-        // On Windows only a `date.exe` on PATH (Git's) answers: without a console window.
-        #[cfg(target_os = "windows")]
-        { use std::os::windows::process::CommandExt; date.creation_flags(0x0800_0000); }
-        date.arg("+%z")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| {
-                let s = s.trim();
-                let sign = if s.starts_with('-') { -1 } else { 1 };
-                let digits = s.trim_start_matches(['+', '-']);
-                let h: i64 = digits.get(0..2)?.parse().ok()?;
-                let m: i64 = digits.get(2..4)?.parse().ok()?;
-                Some(sign * (h * 3600 + m * 60))
-            })
-            .unwrap_or(8 * 3600)
-    })
+    *OFF.get_or_init(system_offset)
+}
+
+/// The browser knows the zone; there is no `date` to run.
+#[cfg(target_family = "wasm")]
+fn system_offset() -> i64 { -(js_sys::Date::new_0().get_timezone_offset() as i64) * 60 }
+
+#[cfg(not(target_family = "wasm"))]
+fn system_offset() -> i64 {
+    // `date +%z` prints e.g. +0800.
+    let mut date = std::process::Command::new("date");
+    // On Windows only a `date.exe` on PATH (Git's) answers: without a console window.
+    #[cfg(target_os = "windows")]
+    { use std::os::windows::process::CommandExt; date.creation_flags(0x0800_0000); }
+    date.arg("+%z")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| {
+            let s = s.trim();
+            let sign = if s.starts_with('-') { -1 } else { 1 };
+            let digits = s.trim_start_matches(['+', '-']);
+            let h: i64 = digits.get(0..2)?.parse().ok()?;
+            let m: i64 = digits.get(2..4)?.parse().ok()?;
+            Some(sign * (h * 3600 + m * 60))
+        })
+        .unwrap_or(8 * 3600)
+}
+
+/// `format` with the local date and time of unix `secs` filled in, for the names quick notes
+/// get: `YYYY` `YY` `MM` `DD` `HH` `mm` `ss`, the longest first; text in `[…]` stays as written.
+pub fn expand_date(format: &str, secs: u64) -> String {
+    let (y, mo, d, h, mi) = civil(secs);
+    let mut out = String::new();
+    let mut rest = format;
+    while let Some(c) = rest.chars().next() {
+        if c == '[' && let Some(end) = rest.find(']') { out.push_str(&rest[1..end]); rest = &rest[end + 1..]; continue }
+        match ["YYYY", "YY", "MM", "DD", "HH", "mm", "ss"].into_iter().find(|t| rest.starts_with(t)) {
+            Some(t) => {
+                let n = match t { "YYYY" => y, "YY" => y.rem_euclid(100), "MM" => mo as i64, "DD" => d as i64, "HH" => h as i64, "mm" => mi as i64, _ => (secs % 60) as i64 };
+                out.push_str(&format!("{n:0w$}", w = t.len()));
+                rest = &rest[t.len()..];
+            }
+            None => { out.push(c); rest = &rest[c.len_utf8()..]; }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{local_to_unix, parse_date};
+    use super::{expand_date, local_to_unix, parse_date};
 
     #[test]
     fn front_matter_dates() {
@@ -162,5 +186,23 @@ mod tests {
             assert_eq!(parse_date(bad), None, "{bad}");
         }
         assert_eq!(parse_date("2024-02-29"), Some(local(2024, 2, 29, 0, 0)), "a leap day");
+    }
+
+    #[test]
+    fn quick_note_names() {
+        let t = local_to_unix(2026, 11, 7, 9, 5) as u64 + 3;
+        for (format, want) in [
+            ("YYYYMMDD", "20261107"),
+            ("YYYY-MM-DD HHmm", "2026-11-07 0905"),
+            ("YY.MM.DD HH:mm:ss", "26.11.07 09:05:03"),
+            ("Memo YYYYMMDD", "Memo 20261107"),
+            ("[Summary] DD", "Summary 07"),
+            ("Summary", "Su05ary"),
+            ("日记 YYYY年MM月DD日", "日记 2026年11月07日"),
+            ("[unclosed", "[unclosed"),
+            ("", ""),
+        ] {
+            assert_eq!(expand_date(format, t), want, "{format}");
+        }
     }
 }
