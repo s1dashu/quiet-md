@@ -65,29 +65,31 @@ impl Workspace {
         }
         let cache = cache_dir(&remote);
         let pull = { let (r, c) = (remote.clone(), cache.clone()); cx.background_spawn(async move { pull(&r, &c) }) };
+        let progress = tr("正在拉取远程目录…", "Pulling the remote directory…");
+        self.show_toast_kind(ToastKind::Info, progress, cx);
         cx.spawn_in(window, async move |this, cx| {
             let pulled = pull.await;
-            let _ = this.update_in(cx, |w, window, cx| match pulled {
-                Ok((n, failed)) => w.remote_pulled(remote, cache, n, failed, window, cx),
-                Err(e) => w.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("拉取远程目录失败", "Pulling the remote directory failed"))
-                    .description(crate::settings::diagnostic(&e.to_string())), cx),
+            let _ = this.update_in(cx, |w, window, cx| {
+                w.dismiss_progress(progress, cx);
+                match pulled {
+                    Ok((_n, failed)) => w.remote_pulled(remote, cache, failed, window, cx),
+                    Err(e) => w.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("拉取远程目录失败", "Pulling the remote directory failed"))
+                        .description(crate::settings::diagnostic(&e.to_string())), cx),
+                }
             });
         }).detach();
     }
 
     /// The pull is done: the cache folder joins the sidebar with its remote
-    /// recorded; a toast says what came over, listing what did not.
-    fn remote_pulled(&mut self, remote: RemoteRef, cache: PathBuf, n: usize, failed: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// recorded. Only files that failed to come over are reported.
+    fn remote_pulled(&mut self, remote: RemoteRef, cache: PathBuf, failed: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.add_remote_folder(&cache, remote.clone()) {
             Ok(key) => {
-                // The connection joins the globe menu's recent list.
                 remote_ssh::remember(&remote);
                 self.folder_added(&key, window, cx);
-                let mut t = crate::design::Toast::new(ToastKind::Info, crate::localized_format!("已从「{}」拉取 {} 个 Markdown 文件", "Pulled {} Markdown files from “{}”", n, remote.alias));
                 if !failed.is_empty() {
-                    t = t.description(crate::localized_format!("{} 个文件没有拉到：{}", "{} files did not come over: {}", failed.len(), failed.join("、")));
+                    self.show_toast_kind(ToastKind::Error, &crate::localized_format!("{} 个文件没有拉到：{}", "{} files did not come over: {}", failed.len(), failed.join("、")), cx);
                 }
-                self.show_toast_with(t, cx);
             }
             Err(e) => self.add_failed(e, cx),
         }
