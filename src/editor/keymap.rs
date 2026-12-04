@@ -40,6 +40,8 @@ actions!(
         Copy,
         CopyMarkdown,
         SpaceCjk,
+        FormatJson,
+        CompactJson,
         Cut,
         Paste,
         PastePlain,
@@ -127,6 +129,8 @@ pub fn bind_keys(cx: &mut App) {
         ]);
     }
     let c = Some("Editor");
+    // Keep the PC defaults clear of Ctrl+Alt, which doubles as AltGr on Windows.
+    let (format_json, compact_json) = if crate::shortcuts::mac() { ("cmd-alt-m", "alt-m") } else { ("cmd-shift-y", "cmd-shift-k") };
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, c),
         KeyBinding::new("shift-backspace", Backspace, c),
@@ -146,6 +150,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("cmd-shift-v", PastePlain, c),
         KeyBinding::new("cmd-shift-c", CopyMarkdown, c),
+        KeyBinding::new(format_json, FormatJson, c),
+        KeyBinding::new(compact_json, CompactJson, c),
         KeyBinding::new("cmd-z", Undo, c),
         KeyBinding::new("cmd-shift-z", Redo, c),
         KeyBinding::new("cmd-y", Redo, c),
