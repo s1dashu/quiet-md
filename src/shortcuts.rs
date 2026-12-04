@@ -393,6 +393,8 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Paste" => (2, "粘贴", "Paste"),
         "SelectAll" => (2, "全选", "Select all"),
         "PastePlain" => (2, "粘贴为纯文本", "Paste as plain text"),
+        "FormatJson" => (2, "格式化 JSON", "Format JSON"),
+        "CompactJson" => (2, "压缩 JSON", "Compact JSON"),
         "Link" => (2, "插入链接", "Insert link"),
         "InsertReminder" => (2, "插入提醒", "Insert reminder"),
         "MoveBlockUp" => (2, "上移当前块", "Move block up"),
