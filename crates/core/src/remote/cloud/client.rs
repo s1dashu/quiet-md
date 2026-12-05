@@ -53,6 +53,11 @@ pub struct QuietCloud {
 /// Services (by address) that answered `no route` to `/commit` or `/changes`: not asked again in this process.
 static LEGACY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
+/// A first upload's requests carry about this much (a larger object goes alone): on a slow link
+/// each is there in a few minutes, and one cut short costs that much, not 32 MB; what went up
+/// stays (the next try asks what's missing).
+const UPLOAD_PART_BYTES: u64 = 4 * 1024 * 1024;
+
 /// What a one-request push came to when it didn't move the head.
 enum Pushed { Moved, Unsupported, Missing }
 
@@ -265,13 +270,13 @@ impl QuietCloud {
     /// can't be told either (the next sync finds out, `engine::State::sending`).
     fn landed(&self, commit: &str) -> bool { self.head_seq().ok().and_then(|h| h.commit).as_deref() == Some(commit) }
 
-    /// Uploads in requests of up to [`api::MAX_UPLOAD_OBJECTS`] / [`api::MAX_REQUEST_BYTES`], in order.
+    /// Uploads in requests of up to [`api::MAX_UPLOAD_OBJECTS`] / [`UPLOAD_PART_BYTES`], in order.
     fn parts<'a>(objs: &[(&'a str, Kind, &'a [u8])]) -> Vec<Vec<(&'a str, Kind, &'a [u8])>> {
         let mut out = vec![];
         let mut part: Vec<(&str, Kind, &[u8])> = vec![];
         let mut size = 0u64;
         for &(sha, kind, bytes) in objs {
-            if !part.is_empty() && (part.len() == api::MAX_UPLOAD_OBJECTS || size + bytes.len() as u64 + 128 > api::MAX_REQUEST_BYTES) {
+            if !part.is_empty() && (part.len() == api::MAX_UPLOAD_OBJECTS || size + bytes.len() as u64 + 128 > UPLOAD_PART_BYTES) {
                 out.push(std::mem::take(&mut part));
                 size = 0;
             }
@@ -290,21 +295,43 @@ impl QuietCloud {
             for s in shas { if let Some(b) = inline.get(s) { got.insert(s.clone(), b.clone()); } }
         }
         let rest: Vec<Sha> = shas.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
-        for part in rest.chunks(api::MAX_SHAS_PER_REQUEST) {
-            let mut want: Vec<Sha> = part.to_vec();
-            while !want.is_empty() {
-                let r = self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: want.clone() }).unwrap()), None)?;
-                let objs = api::decode_batch(&r.body)?;
-                if objs.is_empty() { break }
-                for (sha, kind, bytes) in objs {
-                    if kind != Kind::Blob || blob_sha(&bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
-                    got.insert(sha, bytes);
-                }
-                want.retain(|s| !got.contains_key(s));
-            }
-            for s in want { let b = self.blob(&s)?; got.insert(s, b); }
-        }
+        got.extend(self.batch_blobs(&rest)?);
         Ok(got)
+    }
+
+    /// `shas` by `/v1/objects/batch`, one request after another; what didn't come is fetched one by one.
+    fn batch_blobs(&self, shas: &[Sha]) -> Result<HashMap<Sha, Vec<u8>>> {
+        let mut got = HashMap::new();
+        for part in shas.chunks(api::MAX_SHAS_PER_REQUEST) { self.batch_into(part, &mut got)? }
+        Ok(got)
+    }
+
+    /// [`QuietCloud::batch_blobs`] for one request's worth. A request that times out or is cut
+    /// off (a slow link: a phone fetching pictures across the world at 50 KB/s never got a 16 MB
+    /// answer inside the timeout, and started the same batch over each time) is asked again as
+    /// two of half the size, down to one object a request; what came is kept.
+    fn batch_into(&self, part: &[Sha], got: &mut HashMap<Sha, Vec<u8>>) -> Result<()> {
+        let mut want: Vec<Sha> = part.iter().filter(|s| !got.contains_key(*s)).cloned().collect();
+        while !want.is_empty() {
+            let r = match self.send("POST", "/v1/objects/batch", Some(serde_json::to_vec(&Shas { shas: want.clone() }).unwrap()), None) {
+                Ok(r) => r,
+                Err(Error::Offline(_)) if want.len() > 1 => {
+                    let (a, b) = want.split_at(want.len() / 2);
+                    self.batch_into(a, got)?;
+                    return self.batch_into(b, got)
+                }
+                Err(e) => return Err(e),
+            };
+            let objs = api::decode_batch(&r.body)?;
+            if objs.is_empty() { break }
+            for (sha, kind, bytes) in objs {
+                if kind != Kind::Blob || blob_sha(&bytes) != sha { return Err(Error::Other(format!("object {sha} came back different"))) }
+                got.insert(sha, bytes);
+            }
+            want.retain(|s| !got.contains_key(s));
+        }
+        for s in want { let b = self.blob(&s)?; got.insert(s, b); }
+        Ok(())
     }
 }
 

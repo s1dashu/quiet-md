@@ -22,7 +22,12 @@ impl UreqHttp {
             .timeout_connect(Some(Duration::from_secs(15)))
             // Kept between syncs (a pause of a few seconds) to skip a new TLS handshake, 1–2 s through a proxy; one a proxy dropped meanwhile is retried (`send`).
             .max_idle_age(Duration::from_secs(55))
-            .timeout_global(Some(Duration::from_secs(300)))
+            // Stalled, not slow: a link of 30 KB/s takes minutes over a 4 MB request and must still
+            // get there (a 300 s limit on the whole request made a phone fetch the same pictures
+            // again and again, stuck at 9%); one that moves nothing for a minute is given up.
+            .timeout_per_read(Some(Duration::from_secs(60)))
+            .timeout_per_write(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_secs(3 * 3600)))
             .user_agent(concat!("Quiet/", env!("CARGO_PKG_VERSION")))
             .build();
         UreqHttp { agent: agent.into() }

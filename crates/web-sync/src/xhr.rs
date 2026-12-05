@@ -17,7 +17,10 @@ impl Http for Xhr {
         let x = XmlHttpRequest::new().map_err(|e| Error::Other(js(e)))?;
         x.open_with_async(&req.method, &req.url, false).map_err(|e| Error::Other(js(e)))?;
         x.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
-        x.set_timeout(120_000);
+        // A synchronous request can't tell stalled from slow, so contents get time for a slow link
+        // (16 MB at 30 KB/s is nine minutes; two minutes for everything made a batch never come).
+        let contents = req.url.contains("/v1/objects/") || req.url.ends_with("/commit") || req.url.ends_with("/changes") || req.body.as_ref().is_some_and(|b| b.len() > 256 * 1024);
+        x.set_timeout(if contents { 20 * 60_000 } else { 120_000 });
         for (k, v) in &req.headers {
             // Headers the browser sets itself.
             if k.eq_ignore_ascii_case("content-length") || k.eq_ignore_ascii_case("connection") { continue }
