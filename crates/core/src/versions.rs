@@ -28,7 +28,23 @@ pub struct Version {
     /// 命名版本: a name the user gave this snapshot (A3). Stored beside the
     /// snapshot in `<name>.name` so the JSON-free directory stays the index.
     pub label: Option<String>,
+    /// Who wrote over this text, and in which batch (`<name>.who`, docs/design/agent-safety-net.md §1):
+    /// "Claude Code 改之前". None for a snapshot from before the log.
+    pub who: Option<Who>,
 }
+
+/// What a snapshot's `.who` side file says: the write that replaced its text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Who {
+    pub actor: crate::provenance::Actor,
+    pub batch: String,
+}
+
+fn who_path(dir: &Path, name: &str) -> PathBuf { dir.join(format!("{name}.who")) }
+fn who_of(dir: &Path, name: &str) -> Option<Who> { serde_json::from_slice(&crate::vfs::read(who_path(dir, name)).ok()?).ok() }
+
+/// A snapshot's side files (its name, who wrote over it) go wherever it goes.
+fn side_files(dir: &Path, name: &str) -> [PathBuf; 2] { [label_path(dir, name), who_path(dir, name)] }
 
 /// Longest label kept; longer input is cut rather than refused.
 pub const MAX_LABEL: usize = 40;
@@ -73,7 +89,7 @@ pub fn stamp(name: &str) -> Option<u64> { name.split_once('-')?.0.parse().ok() }
 fn safe_name(name: &str) -> bool {
     !name.contains('/') && !name.contains('\\') && !name.contains("..")
         && stamp(name).is_some()
-        && (name.ends_with(".xml") || name.ends_with(".md") || name.ends_with(".sqlite"))
+        && (name.ends_with(".xml") || name.ends_with(".md") || name.ends_with(".excalidraw") || name.ends_with(".sqlite"))
 }
 
 /// Where a snapshot is (a 数据表's is opened in place, read-only, to preview it).
@@ -87,7 +103,9 @@ pub fn read_bytes(quiet_dir: &Path, id: &str, name: &str, trashed: bool) -> Resu
 }
 
 /// A label file moves and dies with its snapshot.
-fn is_label(name: &str) -> bool { name.ends_with(".name") && safe_name(name.trim_end_matches(".name")) }
+fn is_label(name: &str) -> bool {
+    [".name", ".who"].iter().any(|ext| name.strip_suffix(ext).is_some_and(safe_name))
+}
 
 /// Newest first. A missing directory is simply an empty history.
 pub fn list(quiet_dir: &Path, id: &str, trashed: bool) -> Vec<Version> {
@@ -100,7 +118,8 @@ pub fn list(quiet_dir: &Path, id: &str, trashed: bool) -> Vec<Version> {
         if !safe_name(&name) { continue }
         let size = e.metadata().map_or(0, |m| m.len());
         let label = label_of(&dir, &name);
-        out.push(Version { name, ms, size, label });
+        let who = who_of(&dir, &name);
+        out.push(Version { name, ms, size, label, who });
     }
     out.sort_by(|a, b| b.name.cmp(&a.name));
     out
@@ -116,7 +135,7 @@ pub fn remove(quiet_dir: &Path, id: &str, name: &str, trashed: bool) -> Result<(
     anyhow::ensure!(safe_name(name), "无效的历史版本文件名");
     let dir = base(quiet_dir, trashed).join(id);
     let p = dir.join(name);
-    let _ = crate::vfs::remove_file(label_path(&dir, name));
+    for f in side_files(&dir, name) { let _ = crate::vfs::remove_file(f); }
     match crate::vfs::remove_file(&p) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -126,30 +145,33 @@ pub fn remove(quiet_dir: &Path, id: &str, name: &str, trashed: bool) -> Result<(
 
 /// Save `previous` as one version. The caller treats every error as a
 /// warning: a history failure must never fail the document's own save.
-pub fn snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &str, ms: u64, limit: u32, force: bool) -> Result<()> {
-    if ext != "xml" && ext != "md" { return Ok(()) }
+/// Ok(Some(name)): the snapshot holding `previous` (made now, or the newest
+/// one when it already held the same text); Ok(None): skipped (too soon after
+/// the last, or nothing to keep). The log's `before` is that name.
+pub fn snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &str, ms: u64, limit: u32, force: bool) -> Result<Option<String>> {
+    if !matches!(ext, "xml" | "md" | "excalidraw") { return Ok(None) }
     snapshot_bytes(quiet_dir, id, ext, previous.as_bytes(), ms, limit, force)
 }
 
-/// `snapshot` for any kept kind (`xml`, `md`, a 数据表's `sqlite`), as bytes.
-pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
-    snapshot_unbudgeted(quiet_dir, id, ext, previous, ms, limit, force)?;
+/// `snapshot` for any kept kind (`xml`, `md`, `excalidraw`, a 数据表's `sqlite`), as bytes.
+pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<Option<String>> {
+    let name = snapshot_unbudgeted(quiet_dir, id, ext, previous, ms, limit, force)?;
     trim_library(quiet_dir);
-    Ok(())
+    Ok(name)
 }
 
 /// `snapshot_bytes` leaving the library's budget to the caller (`fit_budget` once
 /// after many, as a move that rewrites the links in hundreds of pages does).
-pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], mut ms: u64, limit: u32, force: bool) -> Result<()> {
-    if previous.is_empty() || !matches!(ext, "xml" | "md" | "sqlite") { return Ok(()) }
+pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], mut ms: u64, limit: u32, force: bool) -> Result<Option<String>> {
+    if previous.is_empty() || !matches!(ext, "xml" | "md" | "excalidraw" | "sqlite") { return Ok(None) }
     let mut versions = list(quiet_dir, id, false);
     if let Some(last) = versions.first() {
         // The same text never adds a snapshot, forced or not: 保存当前版本
         // twice in a row leaves one row.
-        if read_bytes(quiet_dir, id, &last.name, false).is_ok_and(|s| s == previous) { return Ok(()) }
+        if read_bytes(quiet_dir, id, &last.name, false).is_ok_and(|s| s == previous) { return Ok(Some(last.name.clone())) }
         // Autosave fires on a 500ms debounce; the interval keeps a long
         // editing session from filling the list.
-        if !force && ms.saturating_sub(last.ms) < MIN_INTERVAL * 1000 { return Ok(()) }
+        if !force && ms.saturating_sub(last.ms) < MIN_INTERVAL * 1000 { return Ok(None) }
         // Two saves within a millisecond (a forced one right after an autosave) still list in order:
         // the names sort by time, and the random suffix would otherwise decide.
         ms = ms.max(last.ms.saturating_add(1));
@@ -158,22 +180,32 @@ pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8
     crate::vfs::create_dir_all(&dir)?;
     let name = format!("{ms:013}-{}.{ext}", &uuid::Uuid::new_v4().to_string()[..8]);
     crate::store::write_atomic(&dir.join(&name), previous)?;
-    versions.insert(0, Version { name, ms, size: previous.len() as u64, label: None });
+    let (actor, batch) = crate::provenance::current();
+    let who = Who { actor, batch };
+    let _ = crate::store::write_atomic(&who_path(&dir, &name), &serde_json::to_vec(&who).unwrap_or_default());
+    versions.insert(0, Version { name: name.clone(), ms, size: previous.len() as u64, label: None, who: Some(who) });
     trim(quiet_dir, id, &mut versions, limit);
-    Ok(())
+    Ok(Some(name))
 }
 
 /// The library's history back under `LIBRARY_BUDGET`, after `snapshot_unbudgeted`.
 pub fn fit_budget(quiet_dir: &Path) { trim_library(quiet_dir) }
 
+/// Over the limit, the oldest go, except the ones the change log still points
+/// at (a rollback needs them; `journal::needed`), up to twice the limit.
 fn trim(quiet_dir: &Path, id: &str, versions: &mut Vec<Version>, limit: u32) {
     let keep = clamp_limit(limit) as usize;
     if versions.len() <= keep { return }
+    let needed = crate::journal::needed(quiet_dir, id);
     let dir = history_dir(quiet_dir).join(id);
-    for v in versions.drain(keep..) {
-        let _ = crate::vfs::remove_file(label_path(&dir, &v.name));
-        let _ = crate::vfs::remove_file(dir.join(&v.name));
-    }
+    let mut kept = 0;
+    let mut i = 0;
+    versions.retain(|v| {
+        i += 1;
+        let stay = i <= keep || (kept + keep < keep * 2 && needed.contains(&v.name) && { kept += 1; true });
+        if !stay { for f in side_files(&dir, &v.name) { let _ = crate::vfs::remove_file(f); } let _ = crate::vfs::remove_file(dir.join(&v.name)); }
+        stay
+    });
     if versions.is_empty() { let _ = crate::vfs::remove_dir(&dir); }
 }
 
@@ -199,8 +231,7 @@ fn trim_library(quiet_dir: &Path) {
     all.sort_by_key(|(ms, _, _)| *ms);
     for (_, size, path) in all {
         if over == 0 { break }
-        let label = PathBuf::from(format!("{}.name", path.display()));
-        let _ = crate::vfs::remove_file(label);
+        for side in ["name", "who"] { let _ = crate::vfs::remove_file(PathBuf::from(format!("{}.{side}", path.display()))); }
         if crate::vfs::remove_file(&path).is_ok() { over = over.saturating_sub(size) }
     }
 }
@@ -251,6 +282,26 @@ mod tests {
         let d = crate::vfs::temp_dir().join(format!("quiet-versions-{}", uuid::Uuid::new_v4()));
         crate::vfs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_snapshot_says_who_wrote_over_it_and_the_log_keeps_it_past_the_limit() {
+        use crate::provenance::{Actor, ActorKind};
+        let q = lib();
+        let ms = crate::time::now_ms();
+        let name = crate::provenance::as_actor(Actor::new(ActorKind::Cli, "Claude Code"), || snapshot(&q, "a", "md", "before the agent", ms, 2, true).unwrap()).unwrap();
+        let v = list(&q, "a", false);
+        assert_eq!(v[0].who.as_ref().unwrap().actor.name, "Claude Code");
+        // The same text again names the snapshot that holds it.
+        assert_eq!(snapshot(&q, "a", "md", "before the agent", ms, 2, true).unwrap().as_deref(), Some(name.as_str()));
+        // The log points at it: two newer snapshots with a limit of 2 leave it in place.
+        crate::journal::append(&q, &crate::journal::Entry::now(crate::journal::Op::Save, "a", "a.md").before(Some(name.clone()))).unwrap();
+        for i in 0..2 { snapshot(&q, "a", "md", &format!("later {i}"), ms + 1 + i, 2, true).unwrap(); }
+        let names: Vec<String> = list(&q, "a", false).into_iter().map(|v| v.name).collect();
+        assert!(names.contains(&name), "{names:?}");
+        remove(&q, "a", &name, false).unwrap();
+        assert!(!who_path(&history_dir(&q).join("a"), &name).exists(), "the side file goes with its snapshot");
+        crate::vfs::remove_dir_all(&q).unwrap();
     }
 
     #[test]

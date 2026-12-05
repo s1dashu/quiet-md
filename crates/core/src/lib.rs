@@ -19,6 +19,7 @@ pub mod editor;
 pub mod emoji;
 pub mod file_ids;
 pub mod find;
+pub mod journal;
 #[cfg(test)]
 mod format_fuzz_tests;
 pub mod guides;
@@ -32,6 +33,7 @@ pub mod palette;
 pub mod paths;
 pub mod pins;
 pub mod props;
+pub mod provenance;
 pub mod paste;
 pub mod remote;
 pub mod shown;
