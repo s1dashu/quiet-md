@@ -295,6 +295,7 @@ mod mem {
         pub fn is_symlink(&self) -> bool { false }
         pub fn file_type(&self) -> FileType { self.kind }
         pub fn len(&self) -> u64 { self.len }
+        pub fn is_empty(&self) -> bool { self.len == 0 }
         pub fn modified(&self) -> io::Result<SystemTime> { Ok(self.modified) }
         pub fn created(&self) -> io::Result<SystemTime> { Ok(self.modified) }
         pub fn accessed(&self) -> io::Result<SystemTime> { Ok(self.modified) }

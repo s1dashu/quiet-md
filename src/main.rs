@@ -132,6 +132,7 @@ mod usage;
 mod web;
 #[cfg(target_family = "wasm")]
 mod web_state;
+#[cfg(target_family = "wasm")]
 mod web_panel;
 
 use fdl_core::{docxml, lang, markdown, model, palette, paste, store, time, whiteboard};
