@@ -103,22 +103,22 @@ pub fn release(phase: TouchPhase, started: bool) -> Release {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Item { Cut, Copy, Paste, Select, SelectAll, Delete }
+pub enum Item { Cut, Copy, Paste, Select, SelectAll, Delete, Comment }
 
 /// What the edit menu offers over whole blocks picked out (a text block's: pictures,
 /// files and tables have bars of their own).
 pub fn block_items(read_only: bool) -> &'static [Item] {
-    if read_only { &[Item::Copy] } else { &[Item::Cut, Item::Copy, Item::Delete] }
+    if read_only { &[Item::Copy, Item::Comment] } else { &[Item::Cut, Item::Copy, Item::Comment, Item::Delete] }
 }
 
 /// What the edit menu offers: a caret has nothing to cut or copy, a
-/// read-only page nothing to change.
+/// read-only page nothing to change (a comment is not a change).
 pub fn items(read_only: bool, caret: bool) -> &'static [Item] {
     match (read_only, caret) {
         (true, true) => &[Item::SelectAll],
-        (true, false) => &[Item::Copy, Item::SelectAll],
+        (true, false) => &[Item::Copy, Item::Comment, Item::SelectAll],
         (false, true) => &[Item::Paste, Item::Select, Item::SelectAll],
-        (false, false) => &[Item::Cut, Item::Copy, Item::Paste, Item::SelectAll],
+        (false, false) => &[Item::Cut, Item::Copy, Item::Paste, Item::Comment, Item::SelectAll],
     }
 }
 
@@ -131,6 +131,7 @@ impl Item {
             Item::Select => crate::settings::tr("选择", "Select"),
             Item::SelectAll => crate::settings::text("全选"),
             Item::Delete => crate::settings::text("删除"),
+            Item::Comment => crate::settings::text("评论"),
         }
     }
 }
@@ -496,6 +497,7 @@ impl Editor {
                         Item::Delete => window.dispatch_action(Box::new(k::Backspace), cx),
                         Item::SelectAll => { window.dispatch_action(Box::new(k::SelectAll), cx); e.touch.menu = true }
                         Item::Select => e.select_word(window, cx),
+                        Item::Comment => e.start_comment(window, cx),
                     }
                     cx.notify();
                 }),
@@ -561,12 +563,12 @@ mod tests {
 
     #[test]
     fn the_menu_offers_what_applies() {
-        assert_eq!(items(false, false), [Item::Cut, Item::Copy, Item::Paste, Item::SelectAll]);
+        assert_eq!(items(false, false), [Item::Cut, Item::Copy, Item::Paste, Item::Comment, Item::SelectAll]);
         assert_eq!(items(false, true), [Item::Paste, Item::Select, Item::SelectAll]);
-        assert_eq!(items(true, false), [Item::Copy, Item::SelectAll]);
+        assert_eq!(items(true, false), [Item::Copy, Item::Comment, Item::SelectAll]);
         assert_eq!(items(true, true), [Item::SelectAll]);
-        assert_eq!(block_items(false), [Item::Cut, Item::Copy, Item::Delete]);
-        assert_eq!(block_items(true), [Item::Copy]);
+        assert_eq!(block_items(false), [Item::Cut, Item::Copy, Item::Comment, Item::Delete]);
+        assert_eq!(block_items(true), [Item::Copy, Item::Comment]);
     }
 
     #[test]
