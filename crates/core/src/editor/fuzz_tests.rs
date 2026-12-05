@@ -388,7 +388,8 @@ fn objects(c: &Core, f: impl Fn(&InlineKind) -> bool) -> Vec<Pos> {
 fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(35) {
+    match rng.below(37) {
+        35 | 36 => comment_step(c, rng),
         33 => {
             // 属性 panel: set, rename, move, remove one, or write the YAML by hand.
             use crate::props::{self, Value};
@@ -949,7 +950,35 @@ fn board_step(c: &mut Core, rng: &mut Rng) -> String {
 }
 
 /// Block mode takes only block commands (the view ignores text ones).
+/// 评论: start one on the selection or the page, reply, solve or reopen, delete one or a reply.
+fn comment_step(c: &mut Core, rng: &mut Rng) -> String {
+    let ids: Vec<String> = c.doc.comments.iter().map(|t| t.id.clone()).collect();
+    match rng.below(7) {
+        0 | 1 => match c.add_comment("fuzz", RichText::plain("评论")) {
+            Some(id) => format!("add_comment -> {id}"),
+            None => "add_comment (nothing to anchor)".into(),
+        },
+        2 => { c.add_page_comment("fuzz", RichText::plain("全文")); "add_page_comment".into() }
+        _ if ids.is_empty() => "comments: none yet".into(),
+        3 => { let id = rng.pick(&ids).clone(); c.reply_comment(&id, "fuzz", RichText::plain("回复\n第二行")); format!("reply_comment({id})") }
+        4 => {
+            let id = rng.pick(&ids).clone();
+            let solved = c.doc.comments.iter().any(|t| t.id == id && t.solved.is_some());
+            c.solve_comment(&id, (!solved).then_some("fuzz"));
+            format!("solve_comment({id}, {})", !solved)
+        }
+        5 => { let id = rng.pick(&ids).clone(); c.delete_comment(&id); format!("delete_comment({id})") }
+        _ => {
+            let t = rng.pick(&c.doc.comments).clone();
+            let r = rng.pick(&t.replies).id.clone();
+            c.delete_reply(&t.id, &r);
+            format!("delete_reply({}, {r})", t.id)
+        }
+    }
+}
+
 fn block_mode_step(c: &mut Core, rng: &mut Rng) -> String {
+    if rng.chance(5) { return comment_step(c, rng) }
     let ids = c.block_sel_ids();
     match rng.below(20) {
         8 => {
@@ -1285,6 +1314,7 @@ pub(super) fn check(c: &Core) -> Result<(), String> {
     }
     check_text(&c.doc.title, "title")?;
     check_blocks(&c.doc.blocks, None, &mut HashSet::new())?;
+    check_comments(&c.doc)?;
     let us = c.units();
     if let Some(bs) = c.block_sel {
         // Block mode: the text selection is not shown; its ends are.
@@ -1322,6 +1352,22 @@ pub(super) fn check(c: &Core) -> Result<(), String> {
     if c.cell_sel.is_none() && scope(a.block) != scope(h.block) {
         return Err(format!("selection {a:?}..{h:?} crosses a table boundary"));
     }
+    Ok(())
+}
+
+/// 评论: every anchor names a thread of the page, thread ids are unique, and
+/// marks are only on text that takes them (not code), no anchor on a block kept verbatim.
+fn check_comments(doc: &crate::model::Document) -> Result<(), String> {
+    let known: HashSet<&str> = doc.comments.iter().map(|t| t.id.as_str()).collect();
+    if known.len() != doc.comments.len() { return Err("two threads share an id".into()) }
+    if let Some(t) = doc.comments.iter().find(|t| t.replies.is_empty()) { return Err(format!("thread {} has no replies", t.id)) }
+    if let Some(id) = crate::comments::anchored(doc).into_iter().find(|id| !known.contains(id.as_str())) { return Err(format!("anchor {id} has no thread")) }
+    let mut bad = None;
+    doc.for_each_block(|b| {
+        if !b.comments.is_empty() && matches!(b.kind, BlockKind::Raw { .. }) { bad.get_or_insert(b.id); }
+        if !crate::comments::marks_text(&b.kind) && b.text.runs.iter().any(|r| !r.marks.comments.is_empty()) { bad.get_or_insert(b.id); }
+    });
+    if let Some(id) = bad { return Err(format!("block {id:?} holds an anchor its kind can't")) }
     Ok(())
 }
 
@@ -1370,6 +1416,15 @@ fn unfolded(doc: &Document) -> String {
     let mut doc = doc.clone();
     walk(&mut doc.blocks);
     serialize(&doc)
+}
+
+/// `unfolded` with the 评论 the history doesn't hold set aside: threads, and the
+/// anchors of every thread but the seed's that are still there (`live`).
+fn uncommented(doc: &Document, live: &HashSet<String>) -> String {
+    let mut doc = doc.clone();
+    crate::comments::strip(&mut doc, |id| !live.contains(id));
+    doc.comments.clear();
+    unfolded(&doc)
 }
 
 /// The first differing line of two documents, with a little context.
@@ -1421,10 +1476,11 @@ fn run(seed: u64, steps: usize) {
     let end = unfolded(&c.doc);
     let mut undone = 0;
     while c.undo() { undone += 1 }
-    let start = unfolded(&base.doc);
+    let live: HashSet<String> = base.doc.comments.iter().filter(|t| c.doc.comments.iter().any(|x| x.id == t.id)).map(|t| t.id.clone()).collect();
+    let start = uncommented(&base.doc, &live);
     // A full history (UNDO_STEPS, 500) has forgotten the first steps.
-    if undone < 500 && unfolded(&c.doc) != start {
-        fail(&log, &c, format!("undoing everything does not restore the seed document, {}", diff(&start, &unfolded(&c.doc))));
+    if undone < 500 && uncommented(&c.doc, &live) != start {
+        fail(&log, &c, format!("undoing everything does not restore the seed document, {}", diff(&start, &uncommented(&c.doc, &live))));
     }
     while c.redo() {}
     if unfolded(&c.doc) != end {

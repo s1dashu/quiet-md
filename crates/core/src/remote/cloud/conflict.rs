@@ -60,7 +60,7 @@ pub struct Region {
 pub enum Pick { Mine, Theirs, Both }
 
 fn fragment(blocks: &[Block]) -> String {
-    crate::docxml::serialize(&Document { title: Default::default(), icon: None, cover: None, blocks: blocks.to_vec(), props: None })
+    crate::docxml::serialize(&Document { title: Default::default(), icon: None, cover: None, blocks: blocks.to_vec(), props: None, comments: vec![] })
 }
 
 /// The record for a conflict sync just found (`engine::Found`).
@@ -162,7 +162,8 @@ fn own_ids(app_data: &Path) -> Vec<String> {
 /// - this device against itself (a push whose answer was lost, pulled back as another's by
 ///   builds before `engine::State::sending`), or this device's own metadata, which only it writes.
 fn moot(c: &Conflict, own: &[String]) -> bool {
-    let own_meta = |id: &String| c.path.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/') || r == ".json");
+    let own_meta = |id: &String| c.path.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/') || r == ".json")
+        || c.path.strip_prefix(".quiet/comments/").and_then(|r| r.strip_prefix(id.as_str())).is_some_and(|r| r.starts_with('/'));
     crate::remote::engine::merges_itself(&c.path) || own.contains(&c.theirs_device_id) || own.iter().any(own_meta)
 }
 

@@ -496,7 +496,7 @@ impl Conv<'_> {
             blocks.push(Block::new(BlockKind::Table(Table { col_widths: vec![180., 140., 260.], header_rows: 1, header_col: false, caption: None, rows }), RichText::default()));
         }
         if blocks.is_empty() { blocks.push(Block::text("")); }
-        Document { title: RichText::plain(&self.docs[self.at].title), icon: emoji(prop(tree, "icon")), cover, blocks, props: None }
+        Document { title: RichText::plain(&self.docs[self.at].title), icon: emoji(prop(tree, "icon")), cover, blocks, props: None, comments: vec![] }
     }
 
     /// `n`'s own attributes (命名, 别名, 备注, 书签, 标签, 自定义属性), for the

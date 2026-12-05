@@ -47,6 +47,26 @@ pub enum Conflict {
 }
 
 pub fn merge3(base: &Document, ours: &Document, theirs: &Document) -> Merge {
+    // 评论: anchors come off as quotes so that a comment added on one side and
+    // the words edited on the other are not a clash; they go back on the merged
+    // text, ours first (comments.md 4).
+    let commented = |d: &Document| !d.comments.is_empty() || !crate::comments::anchored(d).is_empty();
+    if commented(base) || commented(ours) || commented(theirs) {
+        let bare = |d: &Document| { let mut d = d.clone(); crate::comments::strip(&mut d, |_| true); d.comments.clear(); d };
+        let (q_ours, q_theirs) = (crate::comments::extract(ours), crate::comments::extract(theirs));
+        let threads = crate::comments::merge3(&base.comments, &ours.comments, &theirs.comments);
+        let put_back = |doc: &mut Document| {
+            let live: std::collections::HashSet<&str> = threads.iter().map(|t| t.id.as_str()).collect();
+            let mut quotes: Vec<(String, crate::comments::Quote)> = q_ours.iter().filter(|(id, _)| live.contains(id.as_str())).cloned().collect();
+            quotes.extend(q_theirs.iter().filter(|(id, _)| live.contains(id.as_str()) && !q_ours.iter().any(|(o, _)| o == id)).cloned());
+            crate::comments::apply(doc, &quotes);
+            doc.comments = threads.clone();
+        };
+        return match merge3(&bare(base), &bare(ours), &bare(theirs)) {
+            Merge::Clean(mut d) => { put_back(&mut d); Merge::Clean(d) }
+            Merge::Conflicts { mut merged, regions } => { put_back(&mut merged); Merge::Conflicts { merged, regions } }
+        };
+    }
     let mut regions = vec![];
     let title = field(&base.title, &ours.title, &theirs.title, Conflict::Title, &mut regions);
     let icon = field(&base.icon, &ours.icon, &theirs.icon, Conflict::Icon, &mut regions);
@@ -62,7 +82,7 @@ pub fn merge3(base: &Document, ours: &Document, theirs: &Document) -> Merge {
             Some(yaml)
         }
     };
-    let merged = Document { title, icon, cover, blocks, props };
+    let merged = Document { title, icon, cover, blocks, props, comments: vec![] };
     if regions.is_empty() { Merge::Clean(merged) } else { Merge::Conflicts { merged, regions } }
 }
 

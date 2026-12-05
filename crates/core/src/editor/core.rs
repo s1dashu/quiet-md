@@ -378,6 +378,8 @@ pub enum EditKind {
 /// undo and redo keep both as they are now instead of the snapshot's.
 fn keep_outside_history(now: &Document, restored: &mut Document) {
     restored.icon = now.icon.clone();
+    // 评论: threads aren't undone (their anchors are text, and are).
+    restored.comments = now.comments.clone();
     let mut folded = HashMap::default();
     now.for_each_block(|b| {
         folded.insert(b.id, b.folded);
@@ -395,6 +397,27 @@ fn keep_outside_history(now: &Document, restored: &mut Document) {
         }
     }
     walk(&mut restored.blocks, &folded);
+}
+
+/// Puts thread `id`'s anchor on `anchors` (block, range, the words there when
+/// it was made) in `doc`: an undo step's version of a block whose words moved
+/// gets the nearest place they are now, one without them gets nothing.
+fn mark_comment(doc: &mut Document, id: &str, anchors: &[(BlockId, Option<Range<usize>>, String)]) {
+    doc.for_each_block_mut(|b| {
+        for (bid, r, words) in anchors {
+            if *bid != b.id { continue }
+            match r {
+                None => if crate::comments::whole_block(&b.kind) { crate::comments::add_id(&mut b.comments, id) },
+                Some(r) => {
+                    if !crate::comments::marks_text(&b.kind) || words.is_empty() { continue }
+                    let at = if b.text.text.get(r.clone()) == Some(words.as_str()) { Some(r.start) } else {
+                        b.text.text.match_indices(words.as_str()).map(|(i, _)| i).min_by_key(|i| i.abs_diff(r.start))
+                    };
+                    if let Some(at) = at { b.text.update_marks(at..at + words.len(), |m| crate::comments::add_id(&mut m.comments, id)) }
+                }
+            }
+        }
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1393,7 +1416,8 @@ impl Core {
 
     /// Insert `blocks` in a row like `insert_block` (one undo step); the
     /// last one's id.
-    pub fn insert_blocks(&mut self, blocks: Vec<Block>) -> Option<BlockId> {
+    pub fn insert_blocks(&mut self, mut blocks: Vec<Block>) -> Option<BlockId> {
+        self.pasted_comments(&mut blocks);
         let mut it = blocks.into_iter();
         let mut last = self.insert_block(it.next()?);
         for b in it {
@@ -2118,6 +2142,8 @@ impl Core {
                 if !b.kind.has_text() {
                     return;
                 }
+                let anchors = crate::comments::ids_on(b);
+                let to_code = matches!(k, BlockKind::Code { .. }) && !matches!(b.kind, BlockKind::Code { .. });
                 if let BlockKind::Code { .. } = k {
                     b.text = RichText::plain(b.text.plain_text());
                 }
@@ -2131,6 +2157,8 @@ impl Core {
                 // Headings, lists and text can all hold children, so the
                 // subtree stays attached; a code block can't, its children follow it instead.
                 b.kind = k;
+                // 评论 stay on it: a code block's on the whole block, words again once it is text.
+                if to_code || !b.comments.is_empty() { crate::comments::refit(b, &anchors) }
                 if !b.kind.nests() {
                     let kids = std::mem::take(&mut b.children);
                     self.insert_all_after(id, kids);
@@ -2520,10 +2548,11 @@ impl Core {
 
     /// New blocks (dropped files) placed relative to `target`, as one edit; into one
     /// that holds no children (a picture, code), after it.
-    pub fn insert_blocks_at(&mut self, blocks: Vec<Block>, target: BlockId, place: DropPlace) {
+    pub fn insert_blocks_at(&mut self, mut blocks: Vec<Block>, target: BlockId, place: DropPlace) {
         if blocks.is_empty() || self.path(target).is_none() {
             return;
         }
+        self.pasted_comments(&mut blocks);
         let place = if place == DropPlace::FirstChild && !self.holds_dropped(target) { DropPlace::After } else { place };
         self.checkpoint(EditKind::Other);
         match place {
@@ -2666,6 +2695,143 @@ impl Core {
                 t.update_marks(0..len, f);
             }
         }
+    }
+
+    // ---- comments (docs/design/comments.md 2)
+
+    /// What a comment on the selection anchors: ranges of text that take marks,
+    /// and whole blocks (`comments::whole_block`). Selected blocks give all the
+    /// text in them; a caret or text selection in a code block gives the block.
+    pub fn comment_targets(&self) -> Vec<(BlockId, Option<Range<usize>>)> {
+        let mut out = vec![];
+        let blocks = if self.block_sel.is_some() { self.block_sel_ids() } else if self.cell_sel.is_some() { self.cell_blocks() } else { vec![] };
+        if !blocks.is_empty() {
+            fn walk(b: &Block, out: &mut Vec<(BlockId, Option<Range<usize>>)>) {
+                if crate::comments::whole_block(&b.kind) { out.push((b.id, None)); return }
+                if crate::comments::marks_text(&b.kind) && !b.text.is_empty() { out.push((b.id, Some(0..b.text.len()))) }
+                b.children.iter().for_each(|c| walk(c, out));
+            }
+            for id in blocks { if let Some(b) = self.block(id) { walk(b, &mut out) } }
+            return out;
+        }
+        let us = self.units();
+        for u in &us {
+            if !u.text || u.id == TITLE { continue }
+            let Some(r) = self.range_in(u.id, &us) else { continue };
+            if self.is_code(u.id) { out.push((u.id, None)) } else if !r.is_empty() { out.push((u.id, Some(r))) }
+        }
+        out
+    }
+
+    /// Starts a thread on the selection (`comment_targets`) with `text` as its
+    /// first reply; None when there is nothing to anchor. A comment is not an
+    /// edit to undo: it stays outside the history (`keep_outside_history`), and
+    /// its anchor also goes into every undo / redo step where its words are, so
+    /// undoing another edit doesn't drop it.
+    pub fn add_comment(&mut self, author: &str, text: RichText) -> Option<String> {
+        let targets = self.comment_targets();
+        if targets.is_empty() { return None }
+        let quote: Vec<String> = targets.iter().filter_map(|(id, r)| {
+            let b = self.block(*id)?;
+            Some(match r { Some(r) => b.text.slice(r.clone()).plain_text(), None => crate::comments::block_label(b) })
+        }).collect();
+        let thread = crate::comments::Thread::new(quote.join("\n"), false, author, text);
+        let id = thread.id.clone();
+        let anchors: Vec<(BlockId, Option<Range<usize>>, String)> = targets.iter().filter_map(|(b, r)| {
+            let block = self.block(*b)?;
+            Some((*b, r.clone(), r.as_ref().map(|r| block.text.text[r.clone()].to_string()).unwrap_or_default()))
+        }).collect();
+        mark_comment(&mut self.doc, &id, &anchors);
+        for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            mark_comment(&mut std::sync::Arc::make_mut(snapshot).doc, &id, &anchors);
+        }
+        self.doc.comments.push(thread);
+        self.comments_changed();
+        Some(id)
+    }
+
+    /// A 全文评论: a thread about the whole page, with no anchor.
+    pub fn add_page_comment(&mut self, author: &str, text: RichText) -> String {
+        let t = crate::comments::Thread::new(String::new(), true, author, text);
+        let id = t.id.clone();
+        self.doc.comments.push(t);
+        self.comments_changed();
+        id
+    }
+
+    fn thread_mut(&mut self, id: &str) -> Option<&mut crate::comments::Thread> { self.doc.comments.iter_mut().find(|t| t.id == id) }
+
+    /// Adds a reply; its id, or None when the thread is gone.
+    pub fn reply_comment(&mut self, id: &str, author: &str, text: RichText) -> Option<String> {
+        let r = crate::comments::Reply::new(author, text);
+        let rid = r.id.clone();
+        self.thread_mut(id)?.replies.push(r);
+        self.comments_changed();
+        Some(rid)
+    }
+
+    pub fn edit_reply(&mut self, id: &str, reply: &str, text: RichText) -> bool {
+        let Some(r) = self.thread_mut(id).and_then(|t| t.replies.iter_mut().find(|r| r.id == reply)) else { return false };
+        if r.text == text { return true }
+        r.text = text;
+        r.edited = Some(crate::time::now_ms().max(r.at));
+        self.comments_changed();
+        true
+    }
+
+    /// Removes a reply; removing the first (the comment itself) or the last one
+    /// left removes the thread, as Feishu does.
+    pub fn delete_reply(&mut self, id: &str, reply: &str) -> bool {
+        let Some(t) = self.doc.comments.iter().find(|t| t.id == id) else { return false };
+        match t.replies.iter().position(|r| r.id == reply) {
+            None => false,
+            Some(0) => self.delete_comment(id),
+            Some(_) if t.replies.len() == 1 => self.delete_comment(id),
+            Some(i) => {
+                if let Some(t) = self.thread_mut(id) { t.replies.remove(i); }
+                self.comments_changed();
+                true
+            }
+        }
+    }
+
+    /// 解决 (Some) or 重新打开 (None).
+    pub fn solve_comment(&mut self, id: &str, by: Option<&str>) -> bool {
+        let Some(t) = self.thread_mut(id) else { return false };
+        let solved = by.map(|by| crate::comments::Solved { by: by.to_string(), at: crate::time::now_ms() });
+        if t.solved.is_some() == solved.is_some() { return true }
+        t.solved = solved;
+        self.comments_changed();
+        true
+    }
+
+    /// Deletes a thread and takes its anchor off the text, in the history too.
+    pub fn delete_comment(&mut self, id: &str) -> bool {
+        let Some(i) = self.doc.comments.iter().position(|t| t.id == id) else { return false };
+        self.doc.comments.remove(i);
+        crate::comments::strip(&mut self.doc, |x| x == id);
+        if let Some(m) = &mut self.pending_marks { m.comments.retain(|x| x != id); }
+        for snapshot in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            let snapshot = std::sync::Arc::make_mut(snapshot);
+            crate::comments::strip(&mut snapshot.doc, |x| x == id);
+        }
+        self.comments_changed();
+        true
+    }
+
+    fn comments_changed(&mut self) {
+        self.generation += 1;
+        self.dirty = true;
+        self.last_edit = None;
+    }
+
+    /// Pasted blocks keep no anchor of a thread that isn't this page's or that
+    /// is anchored elsewhere still: copying commented words copies no comment
+    /// (Feishu), cutting and pasting them moves it.
+    pub fn pasted_comments(&self, blocks: &mut [Block]) {
+        let known: std::collections::HashSet<&str> = self.doc.comments.iter().map(|t| t.id.as_str()).collect();
+        let here = crate::comments::anchored(&self.doc);
+        crate::comments::strip_blocks(blocks, &|id: &str| !known.contains(id) || here.contains(id));
     }
 
     // ---- block selection (behavior-spec §4.4, §4.6, §5.4)
@@ -3487,6 +3653,7 @@ impl Core {
         self.break_coalescing();
         let p = self.delete_selection_inner();
         let mut blocks: Vec<Block> = blocks.iter().map(|b| b.fresh_ids()).collect();
+        self.pasted_comments(&mut blocks);
         let is_plain = |b: &Block| matches!(b.kind, BlockKind::Text) && b.children.is_empty();
         if p.block == TITLE {
             // Only the first block's text goes into the title; the rest

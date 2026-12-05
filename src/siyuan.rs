@@ -126,7 +126,7 @@ fn report_page(r: &Report) -> Document {
         blocks.push(h2(tr("属性", "Attributes")));
         blocks.push(Block::text(&crate::localized_count!(r.attributes, "{} 个属性（命名、别名、备注、书签、标签和自定义属性）列在各自文档末尾折叠的「思源笔记属性」标题下。", "{} attribute (name, alias, memo, bookmark, tags and custom attributes) is listed under the folded “SiYuan attributes” heading at the end of its document.", "{} attributes (names, aliases, memos, bookmarks, tags and custom attributes) are listed under the folded “SiYuan attributes” heading at the end of their documents.", r.attributes)));
     }
-    Document { title: RichText::plain(tr("思源笔记导入报告", "SiYuan Import Report")), icon: None, cover: None, blocks, props: None }
+    Document { title: RichText::plain(tr("思源笔记导入报告", "SiYuan Import Report")), icon: None, cover: None, blocks, props: None, comments: vec![] }
 }
 
 #[cfg(test)]

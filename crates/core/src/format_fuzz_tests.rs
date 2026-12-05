@@ -214,7 +214,7 @@ fn random_doc(rng: &mut Rng) -> Document {
     if rng.chance(20) { title = RichText::default() }
     let n = 1 + rng.below(8);
     let blocks = Gen { rng, in_cell: false }.blocks(n, 0);
-    let doc = Document { title, icon: rng.chance(10).then(|| "📘".into()), cover: None, blocks, props: None };
+    let doc = Document { title, icon: rng.chance(10).then(|| "📘".into()), cover: None, blocks, props: None, comments: vec![] };
     if let Err(e) = check_blocks(&doc.blocks, None, &mut Default::default()) {
         panic!("generated an invalid document: {e}\n{}", serialize(&doc));
     }

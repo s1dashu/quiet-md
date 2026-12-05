@@ -294,3 +294,20 @@ fn random_disjoint_edits_merge_to_both_applied() {
         assert_eq!(xml(&clean(merge3(&b, &o, &t))), xml(&want), "seed {seed}");
     }
 }
+
+/// 评论: one side comments on words, the other edits the same paragraph elsewhere and replies to
+/// an older thread: no conflict, the comment finds its words in the merged text, both replies stay.
+#[test]
+fn a_comment_on_one_side_and_an_edit_on_the_other_merge() {
+    let thread = |id: &str, replies: &str| format!("<comment id=\"{id}\"><reply id=\"r1{id}\" author=\"甲\" at=\"2026-12-06T09:00:00.000Z\">在</reply>{replies}</comment>");
+    let base = doc(&format!("<title>t</title>\n<p>今天<span comment-ids=\"cold\">天气</span>很好，我们去公园。</p>\n<comments>{}</comments>\n", thread("cold", "")));
+    let ours = doc(&format!("<title>t</title>\n<p>今天<span comment-ids=\"cold\">天气</span>很好，我们去<span comment-ids=\"cnew\">公园</span>。</p>\n<comments>{}{}</comments>\n",
+        thread("cold", ""), thread("cnew", "")));
+    let theirs = doc(&format!("<title>t</title>\n<p>今天上海<span comment-ids=\"cold\">天气</span>很好，我们去公园。</p>\n<comments>{}</comments>\n",
+        thread("cold", "<reply id=\"r2\" author=\"乙\" at=\"2026-12-06T10:00:00.000Z\">好</reply>")));
+    let m = clean(merge3(&base, &ours, &theirs));
+    assert_eq!(m.blocks[0].text.text, "今天上海天气很好，我们去公园。");
+    let t = crate::comments::anchor_texts(&m);
+    assert_eq!((t["cold"].as_str(), t["cnew"].as_str()), ("天气", "公园"));
+    assert_eq!(m.comments.iter().map(|t| t.replies.len()).collect::<Vec<_>>(), [2, 1]);
+}

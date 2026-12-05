@@ -384,9 +384,20 @@ impl Session {
         }
     }
 
+    /// The documents (DocxXML and Markdown) in a folder and its folders, the library's without one: their paths.
+    pub(crate) fn doc_paths_in(&self, folder: Option<&str>) -> R<Vec<String>> {
+        let at = self.locate(folder)?;
+        let (in_top, base) = match &at { Some((k, f)) => (Some(k.clone()), self.folder_rel(f.as_deref())), None => (None, String::new()) };
+        let under = |rel: &str| base.is_empty() || rel.starts_with(&format!("{base}/"));
+        Ok(self.entries.iter().filter(|e| !e.meta.local() && in_top.as_ref().is_none_or(|r| &e.top == r) && under(e.meta.rel.trim_end_matches('/')))
+            .filter(|e| matches!(kind_of(e), "doc" | "md")).map(|e| self.label(e)).collect())
+    }
+
     pub(crate) fn folder_rel(&self, id: Option<&str>) -> String { id.and_then(|i| self.entry_by_id(i)).map(|e| e.meta.rel.trim_end_matches('/').to_string()).unwrap_or_default() }
 
     /// The open document a spec names (its session key, its path, its title), read in on first use.
+    pub(crate) fn doc_index(&mut self, spec: &str) -> R<usize> { self.doc(spec) }
+
     fn doc(&mut self, spec: &str) -> R<usize> {
         // A document made in this run is known by its path until commit.
         if let Some(i) = self.docs.iter().position(|d| d.key == spec || d.path == spec.trim_matches('/')) { return Ok(i); }
@@ -425,7 +436,7 @@ impl Session {
     }
 
     /// Run `f` on the document through the editing core, as one edit.
-    fn edit<T>(&mut self, i: usize, f: impl FnOnce(&mut Core) -> R<T>) -> R<T> {
+    pub(crate) fn edit<T>(&mut self, i: usize, f: impl FnOnce(&mut Core) -> R<T>) -> R<T> {
         self.editable(i)?;
         let mut core = Core::new(std::mem::take(&mut self.docs[i].doc));
         let r = f(&mut core);
@@ -537,6 +548,9 @@ impl Session {
             "convert" => self.convert(a),
             "export" => self.export(a),
             "replace_text" => self.replace_text(a),
+            "comments" => self.comments_list(a),
+            "comment_add" => self.comment_add(a),
+            "comment_reply" | "comment_edit" | "comment_solve" | "comment_reopen" | "comment_delete" => self.comment_act(op, a),
             "tidy_spacing" => { let i = self.doc_arg(a)?; let n = self.edit(i, |core| Ok(core.space_document()))?; Ok(json!({ "path": self.docs[i].path, "spaces": n })) }
             "untrash" => self.untrash(a),
             "import" => self.import(a),

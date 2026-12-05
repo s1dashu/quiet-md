@@ -1360,6 +1360,7 @@ impl VimState {
             let place = if after { DropPlace::After } else { DropPlace::Before };
             if !self.register.blocks.is_empty() && !core.is_code(target) {
                 let mut blocks: Vec<Block> = (0..n).flat_map(|_| self.register.blocks.iter().map(|b| b.fresh_ids())).collect();
+                core.pasted_comments(&mut blocks);
                 if core.is_in_table(target) {
                     blocks.retain(|b| !matches!(b.kind, BlockKind::Table(_)));
                 }

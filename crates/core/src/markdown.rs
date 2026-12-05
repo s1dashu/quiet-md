@@ -1235,7 +1235,7 @@ pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
-    Document { title: RichText::plain(title), icon: None, cover: None, blocks, props: Some(front_yaml(front).to_string()) }
+    Document { title: RichText::plain(title), icon: None, cover: None, blocks, props: Some(front_yaml(front).to_string()), comments: vec![] }
 }
 
 /// `doc` written back as a Markdown file, after the file's `front` matter.
@@ -1945,7 +1945,9 @@ pub fn losses(doc: &Document) -> Vec<Loss> {
 
 /// `b` written as Markdown reads back as it was.
 fn round_trips(b: &Block) -> bool {
-    let d = Document { title: RichText::plain("t"), icon: None, cover: None, blocks: vec![b.clone()], props: None };
+    let mut d = Document { title: RichText::plain("t"), icon: None, cover: None, blocks: vec![b.clone()], props: None, comments: vec![] };
+    // 评论 are kept beside a Markdown file (`comments::Sidecar`), not in it.
+    crate::comments::strip(&mut d, |_| true);
     // an image's `href` (a link) and `src` (a file) read back alike
     let xml = |d: &Document| crate::docxml::serialize(d).replace(" href=", " src=");
     xml(&parse_file(&write_file(&d, "", None), "t", None)) == xml(&d)
@@ -2077,7 +2079,9 @@ mod tests {
         };
         let mut seen = std::collections::BTreeSet::new();
         for b in blocks {
-            let d = Document { title: RichText::plain("t"), icon: None, cover: None, blocks: vec![b], props: None };
+            let mut d = Document { title: RichText::plain("t"), icon: None, cover: None, blocks: vec![b], props: None, comments: vec![] };
+            // 评论 go to the sidecar, not the text.
+            crate::comments::strip(&mut d, |_| true);
             let back = parse_file(&write_file(&d, "", None), "t", None);
             let lost = losses(&d);
             assert_eq!(norm(&d) != norm(&back), !lost.is_empty(), "{lost:?}\n{}\nread back as\n{}", norm(&d), norm(&back));

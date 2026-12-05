@@ -49,6 +49,9 @@ pub struct Marks {
     /// Inline object (equation, button, mention, ...). Each object is one
     /// U+FFFC in the text.
     pub inline: Option<Inline>,
+    /// 评论: the ids of the threads (`Document::comments`) this text is the
+    /// anchor of, sorted, no repeats (`<span comment-ids>`).
+    pub comments: Vec<String>,
 }
 
 /// An inline object. `xml` is its element exactly as read or as
@@ -393,6 +396,7 @@ fn typing_marks(m: &Marks) -> Marks {
         link: None,
         code: false,
         inline: None,
+        comments: vec![],
         ..m.clone()
     }
 }
@@ -931,6 +935,9 @@ pub struct Block {
     /// Collapsed (`folded="true"`): hides children, and for a heading its
     /// section too.
     pub folded: bool,
+    /// 评论 on the whole block, for blocks without text a comment could mark
+    /// (an image, a code block, a board …): thread ids, sorted (`comment-ids`).
+    pub comments: Vec<String>,
 }
 
 impl Block {
@@ -943,6 +950,7 @@ impl Block {
             bg: None,
             children: vec![],
             folded: false,
+            comments: vec![],
         }
     }
 
@@ -989,6 +997,9 @@ pub struct Document {
     /// None: the page has no say — a Markdown file keeps what it has on disk;
     /// `Some("")`: none.
     pub props: Option<String>,
+    /// 评论: the discussion threads, oldest first (`comments.rs`). Their anchors
+    /// are in the text (`Marks::comments`, `Block::comments`).
+    pub comments: Vec<crate::comments::Thread>,
 }
 
 /// 封面: a local image plus `offset_ratio_x/y` (0 = centred).
@@ -1007,6 +1018,7 @@ impl Default for Document {
             cover: None,
             blocks: vec![Block::text("")],
             props: None,
+            comments: vec![],
         }
     }
 }
@@ -1083,6 +1095,20 @@ impl Document {
         }
         walk(&self.blocks, &mut out);
         out
+    }
+
+    /// `for_each_block`, able to change them.
+    pub fn for_each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) {
+        fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
+            for b in blocks {
+                f(b);
+                walk(&mut b.children, f);
+                if let BlockKind::Table(t) = &mut b.kind {
+                    t.rows.iter_mut().flatten().for_each(|cell| walk(&mut cell.blocks, f));
+                }
+            }
+        }
+        walk(&mut self.blocks, &mut f);
     }
 
     /// Visit every block in document order, including table cells.

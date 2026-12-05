@@ -198,7 +198,8 @@ impl Core {
         if h == 0 || w == 0 {
             return false;
         }
-        let src = src.clone();
+        let mut src = src.clone();
+        for cell in src.rows.iter_mut().flatten() { self.pasted_comments(&mut cell.blocks); }
         self.edit_table(table, |t| {
             while t.rows.len() < r0 + h {
                 t.insert_row(t.rows.len());

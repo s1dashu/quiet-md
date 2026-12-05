@@ -10,7 +10,7 @@ fn only_quiet_mds_files_are_synced() {
         "周报.xml", "a/b/提案.md", "白板.excalidraw", "表.sqlite", "README.MD", ".gitignore",
         ".assets/a1b2.png", ".assets/x/y.pdf", ".quiet/format.json", ".quiet/meta/device-1.json",
         ".quiet/meta/device-1/device.json", ".quiet/meta/device-1/3f.json", ".quiet/meta/device-1/07 2.json",
-        ".quiet/trash/周报.xml", ".quiet/trash/a/b.png", ".quiet/themes/暖色.json",
+        ".quiet/trash/周报.xml", ".quiet/trash/a/b.png", ".quiet/themes/暖色.json", ".quiet/comments/device-1/3e5c.json",
     ] { assert!(synced(p), "{p}") }
     for p in [
         ".quiet/history/周报/1.xml", ".quiet/history-trash/x.xml", ".quiet/index.json", ".quiet/settings.json", ".quiet/.lock",
@@ -19,6 +19,7 @@ fn only_quiet_mds_files_are_synced() {
         "a/.gitignore", "x.lock", ".quiet/trash/index.json", ".quiet/trash/index.json.v5",
         ".quiet/meta/device-1.json.single", ".quiet/meta/device-1.tmp/07.json", ".quiet/meta/device-1.tmp/device.json",
         ".quiet/meta/device-1/07.json.bak", ".quiet/meta/device-1/07.json.1234.tmp", ".quiet/meta/device-1/x/07.json",
+        ".quiet/comments/x.json", ".quiet/comments/device-1/a.json.1234.tmp", ".quiet/comments/device-1/x/a.json",
     ] { assert!(!synced(p), "{p}") }
     // A conversion's folder is not even looked into.
     assert!(skipped_dir(".quiet/meta/device-1.tmp") && !skipped_dir(".quiet/meta/device-1"));

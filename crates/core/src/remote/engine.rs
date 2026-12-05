@@ -65,6 +65,8 @@ pub fn synced(path: &str) -> bool {
         // device. Not a conversion's `<id>.tmp/` or the `<id>.json.single` it keeps.
         [".quiet", "meta", file] => file.ends_with(".json"),
         [".quiet", "meta", dev, file] => !dev.ends_with(".tmp") && file.ends_with(".json"),
+        // Markdown pages' 评论, a folder per device (comments.md 3).
+        [".quiet", "comments", dev, file] => !dev.ends_with(".tmp") && file.ends_with(".json"),
         // FORMAT 5's shared trash index and the copy FORMAT 6 keeps of it are this computer's.
         [".quiet", "trash", "index.json" | "index.json.v5"] => false,
         [".quiet", "trash" | "themes", _, ..] => true,
@@ -106,7 +108,7 @@ fn skipped_dir(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts[..] {
         [".quiet", "meta", dev, ..] if dev.ends_with(".tmp") => true,
-        [".quiet"] | [".assets"] | [".quiet", "meta" | "trash" | "themes", ..] => false,
+        [".quiet"] | [".assets"] | [".quiet", "meta" | "trash" | "themes" | "comments", ..] => false,
         [".assets", "thumbs", ..] => true,
         [".assets", ..] => false,
         _ => parts.iter().any(|p| p.starts_with('.')),
@@ -656,7 +658,8 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     let remote_moves = follow_moves(folder, &mut base, &mut ours, &mut theirs, out)?;
 
     let paths: BTreeSet<&String> = base.keys().chain(ours.keys()).chain(theirs.keys()).collect();
-    let own = |p: &str| o.own.is_some_and(|id| !id.is_empty() && p.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id)).is_some_and(|r| r.starts_with('/') || r == ".json"));
+    let own = |p: &str| o.own.is_some_and(|id| !id.is_empty() && (p.strip_prefix(".quiet/meta/").and_then(|r| r.strip_prefix(id)).is_some_and(|r| r.starts_with('/') || r == ".json")
+        || p.strip_prefix(".quiet/comments/").and_then(|r| r.strip_prefix(id)).is_some_and(|r| r.starts_with('/'))));
     let mut acts = vec![];
     for p in paths {
         let (b, l, r) = (base.get(p), ours.get(p), theirs.get(p));

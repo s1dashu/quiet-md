@@ -394,6 +394,9 @@ pub struct Store {
     /// Library images and attachments copied beside each 本机文件 this
     /// session, so autosaves reuse the copy instead of making another.
     copied: std::cell::RefCell<HashMap<String, HashMap<PathBuf, String>>>,
+    /// 评论 of each Markdown page as last read from every device's sidecar
+    /// (`comments::Sidecar`), what this device's next file is stamped against.
+    comment_seen: std::cell::RefCell<HashMap<String, crate::comments::Sidecar>>,
     /// What `list` parsed from each file, kept while its mtime and size stay
     /// the same: re-reading every document on each window activation stalled
     /// the main thread for seconds on big or iCloud-evicted libraries.
@@ -631,6 +634,8 @@ impl MarkdownLoad {
 pub const NOT_DOWNLOADED: &str = "这篇文档还在从 iCloud 下载，请稍后再打开";
 /// The hidden folder holding the library's own data.
 pub const INTERNAL: &str = ".quiet";
+/// `.quiet/comments/<device id>/<document id>.json` (comments.md 3).
+pub const COMMENTS: &str = "comments";
 /// The hidden folder holding pasted and inserted images and attachments.
 pub const ASSETS: &str = ".assets";
 
@@ -1749,7 +1754,7 @@ impl Store {
         let trash = checked_trash(load_json(&base.join("trash").join("index.json"), "回收站索引", &mut warnings));
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
-        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
+        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
             v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
@@ -2043,6 +2048,61 @@ impl Store {
     /// 版本历史 lives in `.quiet/` in either layout, so a library that has
     /// not moved to folders yet never grows a visible `history/` folder.
     fn history_base(&self) -> PathBuf { self.top_dir.join(INTERNAL) }
+
+    /// `.quiet/comments/`: Markdown pages' 评论, a folder per device (`comments::Sidecar`).
+    fn comments_base(&self) -> PathBuf { self.top_dir.join(INTERNAL).join(COMMENTS) }
+
+    /// Every device's sidecar of `id`, as they read.
+    fn comment_files(&self, id: &str) -> Vec<(String, crate::comments::Sidecar)> {
+        let name = format!("{id}.json");
+        let mut out = vec![];
+        let Ok(devices) = crate::vfs::read_dir(self.comments_base()) else { return out };
+        for dev in devices.flatten() {
+            let file = dev.path().join(&name);
+            let Ok(text) = crate::vfs::read_to_string(&file) else { continue };
+            match serde_json::from_str::<crate::comments::Sidecar>(&text) {
+                Ok(s) => out.push((dev.file_name().to_string_lossy().into_owned(), s)),
+                // Half written by a sync service: read again next time; this device's own is rewritten whole.
+                Err(_) => continue,
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// A Markdown page's threads from its sidecars, their anchors put back on its words.
+    fn read_comments(&self, id: &str, doc: &mut Document) {
+        let files = self.comment_files(id);
+        if files.is_empty() { self.comment_seen.borrow_mut().remove(id); return }
+        let merged = crate::comments::Sidecar::merged(&files.into_iter().map(|f| f.1).collect::<Vec<_>>());
+        let (threads, anchors) = merged.threads();
+        crate::comments::strip(doc, |_| true);
+        crate::comments::apply(doc, &anchors);
+        doc.comments = threads;
+        self.comment_seen.borrow_mut().insert(id.to_string(), merged);
+    }
+
+    /// This device's sidecar of Markdown page `id` after a save of `doc`;
+    /// nothing written when it says what the file already does.
+    fn write_comments(&self, id: &str, doc: &Document) -> Result<()> {
+        let seen = self.comment_seen.borrow().get(id).cloned().unwrap_or_default();
+        if seen.is_empty() && doc.comments.is_empty() { return Ok(()) }
+        let latest = seen.threads.iter().flat_map(|t| [t.quote.1].into_iter().chain(t.anchor.as_ref().map(|a| a.1)).chain(t.solved.as_ref().map(|a| a.1)).chain(t.replies.iter().map(|r| r.text.1))).max().unwrap_or(0);
+        let now = crate::time::now_ms().max(latest + 1);
+        let mine = crate::comments::Sidecar::after(&seen, doc, now);
+        let dir = self.comments_base().join(&self.me.id);
+        let file = dir.join(format!("{id}.json"));
+        let old = crate::vfs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<crate::comments::Sidecar>(&t).ok());
+        // Unchanged but for stamps a field kept: nothing to write.
+        let same = old.as_ref().is_some_and(|o| *o == mine);
+        if !same {
+            crate::vfs::create_dir_all(&dir)?;
+            self.write_file(&file, serde_json::to_string_pretty(&mine)?.as_bytes())?;
+        }
+        let merged = crate::comments::Sidecar::merged(&[seen, mine]);
+        self.comment_seen.borrow_mut().insert(id.to_string(), merged);
+        Ok(())
+    }
     fn internal(&self) -> PathBuf { if self.flat { self.top_dir.clone() } else { self.top_dir.join(INTERNAL) } }
     fn index_file(&self) -> PathBuf { self.internal().join("index.json") }
     fn trash_index_file(&self) -> PathBuf { self.internal().join("trash").join("index.json") }
@@ -2333,6 +2393,8 @@ impl Store {
         if let Some(f) = self.index.get(id).map(|m| &m.folds).filter(|f| !f.is_empty()) { crate::markdown::apply_folds(&mut doc.blocks, f); }
         // And code blocks set to wrap (#564).
         if let Some(w) = self.index.get(id).map(|m| &m.wraps).filter(|w| !w.is_empty()) { crate::markdown::apply_wraps(&mut doc.blocks, w); }
+        // 评论, kept beside it (comments.md 3).
+        self.read_comments(id, &mut doc);
         // A library file's `![](pics/a.png)` is beside it, as anywhere else.
         if self.base(id).is_none() && let Some(dir) = self.path(id).parent() { crate::markdown::resolve_present(&mut doc.blocks, dir); }
         // Obsidian's `![[picture.png]]` shows as the picture; the file keeps saying `![[…]]`.
@@ -3603,6 +3665,10 @@ impl Store {
     }
 
     fn write_doc_against(&mut self, id: &str, doc: &Document, disk: Option<String>, overwrite: bool) -> Result<Meta> {
+        // 评论 say what their anchors cover now (`comments::refresh_quotes`).
+        let refreshed;
+        let doc = if doc.comments.is_empty() { doc } else { let mut d = doc.clone(); crate::comments::refresh_quotes(&mut d); refreshed = d; &refreshed };
+        if self.is_markdown(id) && let Err(e) = self.write_comments(id, doc) { self.warnings.push(format!("保存评论失败：{e}")); }
         let (xml, copies) = self.serialize_with_copies(id, doc, disk.as_deref());
         if !overwrite && let Some(previous) = self.loaded.borrow().get(id) {
             let disk = disk.as_deref().ok_or_else(|| anyhow::anyhow!("文档文件已不在原处，可能已被移动或删除"))?;
@@ -5126,6 +5192,58 @@ mod tests {
         let d = s.load_for_edit(&id, false).unwrap();
         let on: Vec<usize> = wrapped(&d).iter().enumerate().filter(|(_, w)| **w).map(|(i, _)| i).collect();
         assert_eq!(on, vec![codes[1]]);
+    }
+
+    /// 评论 on a Markdown file live beside it (`.quiet/comments/<device>/<id>.json`), its text
+    /// untouched; they find their words again after another editor moved them, merge with
+    /// another device's file, and a thread deleted here stays deleted.
+    #[test]
+    fn markdown_comments_live_beside_the_file() {
+        use crate::comments::{Sidecar, Reply};
+        use crate::model::RichText;
+        let lib = Lib::new("md-comments");
+        let text = "# 笔记\n\n第一段有一句要改的话。\n\n第二段。\n";
+        let s = lib.open();
+        crate::vfs::write(lib.0.join("Notes.md"), text).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let id = s.list().into_iter().find(|e| e.title == "Notes").unwrap().id;
+        let d = s.load_for_edit(&id, false).unwrap();
+        let mut c = crate::editor::core::Core::new(d);
+        let first = c.doc.blocks.iter().find(|b| b.text.text.starts_with("第一段")).unwrap().id;
+        let at = c.doc.blocks.iter().find(|b| b.id == first).unwrap().text.text.find("要改").unwrap();
+        c.sel = crate::editor::core::Selection { anchor: crate::editor::core::Pos::new(first, at), head: crate::editor::core::Pos::new(first, at + "要改的话".len()) };
+        let cid = c.add_comment("韩梅梅", RichText::plain("这句太长")).unwrap();
+        s.save(&id, &c.doc).unwrap();
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("Notes.md")).unwrap(), text, "the file is as it was");
+        let mine = lib.0.join(".quiet/comments").join(&s.me.id).join(format!("{id}.json"));
+        assert!(mine.fs_is_file());
+        drop(s);
+        // Another editor puts a line before it.
+        crate::vfs::write(lib.0.join("Notes.md"), text.replace("# 笔记\n\n", "# 笔记\n\n新加的一段。\n\n")).unwrap();
+        let s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(d.comments.len(), 1);
+        assert_eq!(crate::comments::anchor_texts(&d)[&cid], "要改的话");
+        // Another device replied.
+        let seen = Sidecar::merged(&[serde_json::from_str(&crate::vfs::read_to_string(&mine).unwrap()).unwrap()]);
+        let mut other = d.clone();
+        other.comments[0].replies.push(Reply::new("李雷", RichText::plain("同意")));
+        let theirs = Sidecar::after(&seen, &other, crate::time::now_ms() + 5);
+        let dir = lib.0.join(".quiet/comments/another-device");
+        crate::vfs::create_dir_all(&dir).unwrap();
+        crate::vfs::write(dir.join(format!("{id}.json")), serde_json::to_string(&theirs).unwrap()).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(d.comments[0].replies.len(), 2, "both devices' replies");
+        // Deleted here: gone, the other device's older file notwithstanding.
+        d.comments.clear();
+        crate::comments::strip(&mut d, |_| true);
+        s.save(&id, &d).unwrap();
+        drop(s);
+        let s = lib.open();
+        assert!(s.load_for_edit(&id, false).unwrap().comments.is_empty());
     }
 
     /// The same in a DocxXML page (job md-compat 4: not a second bug): its `<colgroup>` holds them.
@@ -7788,7 +7906,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.clone(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.clone(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), comment_seen: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }

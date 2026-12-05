@@ -10,6 +10,7 @@ pub mod block_ref;
 pub mod board;
 pub mod changes;
 pub mod clip_html;
+pub mod comments;
 pub mod data_images;
 pub mod diff;
 pub mod doc_stats;

@@ -76,6 +76,7 @@
 <pre lang="mermaid" view="code"><code>sequenceDiagram
     A-&gt;&gt;B: 你好</code></pre>
 <hr/>
+<hr comment-ids="cdivider00001"/>
 <callout emoji="💡" background-color="light-orange" border-color="orange">
   <p>提示</p>
   <checkbox done="false">里的待办</checkbox>
@@ -107,6 +108,7 @@
   </tbody>
 </table>
 <img href="https://x/y.png" width="300" caption="图" align="center"/>
+<img path=".assets/a.png" align="left" comment-ids="cimage0000001 cimage0000002"/>
 <whiteboard type="excalidraw" height="360">{"elements":[
 {"id":"r1","type":"rectangle","x":0,"y":0,"strokeColor":"#1e1e1e","backgroundColor":"#a5d8ff","fillStyle":"solid","strokeWidth":2,"strokeStyle":"solid","roundness":{"type":3},"roughness":0,"opacity":100,"width":160,"height":80,"angle":0,"seed":1,"version":2,"versionNonce":1,"index":"a0","isDeleted":false,"groupIds":[],"frameId":null,"boundElements":[{"id":"t1","type":"text"}],"updated":1,"created":null,"link":null,"locked":false},
 {"id":"t1","type":"text","x":40,"y":27.5,"strokeColor":"#1e1e1e","backgroundColor":"transparent","fillStyle":"solid","strokeWidth":2,"strokeStyle":"solid","roundness":null,"roughness":0,"opacity":100,"width":80,"height":25,"angle":0,"seed":2,"version":2,"versionNonce":2,"index":"a1","isDeleted":false,"groupIds":[],"frameId":null,"boundElements":[],"updated":1,"created":null,"link":null,"locked":false,"fontSize":20,"fontFamily":5,"baseFontSize":null,"text":"画板 &lt;&amp;&gt;","textAlign":"center","verticalAlign":"middle","containerId":"r1","originalText":"画板 &lt;&amp;&gt;","autoResize":true,"lineHeight":1.25,"labelPosition":null},
@@ -117,4 +119,29 @@
 <datatable src=".assets/3f2a.sqlite" height="320" width="960"/>
 <sheet token="shtabc"/>
 <bookmark href="https://example.com" title="书签"/>
+<p>评论 <span comment-ids="ctext00000001">被评论的<b>文字</b></span><span comment-ids="ctext00000001 ctext00000002"><span text-color="red">重叠</span></span> 之后</p>
 <p>结尾</p>
+<comments>
+  <comment id="ctext00000001" quote="被评论的文字重叠">
+    <reply id="r000000000001" author="韩梅梅" at="2026-12-06T09:00:00.000Z">这里要改<br/>见 <a href="https://a.com/">链接</a> &amp; &lt;说明&gt;</reply>
+    <reply id="r000000000002" author="Claude" at="2026-12-06T09:05:00.000Z" edited="2026-12-06T09:06:30.250Z">已改</reply>
+  </comment>
+  <comment id="ctext00000002" quote="重叠" solved-by="李雷" solved-at="2026-12-06T10:00:00.000Z">
+    <reply id="r000000000003" author="李雷" at="2026-12-06T09:30:00.000Z">好</reply>
+  </comment>
+  <comment id="cimage0000001" quote="a.png">
+    <reply id="r000000000004" author="韩梅梅" at="2026-12-06T09:40:00.000Z">换一张图</reply>
+  </comment>
+  <comment id="cimage0000002">
+    <reply id="r000000000005" author="韩梅梅" at="2026-12-06T09:41:00.000Z">第二条</reply>
+  </comment>
+  <comment id="cdivider00001">
+    <reply id="r000000000006" author="韩梅梅" at="2026-12-06T09:42:00.000Z">分割线</reply>
+  </comment>
+  <comment id="cwhole0000001" whole="true">
+    <reply id="r000000000007" author="韩梅梅" at="2026-12-06T09:43:00.000Z">全文评论</reply>
+  </comment>
+  <comment id="cdetached0001" quote="已删除的原文">
+    <reply id="r000000000008" author="韩梅梅" at="2026-12-06T09:44:00.000Z">原文没了</reply>
+  </comment>
+</comments>
