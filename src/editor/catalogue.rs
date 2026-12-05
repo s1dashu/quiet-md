@@ -250,6 +250,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
         line_select: false,
         highlight: None,
         found: vec![],
+        spelling: vec![],
         eq_counter: 0,
         button_edit: None,
         scroll: None,

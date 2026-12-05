@@ -424,6 +424,10 @@ impl Theme {
     pub fn danger_bar() -> Hsla { c(craft::R350) }
     pub fn danger_cell() -> Hsla { c(craft::R50) }
     pub fn danger() -> Hsla { c(craft::R500) }
+    /// 拼写检查's wavy line under a misspelled word: red, as macOS and Word draw it.
+    pub fn spelling() -> Hsla { c(craft::R400) }
+    /// The one under a grammar issue: green, as macOS draws it.
+    pub fn grammar() -> Hsla { c(craft::old::G500) }
 
     // ---- Quiet shell
     /// A light gray tint separates the sidebar from the white page while keeping wallpaper colors quiet.

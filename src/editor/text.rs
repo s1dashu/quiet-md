@@ -373,6 +373,9 @@ pub struct RichTextElement {
     pub highlight: Option<Box<dyn Fn(&str) -> Vec<crate::highlight::Span>>>,
     /// 查找和替换 hits as (range, is_current), tinted over the glyphs.
     pub found: Vec<(Range<usize>, bool)>,
+    /// 拼写和语法检查: (range, grammar) underlined with a wavy line, red for a
+    /// misspelling, green for grammar (editor/proof.rs).
+    pub spelling: Vec<(Range<usize>, bool)>,
     /// Equation numbers shown before this block (`katexEqnNo`).
     pub eq_counter: u32,
     /// The button whose 按钮设置 panel is open (`.editing`), shown with
@@ -1377,6 +1380,7 @@ impl Element for RichTextElement {
                 window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, box_h)), color));
             }
         }
+        self.paint_spelling(layout, window);
         if self.show_caret
             && !self.block_caret
             && let Some(c) = self.caret
@@ -1572,6 +1576,23 @@ impl RichTextElement {
     /// middle stroke of most CJK glyphs, and drops glyphs after a font
     /// fallback switch. Draw it like the browser does instead: through the
     /// middle of the glyph box (done to-dos: 1.6px at 56%, per `.todo-line-through`).
+    /// 拼写和语法检查's wavy lines, just under the baseline of each row the
+    /// range covers.
+    fn paint_spelling(&self, layout: &TextLayout, window: &mut Window) {
+        if self.spelling.is_empty() { return }
+        let fs = self.spec.size;
+        let font_h = fs * 1.18;
+        for (range, grammar) in &self.spelling {
+            let color = if *grammar { Theme::grammar() } else { Theme::spelling() };
+            let style = UnderlineStyle { thickness: px(1.), color: Some(color), wavy: true };
+            for r in layout.rects_for(range.clone()) {
+                if r.size.width < px(1.) { continue }
+                let y = r.top() + (r.size.height - px(font_h)) / 2. + px(fs * 1.02);
+                window.paint_underline(point(r.left(), y), r.size.width, &style);
+            }
+        }
+    }
+
     fn paint_strikes(&self, layout: &TextLayout, window: &mut Window) {
         let font_h = self.spec.size * 1.3;
         let (thickness, at) = if self.spec.strike_all { (1.6, 0.56) } else { (1., 0.5) };

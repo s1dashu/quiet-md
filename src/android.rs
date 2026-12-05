@@ -106,6 +106,18 @@ pub(crate) fn install_back() {
     });
 }
 
+/// Runs `f` with this thread's JNI env and the Activity (any thread; app classes are reached
+/// through the Activity, since a native thread's class loader can't find them). None before
+/// `start`, or when `f` threw.
+pub(crate) fn with_activity<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> Option<T> {
+    let (vm, activity) = HOST.get()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    match f(&mut env, activity.as_obj()) {
+        Ok(v) => Some(v),
+        Err(_) => { let _ = env.exception_clear(); None }
+    }
+}
+
 /// Calls `QuietActivity.<method>` (a void method) from any thread.
 fn call(method: &str, sig: &str, args: &[JValue]) -> bool {
     let Some((vm, activity)) = HOST.get() else { return false };

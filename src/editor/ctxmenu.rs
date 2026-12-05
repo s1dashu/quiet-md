@@ -143,6 +143,31 @@ fn sub_row(cx: &Context<Editor>, id: impl Into<ElementId>, icon_name: &str, labe
     row(id, icon_name, label, true, open).on_mouse_move(hover(Some(s), cx))
 }
 
+/// 拼写和语法's rows over a flagged word's menu: a grammar issue's explanation,
+/// the corrections (each replaces the word), 学习拼写 and 忽略.
+fn spell_rows(mut p: Panel, m: &super::proof::SpellMenu, cx: &Context<Editor>) -> Panel {
+    use crate::spelling::Kind;
+    use crate::design::color;
+    if m.kind == Kind::Grammar && !m.detail.is_empty() {
+        p = p.push(div().pl(px(36.)).pr(px(8.)).py(px(4.)).text_size(px(12.)).line_height(px(16.)).text_color(color::muted_foreground()).child(m.detail.clone()));
+    }
+    if m.guesses.is_empty() {
+        let none = if m.kind == Kind::Grammar { crate::settings::tr("无语法建议", "No Grammar Suggestions") } else { crate::settings::tr("无拼写建议", "No Guesses Found") };
+        p = p.push(MenuItem::new("ctx-sp-none").label(none).inset().disabled(true));
+    }
+    for (i, g) in m.guesses.iter().enumerate() {
+        let g = g.clone();
+        p = p.push(MenuItem::new(("ctx-sp-guess", i)).label(g.clone()).inset().on_mouse_move(hover(None, cx))
+            .on_mouse_down(MouseButton::Left, act(cx, move |e, window, cx| e.spell_replace(&g, window, cx))));
+    }
+    p = p.rule();
+    if m.kind == Kind::Spelling {
+        p = p.push(act_row(cx, "ctx-sp-learn", "check", crate::settings::tr("学习拼写", "Learn Spelling"), |e, _, cx| e.spell_learn(cx)));
+    }
+    let ignore = if m.kind == Kind::Grammar { crate::settings::tr("忽略语法", "Ignore Grammar") } else { crate::settings::tr("忽略拼写", "Ignore Spelling") };
+    p.push(act_row(cx, "ctx-sp-ignore", "eye", ignore, |e, _, cx| e.spell_ignore(cx)))
+}
+
 /// 转换为's rows: 正文 through 标题 3, lists, 引用, 代码块 (by kind, not label).
 fn turn_items() -> impl Iterator<Item = (usize, &'static TurnItem)> {
     TURN_ITEMS.iter().enumerate().filter(|(_, t)| !t.action.is_empty() && !matches!((t.kind)(), BlockKind::Heading { level: 4.., .. }))
@@ -159,6 +184,7 @@ impl Editor {
 
         match kind {
             CtxKind::Selection => {
+                if let Some(m) = self.spell_menu() { p = spell_rows(p, m, cx).rule() }
                 p = p
                     .push(fire_row(cx, "ctx-cut", "scissors", crate::settings::text("剪切"), k::Cut))
                     .push(fire_row(cx, "ctx-copy", "copy", crate::settings::text("复制"), k::Copy))

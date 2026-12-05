@@ -114,6 +114,7 @@ This approach copies the entire document at each history step. A historical benc
 | `markdown.rs` | Markdown export |
 | `clip_html.rs` | Copied blocks as HTML for other apps, and Windows' CF_HTML envelope (written on copy, unwrapped on paste) |
 | `lang.rs` | Code language table |
+| `proofing.rs` | 拼写和语法检查 without the system: what of a paragraph is prose (code, links, formulas, tags, file names, addresses and Chinese blanked byte for byte, so a checker's offsets are the paragraph's), language detection, the user's dictionary format and words never worth flagging, and how issues follow a paragraph while it is typed in |
 | `spacing.rs` | Where a space goes between 汉字 and Latin letters or digits (盘古之白), for typing with the preference on and Edit › 整理本文空格 |
 | `palette.rs` | RGBA text, background and callout palettes independent of GPUI. `theme.rs` converts them to GPUI colors. |
 | `time.rs` | Date conversion, local timezone and current time |
@@ -161,6 +162,7 @@ Whiteboard and history modules in core:
 | `page_keys.rs` | A folder page's cards or rows from the keyboard: one tab stop, a cursor item, arrows by the grid's rows and columns, ↩ / Space to open, F2, ⇧F10 |
 | `tree_keys.rs` | The sidebar's tree from the keyboard: a cursor row, ↑ ↓ Home End, → ← to open, shut and climb, ↩ / Space to open, F2 to rename, ⇧F10 for the row's menu |
 | `ui.rs` / `input.rs` | Shared menu shells and rows, white pill buttons, hints and single-line input |
+| `spelling/` | 拼写和语法检查 through the system's checker: NSSpellChecker (spelling and grammar) on macOS, ISpellChecker on Windows, Enchant or Hunspell (loaded at run time) on Linux, UITextChecker on iOS, the system's spell checker service on Android (`Spelling.kt`); the language a paragraph is checked in, the user's words (`spelling-words.txt` in the settings folder) and Settings › 编辑 › 拼写和语法. The web build has none (its text is drawn on a canvas, which browsers do not spell check) |
 | `highlight.rs` | Code highlighting |
 | `mermaid.rs` | Mermaid code blocks drawn as diagrams: pele-rs (`vendor/pele-rs`, pure Rust, no dependencies) writes the SVG on a background thread, coloured from the Theme tokens, text measured by GPUI's resvg, laid out for the text column's width; cached in memory by source, theme and width |
 | `assets.rs` | Embedded icons, fonts and cover gallery |
@@ -188,6 +190,7 @@ Whiteboard and history modules in core:
 | `link.rs` / `links.rs` | Link panels and cards, document mentions and references |
 | `button.rs` / `countdown.rs` / `reminder.rs` / `subpages.rs` | Buttons, countdowns, date reminders and subpage lists |
 | `emoji.rs` / `emoji_picker.rs` | Emoji data and picker |
+| `proof.rs` | 拼写和语法检查 in the page: paragraphs checked as they are drawn, in background batches, the one typed in once typing pauses; the wavy lines and the right-click menu's corrections, 学习拼写 and 忽略 |
 | `catalogue.rs` / `find.rs` / `reading.rs` / `scrollbar.rs` / `caption.rs` | Contents, find/replace, reading mode and info line, scrollbar, code block names and image captions |
 | `vim.rs` | Vim 编辑模式 (off by default): keys into core's state machine, `j`/`k` by laid-out rows, Flash labels, the mode badge and which-key card |
 

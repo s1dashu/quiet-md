@@ -57,6 +57,7 @@ mod html;
 mod input;
 mod logging;
 mod modes;
+mod spelling;
 mod typewriter;
 mod zoom;
 mod import_sources;

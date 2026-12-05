@@ -149,6 +149,10 @@ impl Theme {
     pub fn danger_bar() -> Hsla { c(ud::R350) }
     pub fn danger_cell() -> Hsla { c(ud::R50) }
     pub fn danger() -> Hsla { c(ud::R400) }
+    /// 拼写检查's wavy line under a misspelled word (`--R400`).
+    pub fn spelling() -> Hsla { c(ud::R400) }
+    /// The one under a grammar issue: green, as macOS draws it.
+    pub fn grammar() -> Hsla { c(ud::old::G500) }
 }
 
 pub use crate::palette::{HUES, FONT_COLORS, BG_COLORS, CALLOUT_BG_COLORS, CELL_BG_COLORS, bg_canon};

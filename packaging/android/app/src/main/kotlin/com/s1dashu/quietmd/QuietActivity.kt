@@ -84,6 +84,10 @@ class QuietActivity : GpuiActivity() {
     /** A debug build's `--es env "KEY=value\n…"` (automated runs: staging and its test sign-in); never a release's. */
     fun launchEnv(): String? = if (debuggable) intent?.getStringExtra("env") else null
 
+    /** 拼写检查 (Spelling.kt): whether the system's spell checker is on, and a paragraph's misspellings. */
+    fun spellAvailable(): Boolean = Spelling.available(applicationContext)
+    fun spellCheck(text: String): Array<String> = Spelling.check(applicationContext, text)
+
     fun hasPlayServices(): Boolean = runCatching { packageManager.getPackageInfo("com.google.android.gms", 0); true }.getOrDefault(false)
 
     private var signIn: CancellationSignal? = null

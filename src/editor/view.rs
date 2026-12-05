@@ -387,6 +387,8 @@ pub struct Editor {
     pub restore_top: Option<(usize, f32)>,
     /// Vim 编辑模式 (设置 › 编辑): its mode, pending keys and register (src/editor/vim.rs).
     pub(super) vim: fdl_core::editor::vim::VimState,
+    /// 拼写和语法检查: what was found per paragraph, what waits to be checked (editor/proof.rs).
+    pub(super) spell: super::proof::SpellState,
     /// Vim's which-key card is up: a pending key held past `vim::WHICH_KEY_DELAY` (the timer);
     /// and whether the window was active at the last frame (a window going to the back takes the card).
     pub(super) which_key: (bool, Option<Task<()>>, bool),
@@ -684,6 +686,7 @@ impl Editor {
             btn,
             rm,
             vim: Default::default(),
+            spell: Default::default(),
             which_key: (false, None, false),
             _subs: subs,
         };
@@ -2912,6 +2915,7 @@ impl Editor {
         window.focus(&self.focus, cx);
         // A context menu replaces whatever was open, like any other click.
         self.menu = None;
+        self.spell.menu = None;
         self.menu_hovered = false;
         self.slash = None;
         self.marked = None;
@@ -2941,6 +2945,8 @@ impl Editor {
             return self.open_block_menu(pos.block, false, window, cx);
         }
         let in_sel = self.core.selection_holds(pos);
+        // A word with a wavy line: selected, its corrections on top of the menu.
+        if !in_sel && self.spell_right_click(pos, self.rel(ev.position), window, cx) { return }
         if !in_sel {
             self.core.clear_block_sel();
             self.set_caret(pos, false);

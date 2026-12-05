@@ -4788,6 +4788,7 @@ dependencies = [
  "js-sys",
  "katex-rs",
  "keyring-core",
+ "libloading",
  "log",
  "markup5ever_rcdom",
  "minisign-verify",
