@@ -117,6 +117,12 @@ quiet settings [--trash-days N] [--history-limit N]   days the trash keeps thing
 quiet assets | quiet assets clean [NAME…]   pictures and files no document uses
 quiet guide import [--in FOLDER] [--lang zh|en]   Quiet's 开始指南 as a new folder
 
+quiet comments [DOC] [--in FOLDER] [--status open|solved|all]   评论: a page's, or every page's in FOLDER (none: the library); open ones by default
+quiet comment DOC#REF TEXT [--quote PHRASE [--occurrence N]] [--author NAME]   a comment on a block, or on PHRASE in it
+quiet comment DOC --page TEXT [--author NAME]   全文评论: on the whole page
+quiet comment reply DOC ID TEXT [--author NAME] | quiet comment edit DOC ID --reply RID TEXT
+quiet comment solve DOC ID [--author NAME] | quiet comment reopen DOC ID | quiet comment delete DOC ID [--reply RID]
+
 quiet run [FILE|-] [-e CODE] [--timeout SECS]
 quiet call OP [JSON]         any operation by name, as run's lib calls it
 quiet batch [JSON|-]         [{"op": NAME, "args": {…}}, …] as one commit: one fails, none is written
@@ -210,6 +216,64 @@ text inside a shape is its label, listed with it. Place new shapes beside
 the current bounds.
 A new board: `quiet new 架构图 --kind board`.
 
+## Comments
+
+评论 work as in Feishu: a comment (a thread) is on some words of a block, on a
+whole block that has no words to select (an image, a code block, a board, a
+数据库), or on the whole page (全文评论); it has replies and is open or
+解决 (solved). The user writes them in Quiet by selecting words and pressing
+评论 (⌘⌥M): this is how they leave you 批注 — notes on a draft for you to work
+through.
+
+`quiet comments DOC` lists a page's open comments, `quiet comments --in
+FOLDER` every page's in a folder and its folders, and `quiet comments` the
+whole library's; `--status solved|all` for the others. Each line is the
+comment's id, its status and what it is on — the block's ref and the words
+(`#2~xs96 「进度落后」`), `全文` for the page, or `原文已删除「…」` when its words
+were deleted since — then each reply, the first being the comment itself.
+`--json` gives `{id, status, anchor: text|block|page|deleted, quote, refs,
+author, at, replies: [{id, author, at, edited?, text}], solved_by?,
+solved_at?}`; `text` is inline Markdown.
+
+**Working through the user's comments** (批注, "address my comments"):
+
+1. `quiet comments DOC` (or `--in FOLDER`). Comments by you or already solved
+   need nothing.
+2. For each, read what it is on: `quiet read DOC#REF` with the ref from the
+   listing (`--section` for a heading's section), and the replies after the
+   first to see what was already said.
+3. Do what it asks with the usual commands (`replace-text`, `set`, `replace`,
+   `insert`…), as small a change as does it. The comment's anchor is a mark on
+   its words: an edit beside them keeps it, rewriting them removes it (the
+   comment then shows as 原文已删除 and can still be answered and solved).
+   That is expected. Refs change when a block's text changes: take them from
+   a fresh `blocks` or `outline`.
+4. Answer it under your own name, saying what you changed:
+   `quiet comment reply DOC ID '已改：…' --author Claude`.
+5. Solve it: `quiet comment solve DOC ID --author Claude`.
+
+If a comment asks a question only the user can answer, or you did not do what
+it asks, reply and leave it open. Do not solve or delete what you did not deal
+with, do not edit someone else's reply, and do not delete the user's
+comments: `delete --reply` on the first reply deletes the whole thread.
+Finally tell the user which comments you solved and which you left open.
+
+**Leaving comments** (reviewing a draft for the user, flagging what you were
+unsure of instead of changing it): `quiet comment DOC#REF TEXT --quote PHRASE
+--author Claude` puts one on PHRASE in that block (exact text from `blocks`
+or `read --as text`); when PHRASE is there more than once the error says how
+often, and `--occurrence N` (from 1) picks one. Without `--quote` it is on the
+whole block; `--page` is about the page. TEXT may hold inline Markdown (links,
+**bold**); a newline becomes a line break. A comment on words in two blocks
+is made in the app only.
+
+The author is `--author`, else `$QUIET_AUTHOR`, else the account's name:
+always give yours (`Claude`, `Codex`…), so the user tells your replies from
+theirs; `solve --author` records who solved it. Comment commands take
+`--dry-run` and `--expect-rev` like other writes, and leave a Markdown file's
+text as it is (its comments are kept in `.quiet/`). `quiet read` does not
+show comments: list them with `quiet comments`.
+
 ## The app
 
 `quiet folders add` / `remove` change the sidebar's list as 添加文件夹 / 从侧栏移除
@@ -263,6 +327,8 @@ Top-level `await` and `return` work; a returned value is printed. `help()` and
 - `doc.addTable(name, {fields, csv})`; `doc.renameTable(name, to)`; `doc.removeTable(name, {force})` (each table op takes `{table}` to pick a table of the file)
 - `doc.board({at, full})` → `{elements, bounds}`; `doc.addToBoard(skeletons, {at, replace})` → ids; `doc.removeFromBoard(ids)`
 - `doc.boardAction(action, ids)` (action: duplicate, front, back, forward, backward, group, ungroup, align-left…middle, distribute-x|y, flip-x|y, lock, unlock); `doc.setOnBoard(ids, {x, y, stroke, fill, opacity, link})`
+- `doc.comments({status})` → `[{id, status, anchor, quote, refs, author, at, replies, solved_by?}]` (open ones unless `status: "solved"|"all"`); `lib.comments(folder?, {status})` → `[{path, rev, comments}]`, the pages with any
+- `doc.comment(ref, text, {quote, occurrence, author})` → the new comment (`ref` null: 全文评论); `doc.reply(id, text, {author})`, `doc.editReply(id, replyId, text)`, `doc.solve(id, {author})`, `doc.reopen(id)` → the comment; `doc.deleteComment(id, replyId?)`
 - `doc.history(version?)` → `{versions}` or `{diff}`; `doc.restore(version)`; `doc.saveVersion(label?)`, `doc.labelVersion(v, label)`, `doc.deleteVersions(vs)`, `doc.copyVersion(v, title?)`
 - `console.log(...)` / `print(...)`: objects print as JSON
 
@@ -331,6 +397,25 @@ quiet table field add 书单 评分 --type rating --format stars=5
 quiet table view add 书单 在读 --kind kanban
 quiet table view set 书单 在读 --where '状态 != 读完' --sort 评分:desc --stack 状态
 quiet table 书单 --view 在读 --stats --as md
+```
+
+Answer every open comment on the pages of a folder that only asks for a
+link to be added, after adding it, and leave the rest (the
+author is yours):
+
+```js
+const done = [];
+for (const { path, comments } of lib.comments("项目")) {
+  const doc = lib.doc(path);
+  for (const c of comments) {
+    if (c.author === "Claude" || !/加链接|补链接/.test(c.replies[0].text) || !c.refs.length) continue;
+    doc.insert("参考：[评审记录](https://example.com/review)", { after: c.refs[0] });
+    doc.reply(c.id, "已在下面补了评审记录的链接", { author: "Claude" });
+    doc.solve(c.id, { author: "Claude" });
+    done.push(`${path} ${c.id}`);
+  }
+}
+return done;
 ```
 
 Draw a flow on a new board from a document's headings (an arrow with

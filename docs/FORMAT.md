@@ -26,6 +26,7 @@ Quiet.md/
     ├── trash/              Deleted files; their records are `trashed` fields in meta/ (FORMAT 6)
     ├── trash/index.json.v5 The FORMAT 5 trash index, kept after the move to 6
     ├── history/<id>/       Document body snapshots
+    ├── comments/<device id>/<id>.json  评论 on a Markdown page, a file per device (below)
     ├── history-trash/<id>/ Snapshots for trashed documents
     ├── local/<device id>/files.json  This device's own: each listed file's number on its disk (inode, NTFS file index), birth time and size by id, so a file renamed in Finder, even while the app was closed, keeps its id and metadata (store `file_ids`). Never merged or read by another device; older versions ignore it
     ├── moving/             A copy on its way in from another top-level folder on another disk, or an original on its way out; whatever is left is removed by the next such move
@@ -216,6 +217,31 @@ In a file, `~x~` is text (pasted Markdown still reads it as a strikethrough), a 
 
 Reading, `&#…;` and `&#x…;` anywhere in a line are the characters they name. Older builds read these lines as the text they spell (`&nbsp;`, `&#32;`, `<br>`); the library layout is unchanged, so `store::FORMAT` is too.
 
+### Comments on Markdown pages (.quiet/comments/)
+
+A Markdown file cannot hold 评论 ([comments design](design/comments.md)) without changing its text, so a Markdown page's threads live beside it, in `.quiet/comments/<device id>/<document id>.json` of its top-level folder (`store::COMMENTS`, `comments::Sidecar`). As in `.quiet/meta/`, each device writes only its own folder and reading merges every device's file of the page, so two computers never write one file. The document id is the page's (`.quiet/meta/`), so a rename or a move in Finder keeps its comments. A file:
+
+```json
+{ "v": 1, "threads": [
+  { "id": "cocgx51rj8el5", "whole": false,
+    "quote": ["接口", 1796503881089],
+    "anchor": [{ "exact": "接口", "prefix": "风险\n进度落后两周，原因是", "suffix": "还没定。\n下周", "block": 1 }, 1796503881089],
+    "solved": [{ "by": "Claude", "at": 1796503913497 }, 1796503913498],
+    "deleted": null,
+    "replies": [
+      { "id": "rwa1ms6ic613z", "author": "韩梅梅", "at": 1796503881089, "text": ["原因写具体一点", 1796503881089], "edited": null, "deleted": null },
+      { "id": "rnpeyor210sy6", "author": "Claude", "at": 1796503913497, "text": ["已改，见 <a href=\"https://example.com/\">评审记录</a>", 1796503913498], "edited": null, "deleted": null } ] } ] }
+```
+
+- **Fields carry stamps.** `quote`, `anchor`, `solved`, `deleted` and each reply's `text` and `deleted` are `[value, stamp]`, the stamp a millisecond hybrid clock as in `.quiet/meta/` (this computer's time, or one past the latest stamp in the files). Reading (`Sidecar::merged`) takes threads and replies by id from every file and, field by field, the value with the latest stamp; a reply's `edited` goes with its `text`. `whole` (a 全文评论, never anchored) is set once.
+- **Deletions are tombstones**: a deleted thread stays in the file as it was, with `deleted: [true, stamp]`, a deleted reply likewise, so another device's older copy cannot bring it back. A thread with no live replies left is not shown.
+- **A reply's text** is DocxXML inline content (`docxml::inline_xml`, as in `<reply>` below), so links and mentions survive. `at` and `edited` are Unix ms.
+- **Saving** (`Store::write_comments`) rewrites this device's file with every thread as the page has it now (`Sidecar::after`): a field unchanged since the files were last read keeps the stamp it had, a changed one is stamped now, and threads and replies gone since become tombstones. Nothing is written when the result equals the file, and a page that never had a comment gets no file. The Markdown file itself is not touched by a comment.
+- **Anchors are text quotes** (W3C Web Annotation's TextQuoteSelector, `comments::Quote`), since the file has no marks to hold them. The text of every block that takes comment marks is joined with newlines; an anchor is the stretch from its first marked character to its last, saved as `exact` with up to 32 characters before it (`prefix`) and after it (`suffix`), and `block`, the index among those blocks of the one it starts in. On a block without such text (an image, a file, a code block, a board, a data table, a table, a divider, a countdown) the anchor is the whole block: `whole_block: true`, `exact` the block's kind and content (`image:a.png`, `code:` and its first 200 characters…) and `block` its index among all blocks. `anchor: [null, …]` means a page comment or an anchor already lost.
+- **Opening a page** puts the quotes back as marks (`comments::apply`): of the places `exact` occurs, the one whose surroundings share the most characters with `prefix` and `suffix`, then the one nearest `block`; a whole-block quote takes the nearest block with the same kind and content. So an edit in another editor moves the anchor along with its words. When the words are gone, the thread stays and the app shows it as 原文已删除 with `quote`, the words it covered when last saved.
+- **Sync** carries `.quiet/comments/<device id>/*.json` (`remote::engine::synced`) as it carries the metadata shards: this device's folder is sent as it is here, the other devices' folders as they are there.
+- **Converting** a Markdown page to DocxXML moves its threads into `<comments>` (the sidecar file stays behind, unread). The other way, `Store::convert` does not yet write a sidecar, so a DocxXML page converted to Markdown loses its threads; its old body, threads included, is kept as a version.
+
 ## DocxXML
 
 DocxXML is Feishu/Lark's XML document format. The canonical representation of every block appears in `crates/core/tests/fixtures/all-blocks.xml`. The `fixture_round_trips` test requires byte-for-byte equality after reading and writing it.
@@ -244,6 +270,27 @@ These constructs extend DocxXML. Other tools may treat them as unknown elements 
 - `<time … is-whole-day="true">` stores an all-day reminder. The model has `isWholeDay`, but the original XML has no equivalent attribute. Without it, a reminder at 23:59 local time also counts as all-day.
 - Local images and attachments use `path="…"` where the cloud uses `token` / `href`. A video or file is represented by `<figure><source path=… name=…/></figure>`.
 - A table caption is the plain-text line in `<table caption="…">`, shown above the table. The cloud format has no table caption; a table without one writes no attribute, so older files read and write the same bytes.
+
+- **评论** ([comments design](design/comments.md), `docxml::comments_of` / `write_comments`): a document's discussion threads are kept apart from its text, as Feishu keeps them, and the text holds only their anchors.
+  - Words a thread is about are wrapped in `<span comment-ids="ID ID…">`: the ids of the threads on them, sorted and space-separated. It is the outermost wrapper of the run's styles, so words commented across styles stay one element (`<span comment-ids="c1">被评论的<b>文字</b></span>`); where two threads overlap, the overlap is a run of its own carrying both ids. The reader also takes `comment-ids` on a span that has a colour.
+  - A block without text a mark could go on (image, file, code block, whiteboard, data table, table, divider, countdown; a code block's text takes no styles) carries the ids on its own element: `<img path=".assets/a.png" comment-ids="c7g8h9"/>`. Any block's element may carry the attribute (a block changed to another kind keeps its anchor where the new kind holds one, `comments::refit`); a block kept verbatim (`Raw`) does not.
+  - The threads follow the last block in one `<comments>`, a `<comment>` each, oldest first. A document without comments writes no `<comments>`, so older files read and write the same bytes.
+
+    ```xml
+    <comments>
+      <comment id="c3k9x2m1q8z0a" quote="被评论的文字" solved-by="李雷" solved-at="2026-12-06T10:00:00.000Z">
+        <reply id="r7w2p0d5s9k1b" author="韩梅梅" at="2026-12-06T09:00:00.000Z">这里要改<br/>见 <a href="https://a.com/">链接</a></reply>
+        <reply id="r1m8c4x6t3v0n" author="Claude" at="2026-12-06T09:05:00.000Z" edited="2026-12-06T09:06:30.250Z">已改</reply>
+      </comment>
+      <comment id="c0q5e8r2u7y4i" whole="true">…</comment>
+    </comments>
+    ```
+
+  - `<comment>`: `id` (`c` and 12 base-36 digits when Quiet makes it; any id of ASCII letters, digits, `-` and `_` up to 64 characters is read), `quote` (the words the anchor covers, refreshed on every save, with its parts in two blocks joined by `&#10;`; for a whole block, a code block's first line, a picture's caption or file name, a file's name, or what the block is; left out when empty), `whole="true"` for a 全文评论 about the page, which has no anchor, and `solved-by` with `solved-at` once it is 解决.
+  - `<reply>`: `id` (`r` and 12 base-36 digits), `author`, `at` and, after an edit, `edited`; its content is inline content as a paragraph holds it (styles, links, mentions, `<br/>`). The first reply is the comment itself.
+  - Times are UTC in ISO 8601 with milliseconds, `2026-12-06T09:00:00.000Z` (`comments::iso`). The reader also takes them without milliseconds, with a `+08:00` offset, or as a number of Unix ms; an unreadable `at` is 0, an unreadable `solved-at` leaves the thread open.
+  - Reading drops what cannot stand: a `<comment>` without a usable or with a repeated id, or without any `<reply>`; a reply without a usable id gets a fresh one. **An anchor whose id has no thread in `<comments>`** (a file edited by hand, a thread lost) **is discarded on read**, so the text never points at nothing. A thread whose anchor is gone stays: the app shows it as 原文已删除 with its `quote`.
+  - Older versions keep `<comments>` verbatim as an unknown block (and show it as one) and ignore `comment-ids`.
 
 - An embedded whiteboard uses `<whiteboard type="excalidraw" height="360">{"elements":[…],"files":{…}}</whiteboard>`. Its body is XML-escaped scene JSON with one element per line, stable key order (`board/json.rs`) and deleted elements omitted. The height is the on-page height. On read, `board/restore.rs` repairs the scene. Unreadable JSON and other types (e.g. Feishu's `type="blank"`) are preserved verbatim as unknown elements.
 

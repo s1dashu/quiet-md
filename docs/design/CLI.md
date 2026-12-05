@@ -51,6 +51,7 @@
   - 文档本身：`info`（文档信息）、`props`（图标、封面、页宽、阅读模式、引用列表、目录、信息栏）、`convert`（Markdown 和 Quiet 文档互转）、`export`（下载为 Markdown，画板为 SVG）
   - 块：`insert`、`replace`、`delete`、`move`、`set`（含对齐、底色、文字颜色、高亮），整篇的 `replace-text`（全部替换）和 `tidy-spacing`（整理本文空格）
   - 新内容里的 `[[…]]` 会成为 @提及。
+- **评论：** `comments`（一篇或一个文件夹里各篇的讨论串，默认只列未解决的）、`comment`（在块上、块里的一段文字上或全文留评论）、`comment reply|edit|solve|reopen|delete`。见下面「评论」一节。
 - **数据表：** `table`（按视图、条件、排序、分组读，统计，导出 csv/md），`table add|update|delete|import`，字段 `table field …`，视图 `table view …`，多表 `table new|rename|remove`。见下面「数据表」一节。
 - **画板：** `board`，以及 `board add|rm`（Excalidraw 骨架；箭头写两端 id 就能自动连线），`board set`（位置、颜色、透明度、链接）和选中菜单的动作（复制、图层、组合、对齐、分布、翻转、锁定，都走 core 的 `board::actions`）。
 - **撤销和导入：** `history`（含 `save|label|delete|copy`）、`restore`、`trash`（含 `purge`、`empty`）、`untrash`、`import`（文件、整个文件夹、思源笔记）、`settings`（回收站天数、保留版本数）、`assets`（未使用的图片和附件，`clean` 清理）。
@@ -77,6 +78,7 @@
 | `tables.rs` | 数据表：打开、读（查询、统计、导出）、行的增改删 |
 | `table_schema.rs` | 数据表：字段、视图、多表、导入 |
 | `boards.rs` | 画板 |
+| `comments.rs` | 评论：列出、新建、回复、改回复、解决、重新打开、删除 |
 | `library.rs` | 版本历史、回收站、设置、未使用资源、导入（文件、文件夹、思源） |
 | `js.rs`、`prelude.js` | 脚本 |
 | `mcp.rs` | MCP 服务 |
@@ -125,7 +127,7 @@
 
 ## GUI 操作 → CLI 命令
 
-按原则 6 维护。2026-12-03（cli-parity）把界面操作系统地过了一遍，补齐了能补的。标记：「有」CLI 有同样的动作；「部分」能做到但不完全一样（写明差在哪）；「只属于界面」是窗口、视图和外观状态，或者离不开 WebView、系统对话框的，CLI 不做（写明原因）。产品里没有标签、属性（文档级键值）和评论，表里也就没有。
+按原则 6 维护。2026-12-03（cli-parity）把界面操作系统地过了一遍，补齐了能补的。标记：「有」CLI 有同样的动作；「部分」能做到但不完全一样（写明差在哪）；「只属于界面」是窗口、视图和外观状态，或者离不开 WebView、系统对话框的，CLI 不做（写明原因）。产品里没有标签，表里也就没有。
 
 | 区域 | GUI 操作 | CLI | 状态 |
 | --- | --- | --- | --- |
@@ -168,6 +170,12 @@
 | 文件夹页 / 侧栏 | 在访达中显示 | `quiet info ITEM` 给出磁盘路径 | 只属于界面 |
 | 文件夹页 / 侧栏 | 复制路径、复制相对路径（右键菜单，当前文档 ⌥⇧⌘C / ⌥⇧⌘R，#549） | `quiet path DOC\|FOLDER [--relative]`；复制出来的绝对路径和相对路径（Windows 的反斜杠也行）每个命令都能当 DOC 用 | 有 |
 | 搜索 | 搜索 | `quiet find` | 有 |
+| 评论 | 看一篇的评论（评论栏、显示已解决） | `quiet comments DOC [--status open\|solved\|all]` | 有 |
+| 评论 | 所有评论、文件夹的评论 | `quiet comments [--in F] [--status …]` | 有 |
+| 评论 | 选中文字 › 评论（⌘⌥M）、块菜单 › 评论 | `quiet comment DOC#REF TEXT [--quote P [--occurrence N]]` | 有（CLI 一次只能选一个块里的文字，跨块的选区要在应用里） |
+| 评论 | 全文评论 | `quiet comment DOC --page TEXT` | 有 |
+| 评论 | 回复、编辑、删除回复、解决、重新打开、删除评论 | `quiet comment reply\|edit\|solve\|reopen\|delete DOC ID …` | 有 |
+| 评论 | 设置 › 编辑 › 评论署名 | `--author NAME`、`QUIET_AUTHOR` | 部分（CLI 不读应用的署名设置，默认用系统账户名） |
 | 导入 | 导入 Markdown / TXT / DocxXML / CSV / Excalidraw | `quiet import FILE…` | 有 |
 | 导入 | 导入文件夹、Obsidian 导入副本、Typora、其他 Markdown 文件夹 | `quiet import DIR`（层级、front matter 和文件时间、`![[嵌入]]`） | 有（实现见下面「导入」） |
 | 导入 | 思源笔记 | `quiet import <工作空间\|data\|笔记本\|.sy.zip>`（core `siyuan::import`），报告在 JSON 的 `siyuan` 里 | 部分（应用另建一篇「导入报告」文档，CLI 只输出报告，不建文档） |
@@ -205,6 +213,9 @@
 | `convert` | `path`、`to`（md/doc）、`loses`（会丢的内容，如 `icon_cover`、`colors`）、`unchanged` |
 | `export` | `path`、`file`、`format`（md/svg/excalidraw）、`all`、`missing`（没能复制的图片数）、`assets` |
 | `import` | `path`、`import`（file/folder/siyuan）、`to`；提交后 `changes` 那一项加 `documents`、`failed`，思源加 `siyuan`：`notebooks`、`documents`、`failed`、`degraded`、`block_refs`、`broken_refs`、`embeds`、`queries`、`databases`、`missing_assets`、`attributes` |
+| `comments` | 一篇：`path`、`rev`、`comments`；不带 DOC：`documents`：`[{path, rev, comments}]`，只列有符合条件的评论的文档。每条讨论串：`id`、`status`（open/solved）、`anchor`（text/block/page/deleted）、`quote`、`refs`（锚点所在块的 ref）、`author`、`at`、`replies`（`[{id, author, at, edited?, text}]`，`text` 是行内 Markdown，第一条就是评论本身），解决了的加 `solved_by`、`solved_at`；时间都是 UTC 的 ISO 8601 |
+| `comment_add` | `path`、`added`（新讨论串，字段同上） |
+| `comment_reply` / `comment_edit` / `comment_solve` / `comment_reopen` / `comment_delete` | `path`、`id`、`done`（回复的 id，或 true）、`comment`（改完的讨论串）；讨论串被删掉时没有 `comment`，有 `deleted: true` |
 | `replace_text` / `tidy_spacing` | `path`、`replaced` / `spaces` |
 | `set` | `path`、`set`（块的 ref） |
 | `trash_purge` | `purge`：`[{folder, title, id}]` |
@@ -215,6 +226,29 @@
 | `board_act` / `board_set` | `path`、`action`、`changed`、`added`（复制出的元素 id）、`group` / `path`、`set`、`changed` |
 
 底层操作 `load`（`quiet call load`，返回文档的路径、标题、rev 等，脚本里的 `lib.doc` 用它把文档载入脚本）和 `quiet open`（在应用里打开）是两回事。`load` 原来叫 `open`，2026-11-27 改名，免得和 `quiet open` 混淆。旧名 `open` 作为别名保留一个版本：`quiet call open`、`lib.call("open")` 仍可用，help 里不再列出，每次调用在 stderr 提示改用 `load`，下一个版本删除。`quiet open` 不经过 `Session::call`，脚本和 MCP 里也没有它：在应用里开窗口不该在沙箱脚本里发生。
+
+## 评论
+
+2026-12-06 加（设计见 [comments.md](comments.md)）。命令以 `crates/cli/src/help.rs` 为准：
+
+```
+quiet comments [DOC] [--in FOLDER] [--status open|solved|all] [--all] [--solved]
+quiet comment DOC#REF TEXT [--quote PHRASE [--occurrence N]] [--author NAME]
+quiet comment DOC --page TEXT [--author NAME]
+quiet comment reply DOC ID TEXT [--author NAME]
+quiet comment edit DOC ID --reply RID TEXT
+quiet comment solve DOC ID [--author NAME] | quiet comment reopen DOC ID
+quiet comment delete DOC ID [--reply RID]
+```
+
+- **列出**：`comments DOC` 是一篇的；不带 DOC 是 `--in` 文件夹（含子文件夹）里所有有评论的文档，不带 `--in` 是整个文档库。默认只列未解决的，`--status solved|all`（或 `--solved`、`--all`）。文字输出每条一行：id、状态、锚在哪（块的 ref 和引用原文；`全文`；锚点文字被删了是 `原文已删除「…」`），下面缩进列出每条回复；`--json` 见上面的字段表。
+- **新建**：`DOC#REF` 指一个块。`--quote` 只评论块里的这段文字，出现多次时报 `ambiguous`，用 `--occurrence N`（从 1 数）挑；不带 `--quote` 评论整块的文字；图片、代码块、画板、数据表这些没有可标记文字的块评论整块（这时不能带 `--quote`）。`--page` 是全文评论。TEXT 可以写行内 Markdown（链接、**粗体**）。
+- **署名**：`--author`，否则环境变量 `QUIET_AUTHOR`，否则系统账户名。Agent 写自己的名字（`Claude`、`Codex`），用户在应用里一眼能分出哪条是 Agent 回的。`solve` 的 `--author` 记在「由谁解决」里。
+- **回复和处理**：`reply` 回复，`edit --reply RID` 改一条回复（会记 `edited`），`solve` / `reopen` 解决、重新打开，`delete` 删讨论串；`delete --reply RID` 删一条回复，删第一条（评论本身）或最后剩下的一条等于删掉整个讨论串（和飞书一样）。ID 从 `quiet comments DOC` 来；不存在报 `not_found`，提示用 `--status all` 看。
+- **和正文编辑的关系**：锚点是文字上的标记，`insert`、`replace-text` 这些编辑不碰被评论的文字时锚点跟着走；被评论的文字被改写、删掉（`set --text` 重写整块就会）时锚点没了，讨论串留着，显示「原文已删除」，照样能回复、解决。所以「按评论改正文 → 回复 → 解决」这个流程里锚点丢了是正常的。
+- 每个写命令都和其他写命令一样走 `editor::Core`、一次提交、存版本，支持 `--dry-run` 和 `--expect-rev`；Markdown 页的评论在提交时写进 sidecar（`.quiet/comments/`），正文文件不变。
+- **脚本**：`doc.comments({status})`、`doc.comment(ref, text, {quote, occurrence, author})`（`ref` 为 null 是全文评论）、`doc.reply(id, text, {author})`、`doc.editReply(id, replyId, text)`、`doc.solve(id, {author})`、`doc.reopen(id)`、`doc.deleteComment(id, replyId?)`，`lib.comments(folder?, {status})`。`quiet call` 的操作名是 `comments`、`comment_add`、`comment_reply`、`comment_edit`、`comment_solve`、`comment_reopen`、`comment_delete`。
+- **还没有**：`read` 的输出不带评论（读评论用 `comments`）；一次评论跨几个块的文字只能在应用里选。
 
 ## 分发
 

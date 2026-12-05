@@ -1,6 +1,6 @@
 # 评论、批注与划词笔记
 
-状态：施工中（2026-12-06 起）。问题收集表 6 票「希望支持评论、批注或划词笔记」，用户列为下个版本 TOP5，按最终态做。
+状态：已实现（2026-12-06），只差 §5 的「所有评论」页和文件夹页的「查看评论」（第 4 期；CLI 的 `quiet comments --in` 已能按文件夹列出）。问题收集表 6 票「希望支持评论、批注或划词笔记」，用户列为下个版本 TOP5，按最终态做。
 
 ## 0. 结论
 
@@ -35,11 +35,11 @@ pub struct Reply { pub id: String, pub author: String, pub at: u64 /* ms */, pub
 
 | 操作 | 说明 |
 |---|---|
-| `add_comment(text, author)` | 给当前选区（文字选区可跨块；块选择时文字块标文字、其余块标整块）挂一个新讨论串，返回 id。不进撤销历史：同时把锚点补进撤销/重做栈里同一块、同一段文字还在的快照，撤销别的编辑时它不掉 |
+| `add_comment(author, text)` / `add_page_comment(author, text)` | 给当前选区（文字选区可跨块；块选择时文字块标文字、其余块标整块）挂一个新讨论串，返回 id。不进撤销历史：同时把锚点补进撤销/重做栈里同一块、同一段文字还在的快照，撤销别的编辑时它不掉 |
 | `reply_comment` / `edit_reply` / `delete_reply` | 只改讨论串 |
 | `solve_comment(id, by)` / `reopen_comment` | 解决 / 重新打开 |
 | `delete_comment(id)` | 删讨论串，并从正文和所有快照里摘掉它的锚点 |
-| `comment_ranges()` | 每个讨论串当前锚在哪些块的哪些区间，给渲染、评论栏和「所有评论」用 |
+| `comments::spans(doc)` | 每个讨论串当前锚在哪些块的哪些区间（整块锚点的区间为空），给渲染、评论栏和 CLI 用；在 `comments.rs`，不是 `Core` 的方法 |
 
 - `keep_outside_history` 保留当前的 `doc.comments`。
 - 粘贴、复制块（`fresh_ids`）摘掉锚点：复制带评论的文字不复制评论（飞书一样）。拖动块不摘。
@@ -68,16 +68,18 @@ pub struct Reply { pub id: String, pub author: String, pub at: u64 /* ms */, pub
 `.quiet/comments/<设备id>/<文档id>.json`：
 
 ```json
-{ "v": 1, "threads": [ { "id": "c…", "quote": "…", "whole": false, "at": 1765000000000,
-    "anchor": { "exact": "被评论的文字", "prefix": "正文", "suffix": "继续", "block": 3 },
+{ "v": 1, "threads": [ { "id": "c…", "whole": false,
+    "quote": ["被评论的文字", 1765000000000],
+    "anchor": [{ "exact": "被评论的文字", "prefix": "正文", "suffix": "继续", "block": 3 }, 1765000000000],
     "solved": [{ "by": "…", "at": 1765000000000 }, 1765000000001],
-    "replies": [ { "id": "r…", "author": "…", "at": …, "edited": null, "text": "…", "deleted": false } ] } ] }
+    "deleted": null,
+    "replies": [ { "id": "r…", "author": "…", "at": 1765000000000, "text": ["<行内 DocxXML>", 1765000000000], "edited": null, "deleted": null } ] } ] }
 ```
 
-- 打开时把每台设备的文件合并（讨论串、回复按 id 求并集；`anchor`、`solved`、`quote` 这些字段带时间戳取后写的），再按 W3C Web Annotation 的 TextQuoteSelector 找回锚点：先在 `block` 序号附近找 `exact`，用前后文消歧，找不到就整篇找，再找不到就是「原文已删除」。
+- 带时间戳的字段写成 `[值, 时间戳]`（混合时钟毫秒，和 `.quiet/meta/` 一样）。打开时把每台设备的文件合并（讨论串、回复按 id 求并集；`quote`、`anchor`、`solved`、`deleted` 和回复的 `text`、`deleted` 取时间戳晚的），再按 W3C Web Annotation 的 TextQuoteSelector 找回锚点：先在 `block` 序号附近找 `exact`，用前后文消歧，找不到就整篇找，再找不到就是「原文已删除」。
 - 保存时只写本设备文件里变了的字段（和设备元数据的规矩一样）。
 - 文件在 Finder 里改名、移动：id 不变，评论跟着走。外部编辑器改了正文：下次打开按引用原文重新找。
-- DocxXML ⇄ Markdown 转换：讨论串跟着搬家（`<comments>` ⇄ sidecar）。
+- DocxXML ⇄ Markdown 转换：Markdown → DocxXML 讨论串搬进 `<comments>`；反过来 `Store::convert` 还没写 sidecar，讨论串会丢（旧正文连评论存成了版本），待补。
 - `remote::engine::synced` 加上 `.quiet/comments/<设备>/<id>.json`，`own_only` 同理只推本设备的。
 
 ## 4. 同步合并（`merge3`）
@@ -97,17 +99,22 @@ pub struct Reply { pub id: String, pub author: String, pub at: u64 /* ms */, pub
 
 ## 6. CLI 和 MCP
 
+已实现，以 `crates/cli/src/help.rs` 为准，说明见 [CLI.md](CLI.md)「评论」：
+
 ```
-quiet comments list [<doc>|--folder <dir>] [--all|--solved] --format json
-quiet comments add <doc> --block <ref> [--quote <文字>] --text <…> [--author <名字>]
-quiet comments add <doc> --whole --text <…>
-quiet comments reply <doc> <comment id> --text <…>
-quiet comments solve|reopen|delete <doc> <comment id>
+quiet comments [DOC] [--in FOLDER] [--status open|solved|all]
+quiet comment DOC#REF TEXT [--quote PHRASE [--occurrence N]] [--author NAME]
+quiet comment DOC --page TEXT [--author NAME]
+quiet comment reply DOC ID TEXT [--author NAME]
+quiet comment edit DOC ID --reply RID TEXT
+quiet comment solve|reopen DOC ID
+quiet comment delete DOC ID [--reply RID]
 ```
 
-- `quiet run` 的 JS 和 `quiet mcp` 里同名操作：`comments.list/add/reply/solve/reopen/delete`。
-- `read` 文档时 JSON 里带 `comments` 字段（id、锚点块 ref、引用、状态、回复），Agent 读一篇就能看到批注。
-- 和 Codex/Claude 插件的「批注」按钮衔接：插件把用户的批注写成评论（作者是用户），Agent 处理完回复并解决。
+- 署名：`--author`，否则 `QUIET_AUTHOR`，否则系统账户名。
+- `quiet run` 的 JS：`doc.comments/comment/reply/editReply/solve/reopen/deleteComment`、`lib.comments`；`quiet call` 的操作名 `comments`、`comment_add`、`comment_reply`、`comment_edit`、`comment_solve`、`comment_reopen`、`comment_delete`。`quiet mcp` 的 `quiet` 工具就是命令行，同样能用。
+- `read` 的输出暂不带评论，Agent 读评论用 `quiet comments`。
+- 「批注」流程：用户在 Quiet 里划词评论，Agent 用 `quiet comments` 读到，按评论改正文，以自己的名字回复并解决。skill（`skills/quiet-md/`）里写了这套做法。以后 Codex/Claude 插件的「批注」按钮也可以把用户的批注直接写成评论（作者是用户），再交给 Agent。
 
 ## 7. 网页、iPad、手机
 

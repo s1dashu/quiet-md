@@ -1,6 +1,6 @@
 ---
 name: quiet-md
-description: Read, search, edit and organize the user's Quiet notes library (documents, Markdown notes, boards, databases — 数据库) with the `quiet` command line tool. Use it whenever a task touches the user's notes or knowledge base — "my notes", "my library", "Quiet", 笔记, 笔记库, 文档库, 知识库, 周报, 会议纪要, 待办, 数据库 — to find or summarize something in them, write a new note, update or reorganize existing ones, collect todos, query or fill a data table, or draw a diagram on a board. Edit the library through `quiet`, not by writing its files directly.
+description: Read, search, edit and organize the user's Quiet notes library (documents, Markdown notes, boards, databases — 数据库) with the `quiet` command line tool. Use it whenever a task touches the user's notes or knowledge base — "my notes", "my library", "Quiet", 笔记, 笔记库, 文档库, 知识库, 周报, 会议纪要, 待办, 数据库 — to find or summarize something in them, write a new note, update or reorganize existing ones, collect todos, query or fill a data table, draw a diagram on a board, or read, answer and resolve the comments the user left on a document (评论, 批注, "address my comments", "处理批注"). Edit the library through `quiet`, not by writing its files directly.
 ---
 
 # Quiet: the user's notes library
@@ -67,6 +67,23 @@ quiet table update 书单 --where '状态 = 想读' --set 状态=在读 --dry-ru
 quiet table delete 书单 r12
 quiet table field add 书单 评分 --type rating          fields, views, tables: quiet help table
 ```
+
+**评论 (comments) and 批注.** The user selects words in Quiet and comments
+on them; you read the open comments, make the change each asks for, reply
+under your own name and resolve it:
+
+```
+quiet comments 周报                    open comments: id, the block ref, the words, every reply
+quiet comments --in 项目               every document's in a folder (none: the whole library); --status all
+quiet read 周报#2~xs96                 the block a comment is on (refs are in the listing)
+quiet comment reply 周报 cl9w7ikg5flx2 '已改：补上了延误原因' --author Claude
+quiet comment solve 周报 cl9w7ikg5flx2 --author Claude
+quiet comment 周报#2 '这个数字有出处吗？' --quote 两周 --author Claude   a comment of your own on those words
+```
+
+Always pass `--author` with your own name (Claude, Codex…), so the user can
+tell your replies from theirs. Read `references/guide.md`, "Comments", before
+working through someone's comments.
 
 For everything else (the script API, conditions and date ranges, boards,
 history, imports) read `references/guide.md` next to this file, or run
