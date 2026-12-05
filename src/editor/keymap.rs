@@ -47,6 +47,7 @@ actions!(
         Redo,
         Save,
         Bold,
+        AddComment,
         Italic,
         Underline,
         Strike,
@@ -124,6 +125,8 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("escape", Escape, c),
             KeyBinding::new("cmd-a", SelectAll, c),
             KeyBinding::new("cmd-c", Copy, c),
+            // 评论 (飞书's ⌘⌥M): reading mode too
+            KeyBinding::new("cmd-alt-m", AddComment, c),
             KeyBinding::new("cmd-s", Save, c),
         ]);
     }

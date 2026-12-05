@@ -154,6 +154,9 @@ pub struct Preferences {
     /// 外观 › 文档大纲 右侧 (#518): the outline in the right margin instead of the left.
     #[serde(default)]
     pub outline_right: bool,
+    /// 评论署名: the name comments from this computer carry; empty: the account's.
+    #[serde(default)]
+    pub comment_author: String,
     /// The sidebar hidden by hand (⌘\\ or its button): new main windows open with it hidden (#510).
     #[serde(default)]
     pub sidebar_closed: bool,
@@ -266,7 +269,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, local_sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true }
     }
 }
 
@@ -1882,6 +1885,11 @@ impl Workspace {
             ]))
             // the web has no note windows and no global shortcut
             .when(!cfg!(target_family = "wasm"), |d| d.child(group("group-quick-notes", Some(tr("快速笔记", "Quick notes")), self.quick_notes(cx)))))
+            .child(group("group-comments", Some(tr("评论", "Comments")), vec![
+                row(tr("评论署名", "Comment name"), desc(tr("你在这台设备上写的评论和回复显示的名字。留空则用系统账户的名字。", "The name your comments and replies on this device carry. Empty uses your account's name.")),
+                    crate::design::Field::new("pref-comment-author").sized(crate::design::FieldSize::Sm).w(px(200.))
+                        .child(div().flex_1().min_w_0().child(self.comment_author_field.clone()))).into_any_element(),
+            ]))
             .child(group("group-history", None, vec![self.history_row(cx)]))
             .into_any_element()
     }

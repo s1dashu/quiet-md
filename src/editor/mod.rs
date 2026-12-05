@@ -6,6 +6,7 @@ mod caption;
 mod catalogue;
 mod countdown;
 mod cover;
+mod comments;
 mod ctxmenu;
 pub use fdl_core::editor::core;
 mod drag;

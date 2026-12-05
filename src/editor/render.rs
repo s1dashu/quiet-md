@@ -292,6 +292,7 @@ impl R<'_> {
             line_select: visual && self.ed.vim.is_visual_line(),
             highlight: None,
             found: if self.ghost { vec![] } else { self.ed.find_hits(id) },
+            comments: if self.ghost { vec![] } else { self.ed.comment_runs(id, text) },
             eq_counter: self.eqnos.get(&id).copied().unwrap_or(0),
             button_edit: if self.ghost { None } else { self.ed.button_preview(id) },
             scroll: None,
@@ -1750,6 +1751,7 @@ impl Editor {
         // Overlays are positioned from last frame's layout, so build them
         // before the caches are reset for this frame.
         let overlays = self.render_overlays(window, cx);
+        let comments = self.comment_layer(window, cx);
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
         self.sync_tables(window, cx);
@@ -2093,6 +2095,7 @@ impl Editor {
             .children(file_line)
             .children(catalogue)
             .children(overlays)
+            .children(comments)
             .children(col_overlay)
             .children(table_overlay)
             .children(block_overlay)

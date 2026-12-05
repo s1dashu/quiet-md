@@ -373,6 +373,8 @@ pub struct RichTextElement {
     pub highlight: Option<Box<dyn Fn(&str) -> Vec<crate::highlight::Span>>>,
     /// 查找和替换 hits as (range, is_current), tinted over the glyphs.
     pub found: Vec<(Range<usize>, bool)>,
+    /// 评论 on these runs as (range, the selected thread's): a faint marker under the glyphs.
+    pub comments: Vec<(Range<usize>, bool)>,
     /// Equation numbers shown before this block (`katexEqnNo`).
     pub eq_counter: u32,
     /// The button whose 按钮设置 panel is open (`.editing`), shown with
@@ -1243,6 +1245,16 @@ impl Element for RichTextElement {
             Align::Justify if bidi::rtl_line(&line.text) => TextAlign::Right,
             Align::Justify => TextAlign::Left,
         };
+        // 评论 (comments.md 5): commented runs on a faint yellow with a line under them, the
+        // selected thread's deeper.
+        let mark_h = (px(self.spec.size * 1.4)).min(lh);
+        for (range, active) in &self.comments {
+            for r in layout.rects_for(range.clone()) {
+                let top = r.top() + (lh - mark_h) / 2.;
+                window.paint_quad(fill(Bounds::new(point(r.left(), top), size(r.size.width, mark_h)), if *active { Theme::comment_bg_active() } else { Theme::comment_bg() }));
+                window.paint_quad(fill(Bounds::new(point(r.left(), top + mark_h - px(1.5)), size(r.size.width, px(1.5))), Theme::comment_line()));
+            }
+        }
         // Inline code chips behind the text: a grey chip with a 1pt rim,
         // radius 3, 4.5pt beyond the glyphs.
         if !self.text.is_empty() && !self.spec.mono {

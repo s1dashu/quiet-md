@@ -58,7 +58,7 @@ tokens!(
     danger, window, sidebar_text, sidebar_hover, sidebar_selected, sidebar_section,
     button_border, code_chip, code_chip_border, code_bg, code_gutter, code_gutter_line,
     code_border, code_line_number, caption, menu_highlight, popover_bg, separator_dots,
-    todo_box, code_text,
+    todo_box, code_text, comment_bg, comment_bg_active, comment_line,
 );
 fn hue(name: &str) -> &str { name.strip_prefix("light-").or_else(|| name.strip_prefix("medium-")).unwrap_or(name) }
 pub fn text_color(name: &str) -> Option<gpui::Hsla> { style().palette("color", name).or_else(|| if crate::settings::feishu() { crate::feishu_theme::text_color(name) } else { crate::theme::text_color(name) }) }

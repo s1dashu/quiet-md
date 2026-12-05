@@ -170,6 +170,7 @@ impl Editor {
                     .rule()
                     .push(fire_row(cx, "ctx-link", "link", crate::settings::text("插入链接"), k::Link))
                     .push(fire_row(cx, "ctx-code", "code", crate::settings::text("行内代码"), k::InlineCode))
+                    .push(fire_row(cx, "ctx-comment", "comment", crate::settings::text("评论"), k::AddComment))
                     .push(
                         danger_row("ctx-delete", "trash-2", crate::settings::text("删除"))
                             .on_mouse_move(hover(None, cx))
@@ -180,7 +181,9 @@ impl Editor {
                 if sel {
                     p = p
                         .push(fire_row(cx, "ctx-copy", "copy", crate::settings::text("复制"), k::Copy))
-                        .push(fire_row(cx, "ctx-md", "export", crate::settings::text("复制为 Markdown"), k::CopyMarkdown));
+                        .push(fire_row(cx, "ctx-md", "export", crate::settings::text("复制为 Markdown"), k::CopyMarkdown))
+                        // a comment is not an edit: reading mode takes it
+                        .push(fire_row(cx, "ctx-comment", "comment", crate::settings::text("评论"), k::AddComment));
                 }
                 p = p.push(fire_row(cx, "ctx-all", "batch", crate::settings::text("全选"), k::SelectAll));
             }

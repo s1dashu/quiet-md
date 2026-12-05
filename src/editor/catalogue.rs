@@ -250,6 +250,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> super:
         line_select: false,
         highlight: None,
         found: vec![],
+        comments: vec![],
         eq_counter: 0,
         button_edit: None,
         scroll: None,
@@ -359,12 +360,15 @@ impl Editor {
         if self.cat_width.0 != Some(key) {
             self.cat_width = (Some(key), self.measure_catalogue(window));
         }
-        let o = f32::from(self.pane_size().width);
+        // 评论's column takes its room from the right of the page first.
+        let column = if self.comment_column() { super::comments::COLUMN } else { 0. };
+        let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
         let p = crate::settings::prefs();
         let shown = !p.hide_outline && !self.focus_mode && !self.cat_entries.is_empty();
         let pinned = if crate::theme::compact(o) { self.cat_float } else { self.cat_pinned };
-        self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right);
+        self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right && column == 0.);
+        self.layout.mr += column;
     }
 
     /// The outline's width with every row whole (semibold, as the current row

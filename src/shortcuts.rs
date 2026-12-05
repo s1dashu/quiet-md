@@ -403,6 +403,7 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "MoveBlockUp" => (2, "上移当前块", "Move block up"),
         "MoveBlockDown" => (2, "下移当前块", "Move block down"),
         "ToggleTodo" => (2, "切换任务完成状态", "Check / uncheck to-do"),
+        "AddComment" => (2, "评论", "Comment"),
         "Bold" => (3, "加粗", "Bold"),
         "Italic" => (3, "斜体", "Italic"),
         "Underline" => (3, "下划线", "Underline"),
