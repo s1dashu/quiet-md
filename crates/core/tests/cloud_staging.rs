@@ -78,13 +78,14 @@ impl Dev {
         let f = Dir(self.root.clone());
         f.list().unwrap().into_iter().map(|l| (l.path.clone(), f.read(&l.path).unwrap())).collect()
     }
-    fn sync(&self) -> Result<engine::Outcome> {
+    fn sync(&self) -> Result<engine::Outcome> { self.sync_first(engine::First::Merge) }
+    fn sync_first(&self, first: engine::First) -> Result<engine::Outcome> {
         if !self.state.join("github.json").exists() { State::new("", "main").save(&self.state).unwrap() }
         let copy = |p: &str| format!("{p}.conflict");
         let msg = |paths: &[String]| engine::titles(paths).join(", ");
         let mut o = Options::new(&copy, &msg);
         o.merger = &KeepBoth;
-        o.first = engine::First::Merge;
+        o.first = first;
         o.retries = 10;
         o.too_large = api::MAX_FILE_BYTES;
         engine::sync(&Dir(self.root.clone()), &self.remote, &self.state, &o)
@@ -119,6 +120,34 @@ fn two_devices_sync() {
     a.sync().unwrap();
     assert_eq!(a.files()["周报.md"], b"yours");
     assert_eq!(b.files()["周报.md.conflict"], b"mine");
+}
+
+/// 0.2.3's web opened a computer's new library while its first upload was going and put
+/// `.quiet/format.json` there first: the computer then found "files on both sides" and stopped
+/// to ask, so the web and the phone showed the folder empty. Now it goes on, nothing sent again.
+#[test]
+#[ignore]
+fn a_marker_put_there_first_doesnt_stop_the_first_upload() {
+    let acct = sign_in(&format!("{}@test.quiet.md", unique("marker")));
+    let lib = acct.library();
+    let web = Dev::new(&acct, &lib, "Chrome on macOS");
+    web.remote.commit("main", None, &[(".quiet/format.json".into(), Some(br#"{"format":6,"id":"web"}"#.to_vec()))], "").unwrap();
+    let mac = Dev::new(&acct, &lib, "MacBook Pro");
+    mac.write(".quiet/format.json", br#"{"format":6,"id":"mac"}"#);
+    mac.write("周报.md", b"a1");
+    mac.write("项目/计划.xml", b"p1");
+    mac.write(".assets/图.png", &[0, 1, 2, 255]);
+    let o = mac.sync_first(engine::First::Ask).unwrap();
+    assert!(!o.needs_choice && o.commit.is_some(), "{o:?}");
+    let phone = Dev::new(&acct, &lib, "iPhone");
+    phone.sync().unwrap();
+    assert_eq!(phone.files().keys().filter(|p| !p.starts_with(".quiet/")).cloned().collect::<Vec<_>>(), [".assets/图.png", "周报.md", "项目/计划.xml"]);
+    // A device that only opened the library puts nothing there.
+    let lib2 = acct.library();
+    let web2 = Dev::new(&acct, &lib2, "Chrome on macOS");
+    web2.write(".quiet/format.json", br#"{"format":6,"id":"web2"}"#);
+    assert!(web2.sync().unwrap().commit.is_none());
+    assert_eq!(web2.remote.head("main").unwrap(), None);
 }
 
 #[test]

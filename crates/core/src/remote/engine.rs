@@ -56,6 +56,10 @@ pub fn synced(path: &str) -> bool {
     }
 }
 
+/// Quiet's own bookkeeping, there as soon as a device opens a library: its marker and the
+/// devices' metadata (not the trash, nor themes: someone put those there).
+fn own_only(path: &str) -> bool { path == FORMAT_FILE || path.starts_with(".quiet/meta/") }
+
 /// The library's marker: its layout version and its id, one library-wide value each; the one file
 /// of `.quiet/` every device has.
 pub const FORMAT_FILE: &str = ".quiet/format.json";
@@ -361,7 +365,9 @@ impl State {
 pub fn unsynced(folder: &dyn Folder, dir: &Path) -> Result<Vec<String>> {
     let mut state = State::load(dir)?;
     let ours = scan(folder, &mut state)?;
-    Ok(ours.into_iter().filter(|(p, s)| state.files.get(p) != Some(s)).map(|(p, _)| p).collect())
+    // Before anything went up, Quiet's bookkeeping alone is held back on purpose (`sync`): nothing lost.
+    let first = state.commit.is_none();
+    Ok(ours.into_iter().filter(|(p, s)| state.files.get(p) != Some(s) && !(first && own_only(p))).map(|(p, _)| p).collect())
 }
 
 /// The person dealt with a conflict copy by keeping it as a document of its
@@ -566,9 +572,12 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     match (&state.commit, &head) {
         (_, None) => {}
         (None, Some(h)) => {
-            if !ours.is_empty() && o.first == First::Ask { out.needs_choice = true; return Ok(()) }
+            let tree = remote.tree(h)?;
+            // Only Quiet's own bookkeeping (another device opened the library before any file reached it,
+            // e.g. the web while this one's first upload was going): nothing to choose between.
+            if !ours.is_empty() && o.first == First::Ask && tree.iter().any(|e| synced(&e.path) && !own_only(&e.path)) { out.needs_choice = true; return Ok(()) }
             // The list first, the contents as they are written (below).
-            for e in remote.tree(h)? {
+            for e in tree {
                 if !synced(&e.path) { continue }
                 sizes.insert(e.sha.clone(), e.size);
                 theirs.insert(e.path, e.sha);
@@ -776,7 +785,10 @@ fn round(folder: &dyn Folder, remote: &dyn SyncRemote, dir: &Path, state: &mut S
     }
     out.too_large.dedup();
     out.large.dedup();
-    if changes.is_empty() { state.sending.clear(); return finish(dir, state) }
+    // A library's first commit never of Quiet's bookkeeping alone: a device that only opened an empty
+    // library would otherwise put it there first, and the device whose upload is under way
+    // would find files on both sides.
+    if changes.is_empty() || head.is_none() && changes.iter().all(|(p, _)| own_only(p)) { state.sending.clear(); return finish(dir, state) }
     // Noted before it goes, with the bases kept: if no answer comes, the next round finds out
     // whether it landed (attempts on an older head were settled when this round read the head).
     state.sending.retain(|s| s.parent == head);
