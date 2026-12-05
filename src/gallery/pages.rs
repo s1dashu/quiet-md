@@ -722,7 +722,7 @@ fn agent_toolbar(id: &'static str, host: &str, cx: &mut Cx) -> crate::design::To
         .child(crate::agent_panel::ask_button((id, 23usize), host).on_click(says(cx, "问：选中的文字引用到对话里")))
 }
 
-pub fn toolbars(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
+pub fn toolbars(g: &mut Gallery, _: &mut Window, cx: &mut Cx) -> Div {
     use crate::design::toolbar::block_handle;
     use crate::design::{ButtonGroup, Toggle, ToggleSize};
     let open = g.is(("tb-turn", 0)).then_some(0);
