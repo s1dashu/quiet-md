@@ -133,20 +133,12 @@ fn quoted(l: Lang, doc: &Doc, p: &Picked) -> Block {
     Block { title: Some(label(doc, p)), text: say!(l, "《{}》中的这段：\n\n{}\n\n位置：{}", "This passage of “{}”:\n\n{}\n\nLocation: {}", doc.title, q, at) }
 }
 
-/// 问 Codex: the quote alone, for the user to ask about.
+/// 问 Codex / 问 Claude: the quote alone, for the user to ask about.
 pub fn ask_blocks(doc: &Doc, p: &Picked) -> Vec<Block> { ask_in(crate::settings::lang(), doc, p) }
 fn ask_in(l: Lang, doc: &Doc, p: &Picked) -> Vec<Block> { vec![quoted(l, doc, p)] }
 
-/// 批注: the quote, then the note as the user's own words, an instruction for the agent to carry
-/// out with the CLI.
-pub fn note_blocks(doc: &Doc, p: &Picked, note: &str) -> Vec<Block> { note_in(crate::settings::lang(), doc, p, note) }
-fn note_in(l: Lang, doc: &Doc, p: &Picked, note: &str) -> Vec<Block> {
-    let at = place(&doc.path, &p.refs);
-    vec![quoted(l, doc, p), Block { title: None, text: say!(l, "在 {} 处：{}（用 quiet CLI 定位并修改）", "At {}: {} (Use the quiet CLI to find it and make the change.)", at, note.trim()) }]
-}
-
 /// The model context: which document is open, under a label naming it. Not the selection: that
-/// goes with 问 Codex / 批注, as the user picks it.
+/// goes with 问 Codex, as the user picks it.
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 pub fn context_block(doc: Option<&Doc>) -> Block { context_in(crate::settings::lang(), doc) }
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
@@ -170,38 +162,19 @@ pub fn with_doc(editor: Entity<crate::editor::view::Editor>, cx: &mut App, f: im
     });
 }
 
-// ---- the selection toolbar's two buttons and 批注's box (editor/overlays.rs, the gallery)
+// ---- the selection toolbar's last button (editor/overlays.rs, the gallery)
 
-/// 问 Codex.
-pub fn ask_button(id: impl Into<ElementId>) -> crate::design::Button {
-    use crate::ui::TipExt;
-    crate::design::Button::ghost(id).sized(crate::design::ButtonSize::Sm).editor_icon("ask-agent").tip_above(tr("问 Codex", "Ask Codex"), None)
-}
+/// Who answers the page: Claude's MCP Apps host, else Codex (the panel's first host).
+pub fn host_name() -> &'static str { if host::call("isClaude", None).is_some_and(|v| v) { "Claude" } else { "Codex" } }
 
-/// 批注.
-pub fn note_button(id: impl Into<ElementId>) -> crate::design::Button {
-    use crate::ui::TipExt;
-    crate::design::Button::ghost(id).sized(crate::design::ButtonSize::Sm).editor_icon("comment").tip_above(tr("批注", "Comment"), None)
-}
+/// The width the toolbar lays out for 问 Codex / 问 Claude (`design::toolbar::w`): wide enough for
+/// either name in either language.
+pub const ASK_W: f32 = 104.;
 
-pub const NOTE_W: f32 = 320.;
-
-/// 批注's box: the quote on a line, the field (Enter puts the instruction in the composer, Esc
-/// cancels), 取消 / 放入输入框.
-pub fn note_box(id: &'static str, quote_text: &str, field: impl IntoElement, can_send: bool,
-    on_send: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static, on_cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> crate::design::Popover {
-    use crate::design::{Button, ButtonSize, Popover, color};
-    use gpui::prelude::FluentBuilder;
-    let line = cut(quote_text.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 60);
-    Popover::new(id).p(px(12.)).w(px(NOTE_W)).flex().flex_col().gap(px(8.))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(div().flex().items_center().gap(px(6.)).min_w_0()
-            .child(div().flex_none().w(px(2.)).h(px(14.)).rounded(px(1.)).bg(color::border()))
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).text_color(color::muted_foreground()).child(line)))
-        .child(field)
-        .child(div().flex().items_center().justify_end().gap(px(8.))
-            .child(Button::ghost((id, 0usize)).sized(ButtonSize::Sm).label(tr("取消", "Cancel")).on_click(on_cancel))
-            .child(Button::primary((id, 1usize)).sized(ButtonSize::Sm).label(tr("放入输入框", "Put in composer")).disabled(!can_send).when(can_send, |b| b.on_click(on_send))))
+/// 问 Codex / 问 Claude: the toolbar's one primary button, at its right end.
+pub fn ask_button(id: impl Into<ElementId>, host: &str) -> crate::design::Button {
+    crate::design::Button::primary(id).sized(crate::design::ButtonSize::Sm).editor_icon("ask-agent")
+        .label(say!(crate::settings::lang(), "问 {}", "Ask {}", host)).w(px(ASK_W)).justify_center()
 }
 
 /// A 数据表 in the panel: the browser has no SQLite, so the table opens in the desktop app.
@@ -335,7 +308,7 @@ fn find_doc<'a>(docs: impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str)>
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Doc, Lang, Picked, ask_in, cli_path, context_in, cut, find_doc, note_in};
+    use super::{Block, Doc, Lang, Picked, ask_in, cli_path, context_in, cut, find_doc};
 
     #[test]
     fn paths_are_the_clis() {
@@ -367,17 +340,13 @@ mod tests {
         let p = Picked { text: "第一行\n\n第二行".into(), refs: vec!["#3~k7f2".into()] };
         let ask = ask_in(Lang::Zh, &doc, &p);
         assert_eq!(ask, vec![Block { title: Some("Quiet · 周报 #3".into()), text: "《周报》中的这段：\n\n> 第一行\n>\n> 第二行\n\n位置：工作/周报#3~k7f2".into() }]);
-        let note = note_in(Lang::Zh, &doc, &p, " 改成被动语态 ");
-        assert_eq!(note[0], ask[0], "the quote is the label, not the note's text");
-        assert_eq!(note[1], Block { title: None, text: "在 工作/周报#3~k7f2 处：改成被动语态（用 quiet CLI 定位并修改）".into() });
         let two = Picked { text: "x".into(), refs: vec!["#3~k7f2".into(), "#4~abcd".into()] };
         assert_eq!(ask_in(Lang::Zh, &doc, &two)[0].title.as_deref(), Some("Quiet · 周报 #3 #4"));
-        assert!(note_in(Lang::Zh, &doc, &two, "n")[1].text.starts_with("在 工作/周报#3~k7f2、#4~abcd 处：n"));
         let c = context_in(Lang::Zh, Some(&doc));
         assert_eq!(c.title.as_deref(), Some("Quiet：周报"));
         assert_eq!(c.text, "正在 Quiet 里看《周报》\n文档（quiet CLI 路径）：工作/周报");
         assert_eq!(context_in(Lang::En, Some(&doc)).title.as_deref(), Some("Quiet: 周报"));
-        assert_eq!(super::blocks_json(&note), r#"[{"text":"《周报》中的这段：\n\n> 第一行\n>\n> 第二行\n\n位置：工作/周报#3~k7f2","title":"Quiet · 周报 #3"},{"text":"在 工作/周报#3~k7f2 处：改成被动语态（用 quiet CLI 定位并修改）"}]"#);
+        assert_eq!(super::blocks_json(&ask), r#"[{"text":"《周报》中的这段：\n\n> 第一行\n>\n> 第二行\n\n位置：工作/周报#3~k7f2","title":"Quiet · 周报 #3"}]"#);
         assert_eq!(cut(&"字".repeat(5), 3), "字字字…");
     }
 }

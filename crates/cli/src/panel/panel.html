@@ -106,11 +106,21 @@
     request("ui/message", { role: "user", content: blocks(t, false), _meta: { "openai/message": { send } } }).catch((e) => console.error("ui/message", e));
     return true;
   };
+  // Claude has no composer drafts: a quote goes into the model context (MCP Apps' standard
+  // ui/update-model-context), after the open document, until the next quote replaces it.
+  const isClaude = () => /claude|anthropic/i.test(host.info.name || "");
+  let lastContext = null, quote = null;
+  const pushContext = () => {
+    if (!host.ready || !lastContext) return false;
+    request("ui/update-model-context", { content: blocks(lastContext, true).concat(quote ? blocks(quote, true) : []) }).catch((e) => console.error("ui/update-model-context", e));
+    return true;
+  };
   window.quietHost = {
     available: () => host.ready,
-    draft: (t) => message(t, false),
+    isClaude: () => host.ready && isClaude(),
+    draft: (t) => { if (drafts()) return message(t, false); if (!host.ready || !isClaude()) return false; quote = t; return pushContext() || (lastContext = "[]", pushContext()); },
     send: (t) => message(t, true),
-    context: (t) => { if (!host.ready) return false; request("ui/update-model-context", { content: blocks(t, true) }).catch((e) => console.error("ui/update-model-context", e)); return true; },
+    context: (t) => { lastContext = t; return pushContext(); },
     openApp: (target) => { if (!host.ready) return false; request("tools/call", { name: "open_in_quiet", arguments: { path: String(target) } }).catch((e) => console.error("open_in_quiet", e)); return true; },
   };
 

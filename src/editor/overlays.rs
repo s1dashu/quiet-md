@@ -22,16 +22,16 @@ pub(super) const MENU_W: f32 = crate::design::menu_w::MD;
 const TABLE_HANDLE_DX: f32 = 44.5;
 const TABLE_HANDLE_DY: f32 = 16.5 + 13.;
 /// The selection toolbar's items (design::toolbar): T▾, |, ≡▾, |, six marks and 转为公式, A▾, |, 更多; Markdown
-/// documents drop ≡▾ and A▾ (and the rule after ≡▾). In an agent's panel `agent` adds |, 问 Codex, 批注 before
-/// the last rule (agent_note.rs).
+/// documents drop ≡▾ and A▾ (and the rule after ≡▾). In an agent's panel `agent` ends it with |, 问 Codex
+/// (agent_note.rs).
 fn toolbar_widths(md: bool, agent: bool) -> Vec<f32> {
     use crate::design::toolbar::w;
     let mut v = vec![w::DROPDOWN, w::SEPARATOR];
     if !md { v.extend([w::DROPDOWN, w::SEPARATOR]) }
     v.extend([w::TOGGLE; 7]);
     if !md { v.push(w::SPLIT) }
-    if agent { v.extend([w::SEPARATOR, w::BUTTON, w::BUTTON]) }
     v.extend([w::SEPARATOR, w::BUTTON]);
+    if agent { v.extend([w::SEPARATOR, crate::agent_panel::ASK_W]) }
     v
 }
 /// Callout hover bar: a toolbar with the palette button; it floats 9px
@@ -345,7 +345,6 @@ impl Editor {
             Some(Menu::CoverPick { upload }) => self.cover_panel(upload, window, cx),
             Some(Menu::Button { block, offset }) => self.button_panel(block, offset, window, cx),
             Some(Menu::Reminder { block, offset }) => self.reminder_popover(block, offset, window, cx),
-            Some(Menu::AgentNote { at }) => self.agent_note_box(at, window, cx),
             _ => None,
         };
         out.extend(menu_el);
@@ -1327,9 +1326,6 @@ impl Editor {
                     ),
             )
             .when(!self.markdown, |d| d.child(self.color_split("tb-color", matches!(dropdown, Some(Menu::Color)), cx)))
-            .when(agent, |d| d.child(sep())
-                .child(crate::agent_panel::ask_button("tb-ask").on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| { cx.stop_propagation(); e.ask_agent(cx); })))
-                .child(crate::agent_panel::note_button("tb-note").on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| { cx.stop_propagation(); e.open_agent_note(window, cx); }))))
             .child(sep())
             .child(
                 Button::ghost("tb-more")
@@ -1345,7 +1341,9 @@ impl Editor {
                             cx.notify();
                         }),
                     ),
-            );
+            )
+            .when(agent, |d| d.child(sep())
+                .child(crate::agent_panel::ask_button("tb-ask", crate::agent_panel::host_name()).on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| { cx.stop_propagation(); e.ask_agent(cx); }))));
 
         let drop_el: Option<AnyElement> = match dropdown {
             Some(Menu::TurnInto) => {
