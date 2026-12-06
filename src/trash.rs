@@ -404,11 +404,10 @@ impl Workspace {
     /// whose pasted pictures are copied into the library's assets too.
     pub(crate) fn sweep_inputs(&self, cx: &Context<Self>) -> (Vec<String>, Vec<std::path::PathBuf>) {
         let mut live: Vec<String> = self.editor.as_ref().map(|e| e.read(cx).core.asset_refs()).unwrap_or_default();
-        // This workspace is being updated: reading it again would panic.
-        let me = cx.entity_id();
-        for w in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) {
+        // This window is being updated: reading it again would panic.
+        let me = self.window.window_id();
+        for w in cx.windows().into_iter().filter(|w| w.window_id() != me).filter_map(|w| w.downcast::<Workspace>()) {
             let Ok(ws) = w.entity(cx) else { continue };
-            if ws.entity_id() == me { continue }
             if let Some(e) = &ws.read(cx).editor { live.extend(e.read(cx).core.asset_refs()); }
         }
         let outside = self.entries.iter().filter_map(|e| e.meta.path.as_ref().map(std::path::PathBuf::from)).collect();
