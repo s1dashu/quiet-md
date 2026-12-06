@@ -66,7 +66,7 @@ All on `http://127.0.0.1:<port>`. Every route but `/web/*` and `/ping` needs `t=
 query (32 hex digits, a random uuid v4 per process, only in the `ui://` resource's HTML). Requests with an
 `Origin` header must name an allowed origin: `https://*.oaiusercontent.com`, the server's own origin,
 and those in `QUIET_PANEL_ORIGINS` (comma separated, for a development host). Answers carry
-`Access-Control-Allow-Origin: <that origin>` and `Access-Control-Expose-Headers: x-cursor, x-token`.
+`Access-Control-Allow-Origin: <that origin>` and `Access-Control-Expose-Headers: x-cursor, x-token, x-result, x-stamp`.
 Panel requests use `POST` with `Content-Type: text/plain` (a CORS simple request, no preflight);
 `OPTIONS` is answered anyway. Paths in the query are percent-encoded virtual paths.
 
@@ -85,9 +85,25 @@ Panel requests use `POST` with `Content-Type: text/plain` (a CORS simple request
 | `POST /fs/lock?t=&c=&p=&since=N` | take the lock on file `p` (waits up to 15 s, then 423); body = records changed since `N` (none of this client's own); `x-cursor` |
 | `POST /fs/unlock?t=&c=&p=` | release it |
 | `GET /changes?t=&c=&since=N` | waits up to 25 s for changes after `N` (not this client's own); records; `x-cursor` |
+| `POST /table/<op>?t=&c=&p=…` | a 数据表 file (below) |
 | `POST /tool?t=&name=` | body JSON arguments; runs an app-side tool (`open_in_quiet`, …) and answers its JSON (the panel can also call MCP tools through the host) |
 
 `c` is the `client` id from `/boot`: a change a client made is not sent back to it.
+
+### 数据表
+
+The web build has no SQLite: in the panel `fdl_core::table::sqlite` is `sqlite_remote.rs`, whose every
+call is a sync request here, and the server runs the desktop's own `table::sqlite` on the real file (one
+implementation; SQLite's own locking keeps the desktop, the CLI and the panel apart). A base travels as
+`table::wire` JSON (`{ base, dirty }`). Reads: `load` (the base and the rows the file must be told about,
+as `load_marked`), `stamp` (`sqlite::stamp`, decimal), `is` (`1`/`0`), `text` (`all_text`), `notes` (the
+笔记 cells' paths, JSON array: `rewrite_notes`'s closure runs in the app). Changes, made as a client's
+like a put (the others hear of them through `/changes`): `save&base=<stamp>` (body `{ base, dirty }`;
+`base=*` writes row by row whatever is there, as the desktop does; a stale stamp: 409 `x-token: <stamp now>`,
+nothing written), `create` (body `{ base }`; never over a file), `rewrite` (body JSON `{ old: new }`),
+`replace&from=&to=`. A change answers the file's record (its token and size, for the client) with
+`x-result: <count>` and `x-stamp`. The app saves over the stamp it read; on a 409 it writes rows anyway
+and reads the file again when its change was to the tables' shape.
 
 **Version token**: `<mtime in ns>-<size>` of the file on disk (`-` when absent). The server keeps the
 last scan's token per path and compares with a fresh `stat` before every write.
@@ -155,7 +171,7 @@ and gives the app `window.quietHost`:
 | `available()` | whether a host answered `ui/initialize` |
 
 Each returns whether it was sent; answers are not waited for. The app calls them through
-`src/agent_panel.rs` (`available`, `draft`, `send`, `context`, `open_app`; no-ops off the panel), which
+`src/agent_panel.rs` (`available`, `draft`, `send`, `context`; no-ops off the panel), which
 also sets `window.quietPanel = { open(target), theme("light" | "dark") }`: `open` takes a `quietmd://`
 link or a document path as the CLI takes it (`工作/周报`, `工作/周报#3~k7f2`, a title) and goes through
 the app's own link handling (`Workspace::open_link`); the page queues both until `quietPanel` is there.
@@ -169,8 +185,7 @@ What the app does with them, in the panel only (`agent_panel::available()`; the 
 - **批注** (selection toolbar): a box under the selection; Enter drafts
   `在 <path>#<ref> 处：<note>` / `原文：> …` / `（用 quiet CLI 定位并修改）`. It is an instruction for the
   agent, not a stored comment: nothing is written to the document or beside it.
-- **数据表**: the browser has no SQLite, so a table shows 数据表在这里还打不开 and 在 Quiet 中打开
-  (`openApp(<the document's path>)`).
+- **数据表**: open and edited as on the desktop, the server doing the SQLite work (HTTP, "数据表").
 
 ## Codex extensions (from the spec)
 

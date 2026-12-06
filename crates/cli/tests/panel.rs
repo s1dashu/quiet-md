@@ -280,3 +280,76 @@ fn locks_the_real_lock_file() {
     drop(f);
     let _ = std::fs::remove_file(Path::new(&real));
 }
+
+/// 数据表 (`/table/*`): the web build has no SQLite, so the server reads and writes the real file with the
+/// desktop's code; a write is a client's like any other (its record back, the others told), and a save
+/// made over a stamp the file no longer has is refused.
+#[test]
+fn reads_and_writes_tables() {
+    use fdl_core::table::{Dirty, Doc, Op, Value, sample, sqlite, wire};
+    let app = App::start("tables");
+    let (a, since, _) = boot(&app);
+    let (b, _, _) = boot(&app);
+    let real = app.lib.join("书单.sqlite");
+    sqlite::create(&real, &sample::demo(fdl_core::table::field::now())).unwrap();
+    let p = app.v("书单.sqlite");
+    // read: the base as the file holds it, its stamp, its kind
+    let r = post(&app, "/table/load", &[("c", &a), ("p", &p)], b"");
+    assert_eq!(r.status, 200);
+    let (base, _) = wire::decode(&r.body).unwrap();
+    assert_eq!(Doc::new(base.clone()).base, Doc::new(sqlite::load(&real).unwrap()).base);
+    let stamp = String::from_utf8(post(&app, "/table/stamp", &[("c", &a), ("p", &p)], b"").body).unwrap();
+    assert_eq!(stamp, sqlite::stamp(&real).unwrap().to_string());
+    assert_eq!(post(&app, "/table/is", &[("c", &a), ("p", &p)], b"").body, b"1");
+    assert_eq!(post(&app, "/table/is", &[("c", &a), ("p", &app.v("Plan.xml"))], b"").body, b"0");
+    assert_eq!(post(&app, "/table/load", &[("c", &a), ("p", &app.v("没有.sqlite"))], b"").status, 404);
+    assert_eq!(post(&app, "/table/load", &[("c", &a), ("p", "/etc/x.sqlite")], b"").status, 403);
+    assert_eq!(get(&app, "/table/save", &[("c", &a), ("p", &p)]).status, 405);
+    // save over the stamp read: written, the file's record back, the new stamp
+    let mut doc = Doc::new(base);
+    let (t, rec, f) = { let t = &doc.base.tables[0]; (t.id, t.records[0].id, t.fields[0].id) };
+    doc.run_in(t, vec![Op::SetCells(vec![(rec, f, Value::Text("三体".into()))])]);
+    let r = post(&app, "/table/save", &[("c", &a), ("p", &p), ("base", &stamp)], &wire::encode(&doc.base, &doc.dirty));
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let now = sqlite::load(&real).unwrap();
+    assert_eq!(now.tables[0].record(rec).unwrap().get(f), &Value::Text("三体".into()));
+    assert_eq!(r.headers["x-stamp"], sqlite::stamp(&real).unwrap().to_string());
+    let recs = records(&r.body);
+    assert_eq!((recs.len(), recs[0].kind, recs[0].path.as_str()), (1, 2, p.as_str()), "{recs:?}");
+    // the other client hears of it; the writer doesn't
+    let theirs = records(&get(&app, "/changes", &[("c", &b), ("since", &since.to_string())]).body);
+    assert!(theirs.iter().any(|r| r.path == p), "{theirs:?}");
+    let mine = records(&get(&app, "/changes", &[("c", &a), ("since", &since.to_string())]).body);
+    assert!(!mine.iter().any(|r| r.path == p), "{mine:?}");
+    // a stale stamp: 409 with the stamp now, the file untouched; `*` writes row by row
+    doc.dirty = Dirty::default();
+    doc.run_in(t, vec![Op::SetCells(vec![(rec, f, Value::Text("球状闪电".into()))])]);
+    let body = wire::encode(&doc.base, &doc.dirty);
+    let r = post(&app, "/table/save", &[("c", &a), ("p", &p), ("base", &stamp)], &body);
+    assert_eq!((r.status, r.headers["x-token"].clone()), (409, sqlite::stamp(&real).unwrap().to_string()));
+    assert_eq!(sqlite::load(&real).unwrap().tables[0].record(rec).unwrap().get(f), &Value::Text("三体".into()));
+    assert_eq!(post(&app, "/table/save", &[("c", &a), ("p", &p), ("base", "*")], &body).status, 200);
+    assert_eq!(sqlite::load(&real).unwrap().tables[0].record(rec).unwrap().get(f), &Value::Text("球状闪电".into()));
+    // create: a new file (not over one), the text of all cells
+    let p2 = app.v(".assets/新表.sqlite");
+    let blank = wire::encode(&fdl_core::table::sample::demo(0), &Dirty::default());
+    let r = post(&app, "/table/create", &[("c", &a), ("p", &p2)], &blank);
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert!(sqlite::is_table_file(&app.lib.join(".assets/新表.sqlite")));
+    assert_ne!(post(&app, "/table/create", &[("c", &a), ("p", &p2)], &blank).status, 200, "never over a file");
+    assert!(String::from_utf8(post(&app, "/table/text", &[("c", &a), ("p", &p)], b"").body).unwrap().contains("球状闪电"));
+    // replace: cells' text, counted
+    let r = post(&app, "/table/replace", &[("c", &a), ("p", &p), ("from", "球状闪电"), ("to", "流浪地球")], b"");
+    assert_eq!((r.status, r.headers["x-result"].as_str()), (200, "1"));
+    assert_eq!(sqlite::load(&real).unwrap().tables[0].record(rec).unwrap().get(f), &Value::Text("流浪地球".into()));
+    // notes: the 笔记 cells' paths, then the new ones for some
+    let hrefs: Vec<String> = serde_json::from_slice(&post(&app, "/table/notes", &[("c", &a), ("p", &p)], b"").body).unwrap();
+    let r = post(&app, "/table/rewrite", &[("c", &a), ("p", &p)], &serde_json::to_vec(&json!({})).unwrap());
+    assert_eq!((r.status, r.headers["x-result"].as_str()), (200, "0"));
+    if let Some(h) = hrefs.first() {
+        let r = post(&app, "/table/rewrite", &[("c", &a), ("p", &p)], &serde_json::to_vec(&json!({ h: "别处/笔记.xml" })).unwrap());
+        assert_eq!(r.status, 200);
+        assert!(r.headers["x-result"].parse::<usize>().unwrap() >= 1);
+    }
+    assert_eq!(post(&app, "/table/save", &[("c", &a), ("p", "/quiet-settings/x.sqlite"), ("base", "*")], &body).status, 403, "read-only mount");
+}

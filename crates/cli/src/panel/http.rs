@@ -107,7 +107,7 @@ fn connection(conn: TcpStream, panel: &Panel) -> std::io::Result<()> {
             else if req.method == "OPTIONS" { let mut r = reply(204, ""); r.headers.push(("access-control-allow-methods", "GET, POST, OPTIONS".into())); r.headers.push(("access-control-allow-headers", req.acr_headers.clone().unwrap_or_else(|| "content-type".into()))); r.headers.push(("access-control-allow-private-network", "true".into())); r.headers.push(("access-control-max-age", "600".into())); r }
             else { route(panel, &req) };
         if ok_origin && let Some(o) = &req.origin { rep.headers.push(("access-control-allow-origin", o.clone())); rep.headers.push(("vary", "Origin".into())); }
-        rep.headers.push(("access-control-expose-headers", "x-cursor, x-token".into()));
+        rep.headers.push(("access-control-expose-headers", "x-cursor, x-token, x-result, x-stamp".into()));
         rep.headers.push(("cross-origin-resource-policy", "cross-origin".into()));
         let mut head = format!("HTTP/1.1 {} {}\r\ncontent-type: {}\r\ncontent-length: {}\r\ncache-control: no-store\r\n", rep.status, status_text(rep.status), rep.ctype, rep.body.len());
         for (k, v) in &rep.headers { head += &format!("{k}: {v}\r\n"); }
@@ -151,6 +151,7 @@ fn route(panel: &Panel, req: &Req) -> Reply {
         "/snapshot" => { let (b, n) = m.snapshot(); bytes(b, n) }
         "/changes" => { let (b, n) = m.changes(c, since, Duration::from_secs(25)); bytes(b, n) }
         "/fs/read" => Reply { status: 200, ctype: "application/octet-stream", headers: vec![], body: m.read(need("p")?)? },
+        _ if p.starts_with("/table/") => table(m, c, p, req, need("p")?)?,
         _ if req.method != "POST" => reply(405, "POST"),
         "/fs/put" => { let t = m.put(c, need("p")?, req.q("base"), &req.body)?; let mut r = reply(200, ""); r.headers.push(("x-token", t)); r }
         "/fs/mkdir" => { m.mkdir(c, need("p")?)?; reply(200, "") }
@@ -166,4 +167,57 @@ fn route(panel: &Panel, req: &Req) -> Reply {
         _ => reply(404, "not found"),
     }))();
     r.unwrap_or_else(failed)
+}
+
+/// `/table/*` (PANEL.md, "数据表"): the web build has no SQLite, so a 数据表 is read and written here,
+/// on the real file, with the desktop's own code. A change is a client's like any other (`Mirror::change`):
+/// it answers the file's record (the client keeps its token) with `x-result` (a count) and `x-stamp`.
+fn table(m: &super::mirror::Mirror, c: &str, route: &str, req: &Req, p: &str) -> Result<Reply, Fail> {
+    use fdl_core::table::{sqlite, wire};
+    let failed = |e: anyhow::Error| Fail::Io(format!("{e:#}"));
+    let stamp = |real: &std::path::Path| sqlite::stamp(real).map_or_else(|| "-".to_string(), |s| s.to_string());
+    let read = |real: &std::path::Path| if real.is_file() { Ok(()) } else { Err(Fail::NotFound) };
+    let done = |(n, rec): (usize, Vec<u8>), real: std::path::PathBuf| Reply { status: 200, ctype: "application/octet-stream", headers: vec![("x-result", n.to_string()), ("x-stamp", stamp(&real))], body: rec };
+    match route {
+        "/table/load" => { let real = m.real(p)?; read(&real)?; let (base, dirty) = sqlite::load_marked(&real).map_err(failed)?; return Ok(Reply { status: 200, ctype: "application/json", headers: vec![], body: wire::encode(&base, &dirty) }) }
+        "/table/stamp" => { let real = m.real(p)?; read(&real)?; return Ok(reply(200, stamp(&real))) }
+        "/table/is" => { let real = m.real(p)?; return Ok(reply(200, if sqlite::is_table_file(&real) { "1" } else { "0" })) }
+        "/table/text" => { let real = m.real(p)?; read(&real)?; return Ok(reply(200, sqlite::all_text(&real).map_err(failed)?)) }
+        // the 笔记 cells' paths, for the client to map (`rewrite_notes`'s closure): nothing is written
+        "/table/notes" => {
+            let real = m.real(p)?;
+            read(&real)?;
+            let seen = std::cell::RefCell::new(std::collections::BTreeSet::new());
+            sqlite::rewrite_notes(&real, |h| { seen.borrow_mut().insert(h.to_string()); None }).map_err(failed)?;
+            return Ok(json_reply(&json!(seen.into_inner())))
+        }
+        _ if req.method != "POST" => return Ok(reply(405, "POST")),
+        _ => {}
+    }
+    let real = m.real(p)?;
+    Ok(match route {
+        // over the stamp the client read (`base`; `*`: whatever is there, row by row as the desktop writes)
+        "/table/save" => {
+            let (base, dirty) = wire::decode(&req.body).map_err(|e| Fail::Bad(format!("{e:#}")))?;
+            let seen = req.q("base").unwrap_or("*");
+            done(m.change(c, p, |real| {
+                if !real.is_file() { return Err(Fail::NotFound) }
+                if seen != "*" && seen != stamp(real) { return Err(Fail::Conflict(stamp(real))) }
+                sqlite::save(real, &base, &dirty).map(|_| 0).map_err(failed)
+            })?, real)
+        }
+        "/table/create" => {
+            let (base, _) = wire::decode(&req.body).map_err(|e| Fail::Bad(format!("{e:#}")))?;
+            done(m.change(c, p, |real| sqlite::create(real, &base).map(|_| 0).map_err(failed))?, real)
+        }
+        "/table/rewrite" => {
+            let map: std::collections::HashMap<String, String> = serde_json::from_slice(&req.body).map_err(|e| Fail::Bad(format!("map: {e}")))?;
+            done(m.change(c, p, |real| { read(real)?; sqlite::rewrite_notes(real, |h| map.get(h).cloned()).map_err(failed) })?, real)
+        }
+        "/table/replace" => {
+            let (from, to) = (req.q("from").ok_or_else(|| Fail::Bad("from: missing".into()))?, req.q("to").unwrap_or(""));
+            done(m.change(c, p, |real| { read(real)?; sqlite::replace_text(real, from, to).map_err(failed) })?, real)
+        }
+        _ => reply(404, "not found"),
+    })
 }

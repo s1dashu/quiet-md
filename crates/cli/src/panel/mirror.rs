@@ -312,6 +312,22 @@ impl Mirror {
         Ok(token_now(&b))
     }
 
+    /// The real path of file `p`, to read (a 数据表's, `/table/*`).
+    pub fn real(&self, p: &str) -> Result<PathBuf, Fail> { Ok(self.resolve(p)?.1) }
+
+    /// A change by `client` that `f` makes to the file at `p` through its real path (a 数据表's, with
+    /// SQLite), under the state lock as every write; then what it answered and the file's record as
+    /// it is now, for the client to take in (none when a scan doesn't list it).
+    pub fn change<R>(&self, client: &str, p: &str, f: impl FnOnce(&Path) -> Result<R, Fail>) -> Result<(R, Vec<u8>), Fail> {
+        let real = self.writable(p)?;
+        let mut out = None;
+        self.write(client, &[p], || { out = Some(f(&real)?); Ok(()) })?;
+        let p = p.trim_end_matches('/').to_string();
+        let seen = self.st().seen.get(&p).cloned();
+        let rec = if seen.is_some() { self.records(vec![(p, seen)]) } else { vec![] };
+        Ok((out.ok_or_else(|| Fail::Io("no answer".into()))?, rec))
+    }
+
     pub fn read(&self, p: &str) -> Result<Vec<u8>, Fail> {
         let (_, real) = self.resolve(p)?;
         Ok(fs::read(real)?)

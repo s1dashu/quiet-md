@@ -8,7 +8,7 @@
 
 use crate::app::Workspace;
 use crate::editor::core::Core;
-use crate::settings::{Lang, tr};
+use crate::settings::Lang;
 use gpui::*;
 
 /// A quote put in the composer is cut here.
@@ -35,9 +35,8 @@ pub struct Block { pub title: Option<String>, pub text: String }
 fn blocks_json(blocks: &[Block]) -> String {
     serde_json::Value::Array(blocks.iter().map(|b| match &b.title { Some(t) => serde_json::json!({ "text": b.text, "title": t }), None => serde_json::json!({ "text": b.text }) }).collect()).to_string()
 }
-/// Show `target` (`DOC#REF`, as the CLI names it) in the desktop app (`open_in_quiet`).
-pub fn open_app(target: &str) { host::call("openApp", Some(target)); }
 /// The page embeds the app (`window.QUIET_MD_EMBED`): an agent's panel.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 pub fn embedded() -> bool {
     #[cfg(target_family = "wasm")] { crate::web::embedded() }
     #[cfg(not(target_family = "wasm"))] { false }
@@ -177,16 +176,6 @@ pub fn ask_button(id: impl Into<ElementId>, host: &str) -> crate::design::Button
         .label(say!(crate::settings::lang(), "问 {}", "Ask {}", host)).w(px(ASK_W)).justify_center()
 }
 
-/// A 数据表 in the panel: the browser has no SQLite, so the table opens in the desktop app.
-pub fn table_fallback() -> Div {
-    use crate::design::{Button, ButtonSize, color};
-    use gpui::prelude::FluentBuilder;
-    div().flex().flex_col().items_center().gap(px(12.)).p(px(24.))
-        .child(div().text_size(px(14.)).text_color(color::muted_foreground()).child(tr("数据表在这里还打不开", "Data tables don't open here yet")))
-        .when(available(), |d| d.child(Button::outline("table-open-app").sized(ButtonSize::Sm).label(tr("在 Quiet 中打开", "Open in Quiet"))
-            .on_click(|_, _, _| if let Some(p) = current_path() { open_app(&p) })))
-}
-
 // ---- the loop (wasm)
 
 #[cfg(target_family = "wasm")]
@@ -195,14 +184,6 @@ thread_local! {
     static OPEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) };
     /// The host's theme (`quietPanel.theme`), waiting.
     static THEME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-    /// The open document's path, for 在 Quiet 中打开.
-    static CURRENT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-/// The open document's path (`工作/周报`) as the last look saw it.
-pub fn current_path() -> Option<String> {
-    #[cfg(target_family = "wasm")] { CURRENT.with(|c| c.borrow().clone()) }
-    #[cfg(not(target_family = "wasm"))] { None }
 }
 
 /// In the panel: `window.quietPanel`, and a look every 350 ms that opens what the page asked for
@@ -246,7 +227,6 @@ fn front(cx: &App) -> Option<WindowHandle<Workspace>> {
 fn look(cx: &App) -> Block {
     let Some(ws) = front(cx).and_then(|h| h.read(cx).ok()) else { return context_block(None) };
     let doc = ws.current.as_deref().and_then(|id| doc_of(ws, id));
-    CURRENT.with(|c| *c.borrow_mut() = doc.as_ref().map(|d| d.path.clone()));
     context_block(doc.as_ref())
 }
 
@@ -262,7 +242,7 @@ fn take_asks(cx: &mut App) {
     for t in OPEN.with(|o| std::mem::take(&mut *o.borrow_mut())) {
         let _ = h.update(cx, |ws, window, cx| match link_for(ws, &t) {
             Some(url) => ws.open_link(&url, window, cx),
-            None => { ws.show_toast_kind(crate::ui::ToastKind::Error, tr("找不到这篇文档：它可能已被移走或删除，或者所在的文件夹不在侧栏里", "Document not found: it may have been moved or deleted, or its folder isn't in the sidebar"), cx); cx.notify(); }
+            None => { ws.show_toast_kind(crate::ui::ToastKind::Error, crate::settings::tr("找不到这篇文档：它可能已被移走或删除，或者所在的文件夹不在侧栏里", "Document not found: it may have been moved or deleted, or its folder isn't in the sidebar"), cx); cx.notify(); }
         });
     }
 }

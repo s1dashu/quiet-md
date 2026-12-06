@@ -43,7 +43,7 @@ fn url(route: &str, q: &[(&str, &str)]) -> String {
 
 fn path_str(p: &Path) -> String { p.to_string_lossy().into_owned() }
 
-struct Answer { status: u16, token: Option<String>, cursor: Option<u64>, body: Vec<u8> }
+struct Answer { status: u16, token: Option<String>, cursor: Option<u64>, result: Option<String>, body: Vec<u8> }
 
 /// A blocking request: the vfs call it serves returns only when the file is on disk. The body is
 /// `text/plain` (no preflight); the answer's bytes come through `x-user-defined`.
@@ -56,7 +56,7 @@ fn sync(route: &str, q: &[(&str, &str)], body: Option<&[u8]>) -> io::Result<Answ
     match body { Some(b) => x.send_with_opt_u8_array(Some(b)), None => x.send() }.map_err(|e| io::Error::new(io::ErrorKind::NotConnected, format!("{route}: {e:?}")))?;
     let body = x.response_text().ok().flatten().unwrap_or_default().chars().map(|c| c as u32 as u8).collect();
     let header = |k: &str| x.get_response_header(k).ok().flatten();
-    Ok(Answer { status: x.status().unwrap_or(0), token: header("x-token"), cursor: header("x-cursor").and_then(|c| c.parse().ok()), body })
+    Ok(Answer { status: x.status().unwrap_or(0), token: header("x-token"), cursor: header("x-cursor").and_then(|c| c.parse().ok()), result: header("x-result"), body })
 }
 
 fn refused(p: &Path, a: &Answer) -> io::Error {
@@ -130,6 +130,24 @@ fn lock(p: &Path) -> io::Result<()> {
 }
 
 fn unlock(p: &Path) { let _ = sync("/fs/unlock", &[("p", &path_str(p))], None); }
+
+/// A 数据表 call (`fdl_core::table::sqlite`, the web build's): the server does it on the real file.
+/// A change answers the file's record, taken in as the change itself is (its token and size are
+/// the client's), and its count.
+fn table(op: &str, p: &Path, q: &[(&str, &str)], body: &[u8]) -> Result<Vec<u8>, (u16, String)> {
+    let at = path_str(p);
+    let mut all = vec![("p", at.as_str())];
+    all.extend_from_slice(q);
+    let a = sync(&format!("/table/{op}"), &all, (!body.is_empty()).then_some(body)).map_err(|e| (0, e.to_string()))?;
+    match a.status {
+        200 => {}
+        409 => return Err((409, a.token.unwrap_or_default())),
+        s => return Err((s, refused(p, &a).to_string())),
+    }
+    if !matches!(op, "save" | "create" | "rewrite" | "replace") { return Ok(a.body) }
+    if let Err(e) = apply(&a.body) { log::warn!("{op}: {e}"); }
+    Ok(a.result.unwrap_or_default().into_bytes())
+}
 
 /// Records (PANEL.md) into the memory, not sent back; false if they don't parse.
 fn apply(bytes: &[u8]) -> Result<usize, String> {
@@ -212,6 +230,7 @@ pub async fn boot(origin: String, token: String) -> Result<usize, String> {
     let n = apply(&bytes(&snap).await?)?;
     CURSOR.with(|c| c.set(cursor));
     fdl_core::vfs::set_backend(fdl_core::vfs::Backend { covers, put, mkdir, remove, rmdir, rename, read, lock, unlock });
+    fdl_core::table::sqlite::set_remote(fdl_core::table::sqlite::Remote { call: table });
     wasm_bindgen_futures::spawn_local(follow());
     Ok(n)
 }
