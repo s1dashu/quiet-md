@@ -136,6 +136,59 @@ fn quoted(l: Lang, doc: &Doc, p: &Picked) -> Block {
 pub fn ask_blocks(doc: &Doc, p: &Picked) -> Vec<Block> { ask_in(crate::settings::lang(), doc, p) }
 fn ask_in(l: Lang, doc: &Doc, p: &Picked) -> Vec<Block> { vec![quoted(l, doc, p)] }
 
+/// A 数据表's selection, as 问 Codex quotes it: the table's name, the columns picked (their names) and
+/// each row picked, by id, with those columns' text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TablePick { pub table: String, pub header: Vec<String>, pub rows: Vec<(u64, Vec<String>)> }
+
+/// A quote of a 数据表 or 画板 holds this many rows or elements at most.
+const PICK_MAX: usize = 50;
+/// A cell's or an element's text is cut here.
+const CELL_CHARS: usize = 200;
+
+/// `工作/书单#5~ab12`: the document, and the block when the table or board is one in a page.
+fn at(doc: &Doc, block: Option<&str>) -> String { format!("{}{}", doc.path, block.unwrap_or("")) }
+
+/// 问 Codex from a 数据表 (`block`: its block's ref in a page; None for a table file): the rows as a
+/// Markdown table, titled `Quiet · 书单 · 2 行`, with where they are, row ids as the CLI takes them (`r12`).
+pub fn table_blocks(doc: &Doc, block: Option<&str>, p: &TablePick) -> Vec<Block> { table_in(crate::settings::lang(), doc, block, p) }
+fn table_in(l: Lang, doc: &Doc, block: Option<&str>, p: &TablePick) -> Vec<Block> {
+    let n = p.rows.len();
+    let rows = &p.rows[..n.min(PICK_MAX)];
+    let grid: Vec<Vec<String>> = std::iter::once(p.header.clone()).chain(rows.iter().map(|(_, r)| r.iter().map(|c| cut(c, CELL_CHARS)).collect())).collect();
+    let ids = rows.iter().map(|(id, _)| format!("r{id}")).collect::<Vec<_>>().join(if l == Lang::Zh { "、" } else { ", " });
+    let title = if l == Lang::Zh { format!("Quiet · {} · {n} 行", p.table) } else { format!("Quiet · {} · {n} {}", p.table, if n == 1 { "row" } else { "rows" }) };
+    let more = if n > rows.len() { say!(l, "\n（共 {} 行，这里只引用了前 {} 行）", "\n({} rows; only the first {} are quoted)", n, rows.len()) } else { String::new() };
+    let table = fdl_core::table::csv::markdown_grid(&grid);
+    let text = say!(l, "《{}》中数据表「{}」的这些行：\n\n{}{}\n位置：{} · 表「{}」· 行 {}", "These rows of the table “{}” in “{}”:\n\n{}{}\nLocation: {} · table “{}” · rows {}",
+        doc.title, p.table, table.trim_end(), more, at(doc, block), p.table, ids);
+    vec![Block { title: Some(title), text }]
+}
+
+/// A 画板's selection, as 问 Codex quotes it: each element's id, kind (`rectangle`, `text`…) and
+/// words (a text's, a shape's label, a frame's name; empty when it has none).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BoardItem { pub id: String, pub kind: String, pub text: String }
+
+/// 问 Codex from a 画板 (`block`: its block's ref in a page; None for a board file): the elements'
+/// words first, then each element by kind and id, titled `Quiet · 草图 · 3 个元素`.
+pub fn board_blocks(doc: &Doc, block: Option<&str>, items: &[BoardItem]) -> Vec<Block> { board_in(crate::settings::lang(), doc, block, items) }
+fn board_in(l: Lang, doc: &Doc, block: Option<&str>, items: &[BoardItem]) -> Vec<Block> {
+    let n = items.len();
+    let shown = &items[..n.min(PICK_MAX)];
+    let one_line = |s: &str| cut(&s.split_whitespace().collect::<Vec<_>>().join(" "), CELL_CHARS);
+    let words: Vec<String> = shown.iter().filter(|e| !e.text.trim().is_empty()).map(|e| cut(e.text.trim(), CELL_CHARS)).collect();
+    let colon = if l == Lang::Zh { "：" } else { ": " };
+    let list = shown.iter().map(|e| if e.text.trim().is_empty() { format!("- {} `{}`", e.kind, e.id) } else { format!("- {} `{}`{colon}{}", e.kind, e.id, one_line(&e.text)) }).collect::<Vec<_>>().join("\n");
+    let title = if l == Lang::Zh { format!("Quiet · {} · {n} 个元素", doc.title) } else { format!("Quiet · {} · {n} {}", doc.title, if n == 1 { "element" } else { "elements" }) };
+    let quote_words = if words.is_empty() { String::new() } else { format!("{}\n\n", quote(&words.join("\n\n"))) };
+    let more = if n > shown.len() { say!(l, "\n（共 {} 个，这里只列了前 {} 个）", "\n({} in all; only the first {} are listed)", n, shown.len()) } else { String::new() };
+    let ids = shown.iter().map(|e| e.id.as_str()).collect::<Vec<_>>().join(if l == Lang::Zh { "、" } else { ", " });
+    let text = say!(l, "《{}》画板中选中的这些元素：\n\n{}{}{}\n位置：{} · 元素 {}", "These elements of the board in “{}”:\n\n{}{}{}\nLocation: {} · elements {}",
+        doc.title, quote_words, list, more, at(doc, block), ids);
+    vec![Block { title: Some(title), text }]
+}
+
 /// The model context: which document is open, under a label naming it. Not the selection: that
 /// goes with 问 Codex, as the user picks it.
 #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
@@ -174,6 +227,14 @@ pub const ASK_W: f32 = 104.;
 pub fn ask_button(id: impl Into<ElementId>, host: &str) -> crate::design::Button {
     crate::design::Button::primary(id).sized(crate::design::ButtonSize::Sm).editor_icon("ask-agent")
         .label(say!(crate::settings::lang(), "问 {}", "Ask {}", host)).w(px(ASK_W)).justify_center()
+}
+
+/// Cells or columns picked in a 数据表, in the panel: what they are | 问 Codex, floating over the grid's
+/// foot as the bar for ticked rows does (table/menus.rs, the gallery).
+pub fn table_ask_bar(id: impl Into<ElementId>, what: String, ask: crate::design::Button) -> crate::design::Popover {
+    use crate::design::color;
+    crate::design::Popover::new(id).occlude().h(px(44.)).px(px(12.)).flex().items_center().gap(px(8.))
+        .child(div().text_color(color::foreground()).child(what)).child(div().w(px(1.)).h(px(16.)).bg(color::border())).child(ask)
 }
 
 // ---- the loop (wasm)
@@ -288,7 +349,7 @@ fn find_doc<'a>(docs: impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str)>
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Doc, Lang, Picked, ask_in, cli_path, context_in, cut, find_doc};
+    use super::{Block, BoardItem, Doc, Lang, Picked, TablePick, ask_in, board_in, cli_path, context_in, cut, find_doc, table_in};
 
     #[test]
     fn paths_are_the_clis() {
@@ -328,5 +389,34 @@ mod tests {
         assert_eq!(context_in(Lang::En, Some(&doc)).title.as_deref(), Some("Quiet: 周报"));
         assert_eq!(super::blocks_json(&ask), r#"[{"text":"《周报》中的这段：\n\n> 第一行\n>\n> 第二行\n\n位置：工作/周报#3~k7f2","title":"Quiet · 周报 #3"}]"#);
         assert_eq!(cut(&"字".repeat(5), 3), "字字字…");
+    }
+
+    #[test]
+    fn a_table_quote() {
+        let doc = Doc { title: "读书".into(), path: "生活/读书".into() };
+        let p = TablePick { table: "书单".into(), header: vec!["书名".into(), "作者".into()], rows: vec![(12, vec!["三体".into(), "刘|慈欣".into()]), (15, vec!["球状闪电".into(), String::new()])] };
+        let b = table_in(Lang::Zh, &doc, Some("#5~ab12"), &p);
+        assert_eq!(b[0].title.as_deref(), Some("Quiet · 书单 · 2 行"));
+        assert_eq!(b[0].text, "《读书》中数据表「书单」的这些行：\n\n| 书名 | 作者 |\n| --- | --- |\n| 三体 | 刘\\|慈欣 |\n| 球状闪电 | |\n位置：生活/读书#5~ab12 · 表「书单」· 行 r12、r15");
+        let en = table_in(Lang::En, &doc, None, &TablePick { rows: p.rows[..1].to_vec(), ..p.clone() });
+        assert_eq!(en[0].title.as_deref(), Some("Quiet · 书单 · 1 row"));
+        assert!(en[0].text.ends_with("Location: 生活/读书 · table “书单” · rows r12"), "{}", en[0].text);
+        // a long selection: the first rows, and how many there were
+        let many = TablePick { rows: (0..80).map(|i| (i, vec![format!("{i}"), String::new()])).collect(), ..p };
+        let b = table_in(Lang::Zh, &doc, None, &many);
+        assert_eq!(b[0].title.as_deref(), Some("Quiet · 书单 · 80 行"));
+        assert!(b[0].text.contains("（共 80 行，这里只引用了前 50 行）") && b[0].text.ends_with("r49") && !b[0].text.contains("r50"));
+    }
+
+    #[test]
+    fn a_board_quote() {
+        let doc = Doc { title: "草图".into(), path: "工作/草图".into() };
+        let items = vec![BoardItem { id: "a1".into(), kind: "text".into(), text: "第一\n第二".into() }, BoardItem { id: "b2".into(), kind: "rectangle".into(), text: String::new() }, BoardItem { id: "f3".into(), kind: "frame".into(), text: "流程".into() }];
+        let b = board_in(Lang::Zh, &doc, None, &items);
+        assert_eq!(b[0].title.as_deref(), Some("Quiet · 草图 · 3 个元素"));
+        assert_eq!(b[0].text, "《草图》画板中选中的这些元素：\n\n> 第一\n> 第二\n>\n> 流程\n\n- text `a1`：第一 第二\n- rectangle `b2`\n- frame `f3`：流程\n位置：工作/草图 · 元素 a1、b2、f3");
+        let en = board_in(Lang::En, &doc, Some("#2~cd34"), &items[1..2]);
+        assert_eq!(en[0].title.as_deref(), Some("Quiet · 草图 · 1 element"));
+        assert_eq!(en[0].text, "These elements of the board in “草图”:\n\n- rectangle `b2`\nLocation: 工作/草图#2~cd34 · elements b2");
     }
 }

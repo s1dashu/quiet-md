@@ -170,6 +170,8 @@ pub enum TableEvent {
     NoteSaved(Box<NoteSaved>),
     /// A short note for the page around it to show (a link that does not open).
     Toast(&'static str),
+    /// 问 Codex (an agent's panel): the selection, for the page to quote into the conversation with where it is.
+    Ask(crate::agent_panel::TablePick),
 }
 
 /// A note as its save left it, for the rows that list it.

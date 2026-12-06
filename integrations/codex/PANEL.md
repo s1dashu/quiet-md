@@ -186,6 +186,14 @@ What the app does with them, in the panel only (`agent_panel::available()`; the 
   `在 <path>#<ref> 处：<note>` / `原文：> …` / `（用 quiet CLI 定位并修改）`. It is an instruction for the
   agent, not a stored comment: nothing is written to the document or beside it.
 - **数据表**: open and edited as on the desktop, the server doing the SQLite work (HTTP, "数据表").
+- **问 Codex from a 数据表**: ticked rows (the bar for them ends in it), or two or more cells, or columns
+  (a bar of their own: 已选 6 个单元格 | 问 Codex). One titled item, `Quiet · <table> · <n> 行`: the
+  picked columns and rows as a Markdown table (at most 50 rows, cells cut at 200 characters) and
+  `位置：<path>[#<block ref>] · 表「<table>」· 行 r12、r15` (row ids as `quiet table` takes them).
+- **问 Codex from a 画板**: elements selected, a bar beside help. One titled item,
+  `Quiet · <title> · <n> 个元素`: the elements' words as a blockquote (texts, labels bound to shapes,
+  frame names), then a line for each: its kind, its id in backticks, its words (at most 50), and
+  `位置：<path>[#<block ref>] · 元素 <id>、…` for `quiet board`.
 
 ## Codex extensions (from the spec)
 

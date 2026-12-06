@@ -743,7 +743,10 @@ pub fn toolbars(g: &mut Gallery, _: &mut Window, cx: &mut Cx) -> Div {
         .child(item("Toolbar（选中文字工具条的排法；T▾ 点一下展开，记号点一下切换）", div().pb(px(if open.is_some() { 96. } else { 0. })).child(turn)))
         .child(item("Toggle（sm）", toggles))
         .child(item("块手柄（点一下 = 菜单开着）", handles))
-        .child(item("Agent 面板里的工具条（最右是主按钮 问 Codex）", agent_toolbar("tba", "Codex", cx)));
+        .child(item("Agent 面板里的工具条（最右是主按钮 问 Codex）", agent_toolbar("tba", "Codex", cx)))
+        .child(item("Agent 面板 · 数据表选中格子 / 画板选中元素（问 Codex）", div().flex().items_center().gap(px(16.))
+            .child(crate::agent_panel::table_ask_bar("tb-agent-cells", "已选 6 个单元格".into(), crate::agent_panel::ask_button("tb-agent-cells-ask", "Codex").on_click(says(cx, "问：选中的格子作为 Markdown 表格引用到对话里"))))
+            .child(crate::design::Toolbar::new("tb-agent-board").child(crate::agent_panel::ask_button("tb-agent-board-ask", "Codex").on_click(says(cx, "问：选中元素的文字和 id 引用到对话里"))))));
     let t = |id: &'static str| Toggle::new(id).editor_icon("bold");
     let still = row()
         .child(item("Toggle sm · 关 / 开 / 不可用 / 开且不可用", div().flex().gap(px(8.)).child(t("ts0")).child(t("ts1").pressed(true)).child(t("ts2").disabled(true)).child(t("ts3").pressed(true).disabled(true))))
