@@ -256,8 +256,10 @@ fn locks_the_real_lock_file() {
     let app = std::sync::Arc::new(App::start("lock"));
     let (a, since, _) = boot(&app);
     let (b, _, _) = boot(&app);
-    // The server runs with QUIET_MD_HOME: its local data is the temporary one (`local_data_dir` there).
-    let real = std::env::temp_dir().join("quiet-md-local").join("locks").join(format!("panel-test-{}.lock", std::process::id()));
+    // The server runs with QUIET_MD_HOME: its local data is that home's temporary one (`local_data_dir` there).
+    let home = app.lib.canonicalize().unwrap_or_else(|_| app.lib.clone());
+    let local = std::env::temp_dir().join("quiet-md-local").join("homes").join(fdl_core::store::library_key(&home));
+    let real = local.join("locks").join(format!("panel-test-{}.lock", std::process::id()));
     let p = format!("/tmp/quiet-md/locks/{}", real.file_name().unwrap().to_string_lossy());
     std::fs::write(app.lib.join("before.txt"), "x").unwrap();
     let r = post(&app, "/fs/lock", &[("c", &a), ("p", &p), ("since", &since.to_string())], b"");
