@@ -252,6 +252,7 @@ impl TopFolders {
     /// Where `dir` stands among the open top-level folders: its canonical path when it may be
     /// added. Inside one or around one it may (`AddError`).
     pub fn check(&self, dir: &Path) -> std::result::Result<PathBuf, AddError> {
+        if disk_root(dir) { return Err(AddError::TooBroad); }
         let dir = canonical(dir);
         if disk_or_home(&dir) { return Err(AddError::TooBroad); }
         if system_folder(&dir) { return Err(AddError::System); }
@@ -647,7 +648,9 @@ fn new_key() -> String { uuid::Uuid::new_v4().to_string() }
 
 /// A disk's top or the home folder (`dir` canonical): never a top-level folder, from the
 /// sidebar or the command line.
-fn disk_or_home(dir: &Path) -> bool { dir.parent().is_none() || dirs::home_dir().is_some_and(|h| canonical(&h) == dir) }
+// Canonicalization can turn a Windows SUBST drive root into an ordinary directory.
+fn disk_root(dir: &Path) -> bool { dir.has_root() && dir.parent().is_none() }
+fn disk_or_home(dir: &Path) -> bool { disk_root(dir) || dirs::home_dir().is_some_and(|h| canonical(&h) == dir) }
 
 /// A folder the system keeps (`dir` canonical): its programs, settings and libraries. Never a
 /// top-level folder, from the sidebar or the command line.
@@ -660,7 +663,11 @@ fn system_folder(dir: &Path) -> bool {
 
 /// A folder too broad to open as a top-level folder: a disk's top, the home folder, or one the
 /// system keeps (`TopFolders::check` says which).
-pub fn too_broad(dir: &Path) -> bool { let dir = canonical(dir); disk_or_home(&dir) || system_folder(&dir) }
+pub fn too_broad(dir: &Path) -> bool {
+    if disk_root(dir) { return true; }
+    let dir = canonical(dir);
+    disk_or_home(&dir) || system_folder(&dir)
+}
 
 /// Whether folder `path` is the library's location `legacy`, the default folder.
 fn follows_default(path: &Path, legacy: &Path) -> bool { path == legacy || canonical(path) == canonical(legacy) }
