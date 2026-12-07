@@ -385,7 +385,7 @@ impl Session {
             _ => None,
         };
         let doc = &mut self.tables[k].doc;
-        let t = match csv_text { Some(c) => csv::import(&mut doc.base, &name, &c), None => doc.base.blank_table(&name, field::now()) };
+        let t = match csv_text { Some(c) => csv::import(&mut doc.base, &name, &c), None => doc.base.blank_table_one(&name, field::now()) };
         let (rows, cols) = (t.records.len(), t.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
         let at = doc.base.tables.len();
         doc.run(vec![BaseOp::InsertTable { at, table: Box::new(t) }]);

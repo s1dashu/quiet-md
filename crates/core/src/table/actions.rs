@@ -301,6 +301,12 @@ impl Doc {
         self.edit_view(tid, vid, |v| v.name = name)
     }
 
+    /// Remove a view (never the last).
+    pub fn remove_view(&mut self, tid: TableId, vid: ViewId) -> bool {
+        if self.base.table(tid).is_none_or(|t| t.views.len() <= 1) { return false; }
+        self.run_in(tid, vec![Op::RemoveView(vid)])
+    }
+
     pub fn add_table(&mut self, name: &str) -> TableId {
         let t = self.base.blank_table(if name.is_empty() { "未命名数据表" } else { name }, field::now());
         let (id, at) = (t.id, self.base.tables.len());

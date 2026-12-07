@@ -316,7 +316,7 @@ fn tables_of_a_file_are_added_renamed_and_removed() {
     let lib = books();
     let n = json(&lib, &["table", "new", "书单", "作者", "--fields", "姓名,国家"]);
     assert_eq!((n["fields"].clone(), n["rows"].as_u64()), (serde_json::json!(["姓名", "国家"]), Some(0)));
-    assert_eq!(json(&lib, &["table", "new", "书单", "空表"])["rows"], 5, "as the app makes one");
+    assert_eq!(json(&lib, &["table", "new", "书单", "空表"])["rows"], 1, "one column, one row, as the app makes one");
     fails(&lib, &["table", "new", "书单", "作者"], "exists", 1);
     fails(&lib, &["table", "new", "书单", "_x"], "bad_args", 2);
     assert_eq!(json(&lib, &["table", "书单"])["tables"], serde_json::json!(["书单", "作者", "空表"]));

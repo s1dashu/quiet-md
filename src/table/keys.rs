@@ -145,6 +145,28 @@ pub(crate) fn paste(v: &mut TableView, cx: &mut Context<TableView>) {
     let Some(text) = read_clipboard(cx) else { return };
     let grid = csv::parse_clipboard(&text);
     if grid.is_empty() { return; }
+    // pasted wider than the table: the columns it needs are added first (up to 20), each the type its cells read as
+    let extra = {
+        let st = v.state.read(cx);
+        let Some(t) = st.doc.base.table(v.table) else { return };
+        let Some(view) = t.view(v.view) else { return };
+        let cols = v.cols(t, view);
+        let Some((_, _, c0, _)) = v.sel_rect(&cols) else { return };
+        let room = cols.ids.len().saturating_sub(c0);
+        grid.iter().map(|r| r.len()).max().unwrap_or(1).saturating_sub(room).min(20)
+    };
+    if extra > 0 {
+        let (tid, from) = {
+            let st = v.state.read(cx);
+            let Some(t) = st.doc.base.table(v.table) else { return };
+            let Some(view) = t.view(v.view) else { return };
+            let cols = v.cols(t, view);
+            let Some((_, _, c0, _)) = v.sel_rect(&cols) else { return };
+            (v.table, cols.ids.len() - c0)
+        };
+        let tys: Vec<FieldType> = (0..extra).map(|i| field::infer_type(grid.iter().filter_map(|r| r.get(from + i)).map(|s| s.as_str()))).collect();
+        v.edit(cx, |d| { for ty in tys { d.add_field(tid, None, &crate::settings::label(ty.label()), ty, FieldOpts::default()); } });
+    }
     let plan = {
         let st = v.state.read(cx);
         let Some(t) = st.doc.base.table(v.table) else { return };

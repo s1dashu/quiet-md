@@ -1444,8 +1444,8 @@ impl Core {
         self.break_coalescing();
         let t = self.text_mut(p.block)?;
         t.replace(p.offset..p.offset + EQUATION.len(), &RichText::default());
-        let b = self.block(p.block)?;
-        let empty = matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty();
+        // the title is not a block: its file goes at the top of the body, not into the title's place
+        let empty = p.block != TITLE && self.block(p.block).is_some_and(|b| matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty());
         let id = if empty {
             let b = self.block_mut(p.block)?;
             b.kind = BlockKind::File(f);

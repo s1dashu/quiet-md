@@ -149,7 +149,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(33) {
+    match rng.below(34) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
             c.insert_text(s);
@@ -348,6 +348,17 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             } else { let mut d = c.doc.clone(); d.blocks.push(crate::model::Block::text(rng.pick(TEXTS))); d };
             c.take_revision(next);
             "take_revision".into()
+        }
+        33 => {
+            // A 数据库 block's own 筛选: a random one, or cleared (the block keeps it, the file's view does not).
+            let mut ids = vec![];
+            c.doc.for_each_block(|b| if matches!(b.kind, BlockKind::DataTable(_)) { ids.push(b.id) });
+            if ids.is_empty() { return "where(none)".into(); }
+            let id = *rng.pick(&ids);
+            let want = *rng.pick(&["", "状态 = 待办", "优先级 >= 2", "状态 = 待办; 优先级 >= 2"]);
+            let old = match c.kind_of(id) { Some(BlockKind::DataTable(t)) => t.clone(), _ => return "where(gone)".into() };
+            let changed = c.set_table_ref(id, crate::table::TableRef { filter: (!want.is_empty()).then(|| want.to_string()), ..old });
+            format!("where({want:?}, {changed})")
         }
         _ => {
             c.trailing_line();
