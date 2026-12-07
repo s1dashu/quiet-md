@@ -61,11 +61,18 @@ impl Home {
     /// Who is signed in here.
     pub fn account(&self) -> Option<Link> { self.saved().get("link").and_then(|l| serde_json::from_value(l.clone()).ok()) }
 
+    /// The personal app made in this Feishu before (route B), kept past a sign-out so connecting
+    /// again signs in to it instead of registering another.
+    pub fn registered(&self, brand: Brand) -> Option<String> {
+        self.saved().get(registered_key(brand)).and_then(|v| v.as_str()).map(str::to_string)
+    }
+
     /// The account set (None: forgotten); the rest of `account.json` stays as it was.
     pub fn set_account(&self, link: Option<&Link>) -> Result<()> {
         let p = self.file();
         let mut m = self.saved();
         match link { Some(l) => { m.insert("link".into(), serde_json::to_value(l).expect("encodes")); } None => { m.remove("link"); } }
+        if let Some(r) = link.and_then(registered_of) { m.insert(r.0.into(), r.1); }
         vfs::create_dir_all(&self.dir).map_err(|e| local(&self.dir, e))?;
         crate::store::write_atomic(&p, &serde_json::to_vec_pretty(&m).expect("encodes")).map_err(|e| local(&p, e))
     }
@@ -121,6 +128,12 @@ impl Home {
 
 /// HTTP for Feishu, as cloud sync's CLI makes it.
 #[cfg(not(target_os = "ios"))]
+fn registered_key(b: Brand) -> &'static str { if b == Brand::Lark { "registered_lark" } else { "registered" } }
+/// `account.json`'s entry naming `l`'s app when Quiet registered it (see [`Home::registered`]).
+pub fn registered_of(l: &Link) -> Option<(&'static str, Value)> {
+    match &l.app { super::AppSource::Registered { app_id } => Some((registered_key(l.brand), Value::String(app_id.clone()))), _ => None }
+}
+
 pub fn http() -> Arc<dyn Http + Send + Sync> { super::super::cloud::local::http_for(Brand::Feishu.open(), None) }
 
 /// Secrets in a JSON file: scripted runs and test homes.

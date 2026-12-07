@@ -417,7 +417,7 @@ fn login(home: &Home, a: &Args, json_out: bool) -> R<Link> {
         }
         // Route B: the personal app made for this person before (as the app does: its open_id, and so
         // the folders' links, stay the same), else Feishu registers one (a code to confirm); then they sign in to it.
-        None if let Some(app) = home.account().and_then(|l| match l.app { AppSource::Registered { app_id } if l.brand == brand => auth::kept_app(&*secrets, brand, &app_id), _ => None }) => {
+        None if let Some(app) = home.account().and_then(|l| match l.app { AppSource::Registered { app_id } if l.brand == brand => Some(app_id), _ => None }).or_else(|| home.registered(brand)).and_then(|id| auth::kept_app(&*secrets, brand, &id)) => {
             let id = app.id.clone();
             (app, AppSource::Registered { app_id: id }, String::new())
         }

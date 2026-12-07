@@ -176,6 +176,7 @@ impl Rt {
         let mut m: serde_json::Map<String, serde_json::Value> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         if let Ok(serde_json::Value::Object(mine)) = serde_json::to_value(&self.saved) { m.extend(mine) }
         if self.saved.link.is_none() { m.remove("link"); }
+        if let Some((k, v)) = self.saved.link.as_ref().and_then(local::registered_of) { m.insert(k.into(), v); }
         let tmp = p.with_extension("part");
         if let Err(e) = std::fs::write(&tmp, serde_json::to_vec_pretty(&m).unwrap_or_default()).and_then(|_| std::fs::rename(&tmp, &p)) { log(&format!("feishu: {}: {e}", p.display())) }
     }
@@ -396,7 +397,8 @@ pub fn connect(own: Option<(String, String)>, cx: &mut App) {
     }
     let brand = if rt.saved.lark { Brand::Lark } else { Brand::Feishu };
     let (http, clock, secrets, limiter) = (rt.http.clone(), rt.clock.clone(), rt.secrets.clone(), rt.limiter.clone());
-    let kept = rt.saved.link.as_ref().and_then(|l| match &l.app { AppSource::Registered { app_id } if l.brand == brand => auth::kept_app(&*secrets, brand, app_id), _ => None });
+    let kept = rt.saved.link.as_ref().and_then(|l| match &l.app { AppSource::Registered { app_id } if l.brand == brand => Some(app_id.clone()), _ => None })
+        .or_else(|| rt.home.registered(brand)).and_then(|id| auth::kept_app(&*secrets, brand, &id));
     let opener = tx.clone();
     background("feishu-connect", move || {
         let stop = || cancel.load(Ordering::SeqCst);

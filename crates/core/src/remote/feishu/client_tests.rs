@@ -793,3 +793,17 @@ fn a_sign_in_from_before_a_scope_was_asked_for_says_what_it_lacks() {
     assert!(auth::is_scope(&Error::Auth("Feishu 99991679: Unauthorized … [bitable:app:readonly, bitable:app]".into())));
     assert!(!auth::is_scope(&Error::Auth("Feishu 99991677: token expired".into())));
 }
+
+#[test]
+fn signing_out_keeps_which_app_quiet_made_so_connecting_again_reuses_it() {
+    let dir = std::env::temp_dir().join(format!("quiet-feishu-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let home = super::local::Home::at(&dir);
+    assert_eq!(home.registered(Brand::Feishu), None);
+    home.set_account(Some(&link())).unwrap();
+    home.forget(&link()).unwrap();
+    assert!(home.account().is_none());
+    assert_eq!(home.registered(Brand::Feishu).as_deref(), Some("cli_x"));
+    assert_eq!(home.registered(Brand::Lark), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
