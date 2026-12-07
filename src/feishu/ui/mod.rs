@@ -1,5 +1,5 @@
 //! Feishu in the interface (docs/design/feishu-sync.md §7): its section of Settings › Sync, the
-//! 添加同步 and 从飞书链接新建 dialogs, the sidebar's mark, the words for states and losses, and
+//! 添加同步 and 从飞书链接新建 dialogs, the sidebar's mark, the words for states, and
 //! the card a Feishu-only block shows as. Everything here reads [`Feishu::view`] and calls
 //! [`Feishu`]'s actions; nothing talks to Feishu itself.
 
@@ -10,7 +10,6 @@ use crate::input::{TextField, TextFieldEvent};
 use crate::design::Pointer;
 use crate::settings::{group, tr};
 use crate::ui::TipExt;
-use fdl_core::remote::feishu::lens::Loss;
 use fdl_core::remote::feishu::state::{Reason, SyncState};
 use fdl_core::remote::feishu::Error;
 use gpui::prelude::FluentBuilder;
@@ -42,33 +41,6 @@ pub fn failure_text(why: &str) -> String {
     // api::CROWDED (not built for the web).
     if why.starts_with("Feishu 131003:") { return tr("这个位置下的页面太多（飞书上限 2000）", "Too many pages in this place (Feishu allows 2,000)").into() }
     why.to_string()
-}
-
-/// What a loss is called in the list shown before and after the first sync.
-pub fn loss_text(l: Loss) -> String {
-    match l {
-        Loss::Properties => tr("属性栏", "Properties"),
-        Loss::IconCover => tr("文档图标和封面", "Page icons and covers"),
-        Loss::BlockColors => tr("块背景色", "Block backgrounds"),
-        Loss::Colors => tr("飞书没有的颜色", "Colours Feishu doesn’t have"),
-        Loss::Align => tr("两端对齐", "Justified text"),
-        Loss::Links => tr("指向标题或文件的链接", "Links to headings or files"),
-        Loss::Footnotes => tr("脚注", "Footnotes"),
-        Loss::DocLinks => tr("指向未同步文档的引用", "Mentions of pages that don’t sync"),
-        Loss::Objects => tr("飞书没有的行内元素", "Inline items Feishu doesn’t have"),
-        Loss::Moved => tr("高亮块里的表格等内容", "Tables and more inside callouts"),
-        Loss::CalloutEmoji => tr("高亮块图标", "Callout icons"),
-        Loss::CalloutType => tr("高亮块类型", "Callout types"),
-        Loss::NestedGrid => tr("分栏里的分栏", "Columns inside columns"),
-        Loss::WideGrid => tr("超过 10 栏的分栏", "More than 10 columns"),
-        Loss::CodeLanguage => tr("飞书不认识的代码语言", "Code languages Feishu doesn’t know"),
-        Loss::TableCaption => tr("表注", "Table captions"),
-        Loss::ExternalImage => tr("网络图片", "Images from the web"),
-        Loss::Board => tr("画板", "Boards"),
-        Loss::DataTable => tr("数据表", "Data tables"),
-        Loss::Countdown => tr("倒计时", "Countdowns"),
-        Loss::SubPages => tr("子页面列表", "Child page lists"),
-    }.to_string()
 }
 
 fn reason_text(r: &Reason) -> String {
@@ -129,8 +101,8 @@ pub struct AddSync {
     pub open: HashSet<String>,
     pub picked: Option<Target>,
     pub search: Entity<TextField>,
-    /// The second step: (documents on Feishu, (documents here, ones with losses, the losses)).
-    pub preview: Option<(Option<Result<usize, String>>, Option<(usize, usize, Vec<(String, usize)>)>)>,
+    /// The second step: (documents on Feishu, documents here).
+    pub preview: Option<(Option<Result<usize, String>>, Option<usize>)>,
 }
 
 /// 从飞书链接新建: the link pasted, into `parent` (as 新建 takes it).
@@ -159,7 +131,6 @@ impl Workspace {
             col = col.child(self.feishu_connecting(c, cx));
         } else if let Some(acct) = &v.account {
             col = col.child(self.feishu_account(&v, acct, cx));
-            for c in v.connections.iter().filter(|c| !c.losses.is_empty()) { col = col.child(self.feishu_losses(c, cx)) }
             col = col.child(self.feishu_list(&v, cx)).child(self.feishu_footer(cx));
         } else {
             col = col.child(self.feishu_signed_out(&v, cx));
@@ -259,15 +230,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// 损失提示: shown once a folder first syncs, what Feishu holds differently.
-    fn feishu_losses(&self, c: &Conn, cx: &mut Context<Self>) -> AnyElement {
-        let k = c.key.clone();
-        Notice::new(crate::localized_format!("飞书放不下这些内容，那边会显示成相近的样子，本机的原样保留：{}", "Feishu can’t hold these, so it shows something close there; your copy here stays as it is: {}", c.losses.join(tr("、", ", "))))
-            .title(crate::localized_format!("「{}」已连接飞书", "“{}” is connected to Feishu", c.name))
-            .action(Button::outline(SharedString::from(format!("feishu-losses-ok-{}", c.key))).sized(ButtonSize::Sm).label(tr("知道了", "Got It")).on_click(cx.listener(move |_, _, _, cx| Feishu::dismiss_losses(&k, cx))))
-            .into_any_element()
-    }
-
     fn feishu_footer(&self, cx: &mut Context<Self>) -> Div {
         let row = |title: &str, desc: &str, control: Button| div().w_full().child(Item::new(title.to_string()).description(Some(desc.to_string())).child(control)).into_any_element();
         group("feishu-footer", None, vec![
@@ -328,7 +290,7 @@ impl Workspace {
         }).detach();
         #[cfg(not(target_family = "wasm"))]
         {
-            let up = cx.background_spawn(async move { dir.map(|d| super::runtime::local_losses(&d)).unwrap_or((0, 0, vec![])) });
+            let up = cx.background_spawn(async move { dir.map(|d| super::runtime::local_docs(&d)).unwrap_or(0) });
             cx.spawn_in(window, async move |this, cx| {
                 let l = up.await;
                 let _ = this.update(cx, |w, cx| { if let Some((_, u)) = w.feishu.add.as_mut().and_then(|a| a.preview.as_mut()) { *u = Some(l) } cx.notify() });
@@ -395,13 +357,8 @@ impl Workspace {
             });
             body = match up {
                 None => body.child(waiting()),
-                Some((n, lossy, kinds)) => {
-                    let b = body.child(line(crate::localized_count!(*n, "将上传 {} 篇", "{} will go up", "{} will go up", n)));
-                    if *lossy == 0 { b } else {
-                        b.child(line(crate::localized_count!(*lossy, "{} 篇有飞书放不下的内容，飞书上会显示成相近的样子", "{} has things Feishu can’t hold; it shows something close there", "{} have things Feishu can’t hold; it shows something close there", lossy)))
-                            .child(div().pl(px(13.)).text_size(px(g.text - 1.)).text_color(color::muted_foreground()).child(kinds.iter().map(|(t, n)| crate::localized_format!("{}（{}）", "{} ({})", t, n)).collect::<Vec<_>>().join(tr("、", ", "))))
-                    }
-                }
+                Some(n) => body.child(line(crate::localized_count!(*n, "将上传 {} 篇", "{} will go up", "{} will go up", n)))
+                    .child(line(tr("只有文档会同步到飞书", "Only documents sync to Feishu").into())),
             };
             let ready = matches!(down, Some(Ok(_))) && up.is_some();
             return crate::design::scrim().child(dialog

@@ -28,7 +28,7 @@ use fdl_core::remote::Http;
 use fdl_core::store::Store;
 use gpui::{App, AppContext as _, Global, Task};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -131,12 +131,6 @@ struct Saved {
     /// How each connected folder's place reads (知识空间 / 节点), by key.
     #[serde(default)]
     places: BTreeMap<String, String>,
-    /// Folders whose loss list was seen.
-    #[serde(default)]
-    seen_losses: BTreeSet<String>,
-    /// The losses still to show, by key.
-    #[serde(default)]
-    losses: BTreeMap<String, Vec<String>>,
 }
 
 struct Rt {
@@ -188,7 +182,6 @@ enum Ev {
     Connected(std::result::Result<(Link, Client), String>),
     State(String, SyncState),
     Conflicts(String, usize),
-    Losses(String, Vec<String>),
     Docs(String, usize),
     Expired,
     /// Something changed on Feishu: every folder looks.
@@ -288,7 +281,6 @@ fn apply(e: Ev, cx: &mut App) {
         Ev::State(k, s) => { rt.states.insert(k, s); }
         Ev::Conflicts(k, n) => { rt.conflicts.insert(k, n); }
         Ev::Docs(k, n) => { rt.docs.insert(k, n); }
-        Ev::Losses(k, l) => if !rt.saved.seen_losses.contains(&k) && !l.is_empty() { rt.saved.losses.insert(k, l); rt.save() },
         Ev::Expired => { rt.expired = true; for w in rt.workers.values() { w.blocked.store(true, Ordering::SeqCst) } }
         Ev::Remote => for w in rt.workers.values() { let _ = w.tx.send(Cmd::Pull); },
         Ev::Flush(_) => {}
@@ -305,7 +297,7 @@ fn rebuild(cx: &mut App) {
         let state = if rt.expired { SyncState::Attention(Reason::SignIn) } else { rt.states.get(key).cloned().unwrap_or(SyncState::Syncing { done: 0, total: 0, wait: None }) };
         connections.push(Conn {
             key: key.clone(), name: name.clone(), place: rt.saved.places.get(key).cloned().unwrap_or_default(), url: w.url.clone(), state,
-            paused: w.paused.load(Ordering::SeqCst), conflicts: rt.conflicts.get(key).copied().unwrap_or(0), losses: rt.saved.losses.get(key).cloned().unwrap_or_default(),
+            paused: w.paused.load(Ordering::SeqCst), conflicts: rt.conflicts.get(key).copied().unwrap_or(0),
             docs: if w.whole { 0 } else { rt.docs.get(key).copied().unwrap_or(0) },
         });
     }
@@ -482,13 +474,9 @@ pub fn add_sync(key: &str, target: Target, cx: &mut App) {
     let c = Connection { brand: link.brand, root: Some(root), url, delete_on_feishu: false, user_open_id: link.user_open_id.clone() };
     if let Err(e) = fdl_core::store::save_feishu_connection(&dir, Some(&c)) { log(&format!("feishu: connecting {}: {e:#}", dir.display())); return }
     rt.saved.places.insert(key.into(), target.path().to_string());
-    rt.saved.seen_losses.remove(key);
     rt.save();
     rt.workers.remove(key);
     rt.states.insert(key.into(), SyncState::Syncing { done: 0, total: 0, wait: None });
-    // What Feishu can't hold, listed once (§7 损失提示).
-    let (k, d, tx) = (key.to_string(), dir.clone(), rt.events.clone());
-    background("feishu-losses", move || { let (_, _, l) = local_losses(&d); let _ = tx.send(Ev::Losses(k, l.into_iter().map(|(t, n)| crate::localized_format!("{}（{}）", "{} ({})", t, n)).collect())); });
     reconcile(cx);
 }
 
@@ -498,7 +486,6 @@ pub fn unlink(key: &str, cx: &mut App) {
     rt.workers.remove(key);
     rt.states.remove(key);
     rt.saved.places.remove(key);
-    rt.saved.losses.remove(key);
     rt.save();
     if let Some(dir) = dir {
         if let Err(e) = fdl_core::store::save_feishu_connection(&dir, None) { log(&format!("feishu: {e:#}")) }
@@ -515,13 +502,6 @@ pub fn sync_now(key: Option<&str>, cx: &mut App) {
 pub fn pause(key: &str, paused: bool, cx: &mut App) {
     let Some(rt) = the(cx) else { return };
     if let Some(w) = rt.workers.get(key) { w.paused.store(paused, Ordering::SeqCst); if !paused { let _ = w.tx.send(Cmd::Now); } }
-}
-
-pub fn dismiss_losses(key: &str, cx: &mut App) {
-    let Some(rt) = the(cx) else { return };
-    rt.saved.losses.remove(key);
-    rt.saved.seen_losses.insert(key.into());
-    rt.save();
 }
 
 pub fn opened(top: &str, id: &str, cx: &mut App) { if let Some(rt) = the(cx) && let Some(w) = rt.workers.get(top) { let _ = w.tx.send(Cmd::Doc(id.into())); } }
@@ -580,20 +560,10 @@ pub fn resolve_link(url: &str, cx: &mut App) -> Task<std::result::Result<(PageLi
 
 pub fn linked(cx: &mut App) { reconcile(cx); sync_now(None, cx) }
 
-/// What Feishu can't hold of the folder's documents: how many documents, and each kind of loss with how many have it.
-pub fn local_losses(dir: &Path) -> (usize, usize, Vec<(String, usize)>) {
-    let mut by: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut docs, mut lossy) = (0, 0);
-    let Ok(mut store) = Store::open_for_tools(dir.to_path_buf()) else { return (0, 0, vec![]) };
-    for e in store.list() {
-        if e.meta.folder.is_some() || e.meta.local() || !e.meta.kind.is_doc() { continue }
-        docs += 1;
-        let Ok(d) = store.load(&e.id) else { continue };
-        let l = fdl_core::remote::feishu::lens::losses(&d);
-        if !l.is_empty() { lossy += 1 }
-        for x in l { *by.entry(super::ui::loss_text(x)).or_default() += 1 }
-    }
-    (docs, lossy, by.into_iter().collect())
+/// How many of the folder's documents go up when it connects.
+pub fn local_docs(dir: &Path) -> usize {
+    let Ok(mut store) = Store::open_for_tools(dir.to_path_buf()) else { return 0 };
+    store.list().iter().filter(|e| e.meta.folder.is_none() && !e.meta.local() && e.meta.kind.is_doc()).count()
 }
 
 // ------------------------------------------------------------ a folder's thread

@@ -54,8 +54,6 @@ pub struct Conn {
     pub state: SyncState,
     pub paused: bool,
     pub conflicts: usize,
-    /// What Feishu can't hold, shown once after the first sync.
-    pub losses: Vec<String>,
     /// Documents linked one by one (从飞书链接新建), when the folder isn't connected as a whole.
     pub docs: usize,
 }
@@ -144,12 +142,6 @@ impl Feishu {
         if cx.global::<Feishu>().shown_only { let k = key.to_string(); return Self::edit(cx, |v| if let Some(c) = v.connections.iter_mut().find(|c| c.key == k) { c.paused = paused }) }
         real!(cx, runtime::pause(key, paused, cx));
     }
-    /// 损失提示 seen: not shown again.
-    pub fn dismiss_losses(key: &str, cx: &mut App) {
-        let k = key.to_string();
-        Self::edit(cx, |v| if let Some(c) = v.connections.iter_mut().find(|c| c.key == k) { c.losses.clear() });
-        real!(cx, runtime::dismiss_losses(key, cx));
-    }
     /// 从飞书链接新建: what the pasted link points at (its link to keep, its title), asked of Feishu.
     pub fn resolve_link(url: &str, cx: &mut App) -> gpui::Task<Result<(fdl_core::remote::feishu::state::PageLink, String), String>> {
         #[cfg(not(target_family = "wasm"))]
@@ -190,12 +182,12 @@ impl Feishu {
 pub fn sample(state: &str) -> View {
     let now = fdl_core::remote::cloud::now();
     let account = Some(Link { brand: Brand::Feishu, tenant: String::new(), user_open_id: "ou_fake".into(), user_name: "韩梅梅".into(), app: fdl_core::remote::feishu::AppSource::Registered { app_id: "cli_fake".into() } });
-    let conn = |key: &str, name: &str, place: &str, state: SyncState| Conn { key: key.into(), name: name.into(), place: place.into(), url: "https://example.feishu.cn/wiki/x".into(), state, paused: false, conflicts: 0, losses: vec![], docs: 0 };
+    let conn = |key: &str, name: &str, place: &str, state: SyncState| Conn { key: key.into(), name: name.into(), place: place.into(), url: "https://example.feishu.cn/wiki/x".into(), state, paused: false, conflicts: 0, docs: 0 };
     match state {
         "connecting" => View { connecting: Some(Connecting { url: "https://open.feishu.cn/page/cli?user_code=ABCD-EFGH".into(), step: 1 }), ready: true, ..Default::default() },
         "connected" => View { account, ready: true, connections: vec![
             conn("k1", "Quiet.md", "产品知识库", SyncState::Synced { at: now - 120_000 }),
-            Conn { losses: vec!["2 处行内公式".into(), "1 个数据表".into()], ..conn("k2", "Notes", "产品知识库 / 周报", SyncState::Syncing { done: 12, total: 80, wait: None }) },
+            Conn { ..conn("k2", "Notes", "产品知识库 / 周报", SyncState::Syncing { done: 12, total: 80, wait: None }) },
         ], ..Default::default() },
         "attention" => View { account, ready: true, expired: true, connections: vec![
             conn("k1", "Quiet.md", "产品知识库", SyncState::Attention(Reason::SignIn)),
