@@ -34,12 +34,14 @@ pub trait Remote: FeishuDoc + FeishuTree + FeishuMedia {
     fn brand(&self) -> Brand;
     /// Whiteboards and bases (`None` in tests: 画板 and 数据表 stay as they are).
     fn extras(&self) -> Option<&local::Extras> { None }
+    /// The sign-in lacks the 多维表格 scope: 数据表 stay as they are until `login` again.
+    fn no_bases(&self) -> bool { false }
 }
 
-struct Real { api: Arc<Api>, doc: fs::doc::DocsAi, tree: Tree, media: fs::media::Media, extras: std::sync::OnceLock<local::Extras>, user: String }
+struct Real { api: Arc<Api>, doc: fs::doc::DocsAi, tree: Tree, media: fs::media::Media, extras: std::sync::OnceLock<local::Extras>, user: String, no_bases: bool }
 
 impl Real {
-    fn new(api: Arc<Api>, user: String) -> Real { Real { doc: fs::doc::DocsAi::new(api.clone()), tree: Tree::new(api.clone()), media: fs::media::Media::new(api.clone()), api, extras: Default::default(), user } }
+    fn new(api: Arc<Api>, user: String, no_bases: bool) -> Real { Real { doc: fs::doc::DocsAi::new(api.clone()), tree: Tree::new(api.clone()), media: fs::media::Media::new(api.clone()), api, extras: Default::default(), user, no_bases } }
 }
 
 impl FeishuDoc for Real {
@@ -66,6 +68,7 @@ impl Remote for Real {
     fn wiki_node(&self, token: &str) -> fs::Result<(String, Node)> { self.tree.wiki_node(token) }
     fn brand(&self) -> Brand { self.api.brand }
     fn extras(&self) -> Option<&local::Extras> { Some(self.extras.get_or_init(|| local::Extras::new(self.api.clone(), &self.user))) }
+    fn no_bases(&self) -> bool { self.no_bases }
 }
 
 fn err(e: Error) -> Fail {
@@ -80,7 +83,11 @@ fn err(e: Error) -> Fail {
     }
 }
 
-fn real(home: &Home) -> R<Real> { Ok(Real::new(home.api(local::http()).map_err(err)?, home.account().filter(|_| Home::given_token().is_none()).map(|l| l.user_open_id).unwrap_or_default())) }
+fn real(home: &Home) -> R<Real> {
+    let no_bases = home.lacking(local::http()).contains(&"bitable:app");
+    if no_bases { eprintln!("quiet: this Feishu sign-in can't reach 多维表格 yet, so data tables wait; `quiet feishu login` again to allow it") }
+    Ok(Real::new(home.api(local::http()).map_err(err)?, home.account().filter(|_| Home::given_token().is_none()).map(|l| l.user_open_id).unwrap_or_default(), no_bases))
+}
 
 // ------------------------------------------------------------ the library side
 
@@ -270,7 +277,7 @@ fn token() -> String { uuid::Uuid::new_v4().to_string() }
 
 /// `go` with Feishu's whiteboards and bases when `f` has them.
 fn rich<T>(f: &dyn Remote, lib: &Lib, dir: &fdl_core::remote::feishu::state::StateDir, go: impl FnOnce(Option<engine::BoardSync<'_>>, Option<engine::TableSync<'_>>) -> T) -> T {
-    match f.extras() { Some(x) => x.with(&lib.top.path, dir, |b, t| go(Some(b), Some(t))), None => go(None, None) }
+    match f.extras() { Some(x) => x.with(&lib.top.path, dir, |b, t| go(Some(b), (!f.no_bases()).then_some(t))), None => go(None, None) }
 }
 
 /// One round of `l` in `lib`; its result as JSON (written to the status file too).
@@ -408,7 +415,12 @@ fn login(home: &Home, a: &Args, json_out: bool) -> R<Link> {
             if secret.is_empty() { return Err(fail("usage", "this needs the app's App Secret").hint("pipe it in: quiet feishu login --app ID --secret-stdin < secret.txt")) }
             (App { brand, id: id.into(), secret }, AppSource::Custom { app_id: id.into() }, String::new())
         }
-        // Route B: Feishu registers a personal app for this person (a code to confirm), then signs them in to it.
+        // Route B: the personal app made for this person before (as the app does: its open_id, and so
+        // the folders' links, stay the same), else Feishu registers one (a code to confirm); then they sign in to it.
+        None if let Some(app) = home.account().and_then(|l| match l.app { AppSource::Registered { app_id } if l.brand == brand => auth::kept_app(&*secrets, brand, &app_id), _ => None }) => {
+            let id = app.id.clone();
+            (app, AppSource::Registered { app_id: id }, String::new())
+        }
         None => {
             let mut reg = Registration::begin(&*http, brand).map_err(err)?;
             show("Make Quiet's app in your Feishu", &reg.shown.url, &reg.shown.user_code, json_out);

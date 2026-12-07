@@ -56,6 +56,8 @@ pub struct Client {
     pub media: Arc<dyn FeishuMedia + Send + Sync>,
     /// Whiteboards and bases (the real one only: the fake leaves 画板 and 数据表 as they are).
     extras: Option<Arc<fdl_core::remote::feishu::local::Extras>>,
+    /// The sign-in lacks the 多维表格 scope (allowed before Quiet asked for it): 数据表 wait until it's allowed again.
+    no_bases: bool,
     kind: Kind,
 }
 
@@ -64,11 +66,12 @@ enum Kind { Real { tree: Arc<fdl_core::remote::feishu::tree::Tree> }, Fake(Arc<F
 
 impl Client {
     fn real(brand: Brand, user: &str, http: Arc<dyn Http + Send + Sync>, session: Arc<Session>, limiter: Arc<Limiter>, clock: Arc<dyn Clock>) -> Client {
+        let no_bases = auth::lacking(&session.grant().scope).contains(&"bitable:app");
         let api = Arc::new(Api::new(brand, http, session, limiter, clock));
         let tree = Arc::new(fdl_core::remote::feishu::tree::Tree::new(api.clone()));
-        Client { doc: Arc::new(fdl_core::remote::feishu::doc::DocsAi::new(api.clone())), tree: tree.clone(), media: Arc::new(fdl_core::remote::feishu::media::Media::new(api.clone())), extras: Some(Arc::new(fdl_core::remote::feishu::local::Extras::new(api, user))), kind: Kind::Real { tree } }
+        Client { doc: Arc::new(fdl_core::remote::feishu::doc::DocsAi::new(api.clone())), tree: tree.clone(), media: Arc::new(fdl_core::remote::feishu::media::Media::new(api.clone())), extras: Some(Arc::new(fdl_core::remote::feishu::local::Extras::new(api, user))), no_bases, kind: Kind::Real { tree } }
     }
-    fn fake(f: Arc<FakeFeishu>) -> Client { Client { doc: f.clone(), tree: f.clone(), media: f.clone(), extras: None, kind: Kind::Fake(f) } }
+    fn fake(f: Arc<FakeFeishu>) -> Client { Client { doc: f.clone(), tree: f.clone(), media: f.clone(), extras: None, no_bases: false, kind: Kind::Fake(f) } }
 
     fn spaces(&self) -> Result<Vec<(String, String)>> {
         match &self.kind {
@@ -98,7 +101,7 @@ impl Client {
 
 /// `go` with Feishu's whiteboards and bases when the client has them; `dir` the round's state.
 fn rich<T>(c: &Client, root: &Path, dir: &StateDir, go: impl FnOnce(Option<engine::BoardSync<'_>>, Option<engine::TableSync<'_>>) -> T) -> T {
-    match &c.extras { Some(x) => x.with(root, dir, |b, t| go(Some(b), Some(t))), None => go(None, None) }
+    match &c.extras { Some(x) => x.with(root, dir, |b, t| go(Some(b), (!c.no_bases).then_some(t))), None => go(None, None) }
 }
 
 const FAKE_SPACE: &str = "s";
@@ -146,6 +149,8 @@ struct Rt {
     connecting: Option<(Arc<AtomicBool>, Connecting)>,
     error: Option<String>,
     expired: bool,
+    /// The sign-in lacks a scope Quiet asks for now (`View::rescope`).
+    rescope: bool,
     ready: bool,
     workers: HashMap<String, Worker>,
     states: HashMap<String, SyncState>,
@@ -184,6 +189,8 @@ enum Ev {
     Conflicts(String, usize),
     Docs(String, usize),
     Expired,
+    /// Feishu turned something down for a scope the sign-in lacks: allow Quiet again (重新授权), syncing goes on.
+    Rescope,
     /// Something changed on Feishu: every folder looks.
     Remote,
     Flush(Sender<()>),
@@ -201,7 +208,7 @@ pub fn init(fake: Option<PathBuf>, cx: &mut App) {
     let fake = fake.map(|d| { let f = Arc::new(FakeFeishu::new()); seed(&f); (f, d) });
     let rt = Rt {
         dir, home, http: fdl_core::remote::cloud::local::http_for("https://open.feishu.cn", None), secrets, limiter: Limiter::new(clock.clone()), clock, fake, saved, client: None,
-        connecting: None, error: None, expired: false, ready: false, workers: HashMap::new(), states: HashMap::new(), conflicts: HashMap::new(), docs: HashMap::new(),
+        connecting: None, error: None, expired: false, rescope: false, ready: false, workers: HashMap::new(), states: HashMap::new(), conflicts: HashMap::new(), docs: HashMap::new(),
         events: tx, front: Arc::new(AtomicBool::new(true)), feed: None, opened: None,
     };
     cx.set_global(rt);
@@ -264,6 +271,7 @@ fn apply(e: Ev, cx: &mut App) {
             rt.connecting = None;
             rt.error = None;
             rt.expired = false;
+            rt.rescope = client.no_bases;
             rt.ready = true;
             rt.saved.link = Some(link);
             rt.client = Some(client);
@@ -281,6 +289,7 @@ fn apply(e: Ev, cx: &mut App) {
         Ev::State(k, s) => { rt.states.insert(k, s); }
         Ev::Conflicts(k, n) => { rt.conflicts.insert(k, n); }
         Ev::Docs(k, n) => { rt.docs.insert(k, n); }
+        Ev::Rescope => rt.rescope = true,
         Ev::Expired => { rt.expired = true; for w in rt.workers.values() { w.blocked.store(true, Ordering::SeqCst) } }
         Ev::Remote => for w in rt.workers.values() { let _ = w.tx.send(Cmd::Pull); },
         Ev::Flush(_) => {}
@@ -303,7 +312,7 @@ fn rebuild(cx: &mut App) {
     }
     let view = View {
         account: rt.saved.link.clone().filter(|_| rt.client.is_some() || rt.expired), avatar: None, connecting: rt.connecting.as_ref().map(|c| c.1.clone()),
-        error: rt.error.clone(), expired: rt.expired, lark: rt.saved.lark, connections, ready: rt.ready,
+        error: rt.error.clone(), expired: rt.expired, rescope: rt.rescope && !rt.expired, lark: rt.saved.lark, connections, ready: rt.ready,
     };
     Feishu::set(cx, view);
 }
@@ -766,7 +775,7 @@ fn sync_loop(ctx: Ctx, conn: Option<Connection>, rx: Receiver<Cmd>, stop: Arc<At
             Err(Error::Offline(m)) if m == "paused" => SyncState::Syncing { done: 0, total: 0, wait: None },
             Err(e) => {
                 failures += 1;
-                if matches!(e, Error::Auth(_)) { let _ = ctx.events.send(Ev::Expired); }
+                if auth::is_scope(e) { let _ = ctx.events.send(Ev::Rescope); } else if matches!(e, Error::Auth(_)) { let _ = ctx.events.send(Ev::Expired); }
                 log(&format!("feishu: {} didn't sync: {e}", ctx.dir.display()));
                 let wait = match e { Error::RateLimited { reset: Some(s) } => Duration::from_secs((*s).clamp(1, 600)), _ => Duration::from_secs((15u64 << failures.min(5)).min(600)) };
                 retry = Some(Instant::now() + wait);

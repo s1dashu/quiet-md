@@ -70,6 +70,8 @@ pub struct View {
     pub error: Option<String>,
     /// The sign-in ran out (重新连接飞书); the account stays shown.
     pub expired: bool,
+    /// Signed in, but allowed less than Quiet asks for now (a sign-in from an older version): 数据表 wait for 重新授权.
+    pub rescope: bool,
     /// The next 连接飞书 goes to Lark (the international service).
     pub lark: bool,
     pub connections: Vec<Conn>,

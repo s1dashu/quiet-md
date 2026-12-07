@@ -184,6 +184,10 @@ impl Workspace {
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().text_size(px(g.text)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(who))
                     .child(div().text_size(px(g.text - 1.)).text_color(color::muted_foreground()).child(crate::localized_format!("已连接{}", "Connected to {}", brand)))));
+        if v.rescope && !v.expired {
+            return card.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).child(Notice::new(tr("重新授权后，数据表也会同步到飞书多维表格。文档照常同步。", "Allow Quiet again to sync data tables as Feishu bases too. Documents keep syncing.")).plain()
+                .action(Button::primary("feishu-rescope").sized(ButtonSize::Sm).label(tr("重新授权", "Allow Again")).on_click(cx.listener(|_, _, _, cx| Feishu::connect(cx))))))
+        }
         if !v.expired { return card }
         card.child(div().w_full().px(px(g.item_px)).pb(px(g.item_py)).child(Notice::new(tr("需要处理：重新连接飞书。这期间的修改都留在本机，连上后会同步。", "Needs attention: connect Feishu again. Edits made meanwhile stay here and sync once it’s back.")).plain()
             .action(Button::primary("feishu-reconnect").sized(ButtonSize::Sm).label(tr("重新连接飞书", "Connect Feishu Again")).on_click(cx.listener(|_, _, _, cx| Feishu::connect(cx))))))

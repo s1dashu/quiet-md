@@ -25,7 +25,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What sync asks the person for (§8.2 #1: all auto-approved in a personal tenant).
-pub const SCOPES: &str = "docx:document docx:document:readonly docx:document:create docx:document:write_only docs:document.media:upload docs:document.media:download wiki:wiki wiki:wiki:readonly wiki:node:create wiki:node:move wiki:space:read drive:drive drive:drive:readonly docs:doc docs:event:subscribe space:document:delete board:whiteboard:node:read board:whiteboard:node:create offline_access";
+pub const SCOPES: &str = "docx:document docx:document:readonly docx:document:create docx:document:write_only docs:document.media:upload docs:document.media:download wiki:wiki wiki:wiki:readonly wiki:node:create wiki:node:move wiki:space:read drive:drive drive:drive:readonly docs:doc docs:event:subscribe space:document:delete board:whiteboard:node:read board:whiteboard:node:create bitable:app offline_access";
+
+/// Which of [`SCOPES`] a grant doesn't have (`granted`: the token's `scope`, space-separated). A
+/// sign-in from before a scope was added lacks it until the person allows Quiet again; empty when
+/// Feishu said nothing (an old grant): nothing is known to be missing.
+pub fn lacking(granted: &str) -> Vec<&'static str> {
+    if granted.trim().is_empty() { return vec![] }
+    let have: std::collections::HashSet<&str> = granted.split_whitespace().collect();
+    SCOPES.split_whitespace().filter(|s| !have.contains(s)).collect()
+}
+
+/// Whether an error is Feishu's 「no scope for this」 (99991679): the sign-in is fine, it was given less than Quiet asks now.
+pub fn is_scope(e: &super::Error) -> bool { matches!(e, super::Error::Auth(m) if m.contains("99991679")) }
 
 /// A route B or C app: its id and secret.
 #[derive(Clone, PartialEq, Eq)]

@@ -782,3 +782,14 @@ fn a_wiki_node_with_2000_children_says_so() {
     let e = a.call(&Call::new("POST", "/wiki/v2/spaces/1/nodes", Class::Wiki)).unwrap_err();
     assert!(matches!(&e, Error::Other(m) if m.starts_with("Feishu 131003:") && m.contains("2,000")), "{e:?}");
 }
+
+#[test]
+fn a_sign_in_from_before_a_scope_was_asked_for_says_what_it_lacks() {
+    // a grant from a version that didn't ask for 多维表格: tables wait, the sign-in still stands
+    let old = auth::SCOPES.replace(" bitable:app", "");
+    assert_eq!(auth::lacking(&old), vec!["bitable:app"]);
+    assert!(auth::lacking(auth::SCOPES).is_empty());
+    assert!(auth::lacking("").is_empty(), "Feishu said nothing: nothing known to be missing");
+    assert!(auth::is_scope(&Error::Auth("Feishu 99991679: Unauthorized … [bitable:app:readonly, bitable:app]".into())));
+    assert!(!auth::is_scope(&Error::Auth("Feishu 99991677: token expired".into())));
+}

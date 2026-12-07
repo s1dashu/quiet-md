@@ -89,6 +89,13 @@ impl Home {
         Ok((Arc::new(s), brand))
     }
 
+    /// Which of Quiet's scopes the signed-in account wasn't given (`auth::lacking`); none for a given token.
+    pub fn lacking(&self, http: Arc<dyn Http + Send + Sync>) -> Vec<&'static str> {
+        if Home::given_token().is_some() { return vec![] }
+        let Some(link) = self.account() else { return vec![] };
+        match Session::resume(http, Arc::new(SystemClock::default()), self.secrets(), link) { Ok(Some(s)) => auth::lacking(&s.grant().scope), _ => vec![] }
+    }
+
     /// The open API as the signed-in account.
     pub fn api(&self, http: Arc<dyn Http + Send + Sync>) -> Result<Arc<Api>> {
         let (tokens, brand) = self.tokens(http.clone())?;
