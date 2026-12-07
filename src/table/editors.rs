@@ -283,7 +283,9 @@ fn attachment_in(dir: &std::path::Path, rel: &str) -> Option<std::path::PathBuf>
     use fdl_core::vfs::PathExt as _;
     if rel.is_empty() || !std::path::Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_))) { return None; }
     let abs = dir.join(rel).fs_canonicalize().ok()?;
-    abs.starts_with(dir.fs_canonicalize().ok()?).then_some(abs)
+    // The path as written, with this system's separators, not the canonical one: on Windows that
+    // is `\\?\C:\…`, which the shell can't open (#596: Explorer showed 此电脑 instead).
+    abs.starts_with(dir.fs_canonicalize().ok()?).then(|| dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR)))
 }
 
 /// 附件's list: each file (click opens it), remove, and 添加附件.
@@ -313,7 +315,7 @@ pub(crate) fn files_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, c
                 // One that would run something only shows in the Finder (`runs_program`).
                 match attachment_in(&crate::store::Store::active_dir(), &path) {
                     Some(abs) if crate::local_files::runs_program(&abs) => cx.reveal_path(&abs),
-                    Some(abs) => cx.open_url(&format!("file://{}", abs.display())),
+                    Some(abs) => cx.open_with_system(&abs),
                     None => {}
                 }
             })));
@@ -366,7 +368,8 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(lib.join(".assets/a.png"), b"a").unwrap();
         std::fs::write(outside.join("b.command"), b"b").unwrap();
-        assert!(super::attachment_in(&lib, ".assets/a.png").is_some());
+        // the path as written, which the shell can open, not a canonical `\\?\` one (#596)
+        assert_eq!(super::attachment_in(&lib, ".assets/a.png"), Some(lib.join(".assets").join("a.png")));
         let far = outside.join("b.command").to_string_lossy().into_owned();
         for bad in ["", "../outside/b.command", ".assets/../../outside/b.command", far.as_str(), ".assets/missing.png"] { assert!(super::attachment_in(&lib, bad).is_none(), "{bad}"); }
         #[cfg(unix)]
