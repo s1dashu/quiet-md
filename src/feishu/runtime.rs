@@ -589,9 +589,7 @@ pub fn local_losses(dir: &Path) -> (usize, usize, Vec<(String, usize)>) {
         if e.meta.folder.is_some() || e.meta.local() || !e.meta.kind.is_doc() { continue }
         docs += 1;
         let Ok(d) = store.load(&e.id) else { continue };
-        let (_, mut l) = fdl_core::remote::feishu::lens::down(&d);
-        l.sort();
-        l.dedup();
+        let l = fdl_core::remote::feishu::lens::losses(&d);
         if !l.is_empty() { lossy += 1 }
         for x in l { *by.entry(super::ui::loss_text(x)).or_default() += 1 }
     }

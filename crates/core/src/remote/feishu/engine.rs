@@ -1202,7 +1202,7 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
         }
         let env = SyncEnv { boards: o.boards.is_some().then_some(&tokens), tables: o.tables.is_some().then_some(&dt) };
         let (mut want, losses) = lens::down_with(&hold_back(&merged, &mut st.held), &env);
-        out.losses = losses.into_iter().filter(|l| o.tables.is_none() || *l != lens::Loss::DataTable).collect();
+        out.losses = losses.into_iter().filter(|l| !(o.tables.is_some() && *l == lens::Loss::DataTable || o.boards.is_some() && *l == lens::Loss::Board)).collect();
         let mut ups = vec![];
         tokenize(&mut want, &table, o.assets.is_some(), &mut ups);
         settle(&theirs.doc.blocks, &mut want.blocks);

@@ -628,7 +628,7 @@ fn link(home: &Home, f: &dyn Remote, a: &Args, folder: &str, to: &str) -> R<Valu
     for pg in &here {
         let Ok(Some(bytes)) = lib.pages.read(&pg.id) else { continue };
         let Some(doc) = fdl_core::merge_file::parse_doc(&bytes, fdl_core::merge_file::Kind::of_name(&pg.path)) else { continue };
-        let (_, losses) = fs::lens::down(&doc);
+        let losses = fs::lens::losses(&doc);
         if !losses.is_empty() { lossy.push(json!({ "path": pg.path, "losses": losses.iter().map(|l| local::loss_text(*l)).collect::<Vec<_>>() })) }
     }
     let mut v = json!({ "folder": name, "to": root_text(&p.root), "feishu": p.url, "title": p.title, "download": down, "upload": up, "links": others, "lossy": lossy, "dry_run": a.has("dry-run") });

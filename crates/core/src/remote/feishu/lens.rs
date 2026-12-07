@@ -124,6 +124,16 @@ impl Placeholder<'_> {
 /// `doc` as it goes to Feishu, and what it lost on the way (sorted, each once).
 pub fn down(doc: &Document) -> (Document, Vec<Loss>) { down_with(doc, &Plain) }
 
+/// What a document will lose once it syncs, for the list shown before it does: [`down`]'s, less
+/// 画板 and 数据表, which go as Feishu's own whiteboards and bases.
+pub fn losses(doc: &Document) -> Vec<Loss> {
+    let (_, mut l) = down(doc);
+    l.retain(|x| !matches!(x, Loss::Board | Loss::DataTable));
+    l.sort();
+    l.dedup();
+    l
+}
+
 pub fn down_with(doc: &Document, env: &dyn Env) -> (Document, Vec<Loss>) {
     let mut cx = Cx { env, losses: BTreeSet::new() };
     if doc.props.as_deref().is_some_and(|p| !crate::props::parse(p).is_empty()) { cx.losses.insert(Loss::Properties); }

@@ -345,3 +345,12 @@ fn docxml_patches_for_feishu() {
     assert!(matches!(parse(img).unwrap().blocks[0], Block { align: Align::Center, kind: BlockKind::Image { width: Some(w), .. }, .. } if w == 100.));
     assert!(matches!(from_feishu(img).unwrap().0.blocks[0], Block { align: Align::Left, kind: BlockKind::Image { width: Some(w), .. }, .. } if w == 50.));
 }
+
+#[test]
+fn boards_and_data_tables_are_not_listed_as_lost() {
+    // they sync as Feishu's whiteboards and bases; a countdown still goes as text
+    let all = recorded(ALL);
+    let l = losses(&all);
+    assert!(!l.contains(&Loss::Board) && !l.contains(&Loss::DataTable), "{l:?}");
+    assert!(down(&all).1.contains(&Loss::Board));
+}
