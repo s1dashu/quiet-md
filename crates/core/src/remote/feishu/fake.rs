@@ -293,8 +293,9 @@ impl FeishuDoc for FakeFeishu {
     fn fetch(&self, doc: &str) -> Result<Fetched> {
         let mut i = self.inner();
         i.gate()?;
-        let d = i.doc(doc)?;
-        Ok(Fetched { revision: d.revision, xml: d.live.xml() })
+        let xml = i.doc(doc)?.live.xml();
+        let rev = i.doc(doc)?.revision;
+        Ok(Fetched { revision: rev, xml: feishu_cites(&xml, &mut |id| i.doc(id).ok().map(|d| d.live.head.title.plain_text())) })
     }
 
     fn revision(&self, doc: &str) -> Result<Revision> {
@@ -409,4 +410,23 @@ impl FeishuMedia for FakeFeishu {
 
     fn put_image(&self, doc: &str, block: &str, _name: &str, bytes: &[u8]) -> Result<String> { self.inner().put(doc, block, true, bytes) }
     fn put_file(&self, doc: &str, block: &str, _name: &str, bytes: &[u8]) -> Result<String> { self.inner().put(doc, block, false, bytes) }
+}
+
+/// Mentions as Feishu writes them back: the element empty, the document's own title an attribute.
+fn feishu_cites(xml: &str, title: &mut dyn FnMut(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find("<cite type=\"doc\" doc-id=\"") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let Some(end) = tail.find("</cite>") else { break };
+        let el = &tail[..end];
+        let id = el["<cite type=\"doc\" doc-id=\"".len()..].split('"').next().unwrap_or_default();
+        let text = el.split_once('>').map_or("", |(_, t)| t);
+        let t = title(id).map(|t| crate::docxml::esc_attr(&t)).unwrap_or_else(|| text.replace('"', "&quot;"));
+        out.push_str(&format!("<cite doc-id=\"{id}\" file-type=\"docx\" title=\"{t}\" type=\"doc\"></cite>"));
+        rest = &tail[end + "</cite>".len()..];
+    }
+    out.push_str(rest);
+    out
 }

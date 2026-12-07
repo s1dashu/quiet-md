@@ -29,7 +29,7 @@ impl MemDoc {
 thread_local!(static TOKENS: Cell<u64> = const { Cell::new(0) });
 fn token() -> String { TOKENS.with(|t| { t.set(t.get() + 1); format!("token-{}", t.get()) }) }
 
-fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None, boards: None, tables: None } }
+fn opts() -> DocOptions<'static> { DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None, boards: None, tables: None, pages: None } }
 
 fn sync(f: &FakeFeishu, l: &MemDoc, k: &MemKeep, doc: &str) -> Result<DocOutcome> { sync_doc(f, l, k, doc, &opts()) }
 
@@ -422,7 +422,7 @@ impl Tree {
     }
     fn sync(&self) -> TreeOutcome { self.sync_with(false) }
     fn sync_with(&self, delete: bool) -> TreeOutcome {
-        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete, assets: None, boards: None, tables: None }).unwrap()
+        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: delete, assets: None, boards: None, tables: None, web: None }).unwrap()
     }
     fn node(&self, title: &str) -> Option<Node> { self.f.all_nodes(&self.root).into_iter().find(|n| n.title == title) }
     /// Someone makes a node on Feishu under `parent` (a title; "" = the top).
@@ -587,7 +587,7 @@ fn a_tree_round_offline_fails_whole_and_the_next_catches_up() {
     let t = Tree::new();
     t.feishu_page("", "页", &["一"]);
     t.f.set_offline(true);
-    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }), Err(Error::Offline(_))));
+    assert!(matches!(sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None, web: None }), Err(Error::Offline(_))));
     t.f.set_offline(false);
     assert_eq!(t.sync().pulled, 1);
 }
@@ -1092,7 +1092,7 @@ mod online {
         let create = |_: &Parent, _: &str, _: &str| -> Result<Node> { Err(Error::Other("not here".into())) };
         let ts = TableSync { feishu: &fb, root: &root, dir: &dir, embed: &embed, create: &create, options: table_sync::Options::default() };
         let (l, k) = (MemDoc::default(), MemKeep::default());
-        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: None, boards: None, tables: Some(ts) };
+        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: None, boards: None, tables: Some(ts), pages: None };
         sync_doc(d, &l, &k, doc, &opts).unwrap();
         assert_eq!(texts(&l.doc()), ["上面", "下面"]);
         edit_local(&l, |x| x.blocks.insert(1, Block::new(BlockKind::DataTable(crate::table::TableRef::new(".assets/任务.sqlite")), RichText::default())));
@@ -1129,7 +1129,7 @@ mod online {
     fn one_document(d: &DocsAi, m: &Media, doc: &str) {
         let (l, k, a) = (MemDoc::default(), MemKeep::default(), MemAssets::default());
         a.files.borrow_mut().insert(".assets/dot.png".into(), DOT.to_vec());
-        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: Some(Assets { feishu: m, local: &a }), boards: None, tables: None };
+        let opts = DocOptions { path: "在线.xml", now: 1, token: &uuid, assets: Some(Assets { feishu: m, local: &a }), boards: None, tables: None, pages: None };
         // Down.
         let o = sync_doc(d, &l, &k, doc, &opts).unwrap();
         eprintln!("first: {o:?}");
@@ -1191,7 +1191,7 @@ mod online {
         let tmp = std::env::temp_dir().join(format!("quiet-feishu-online-{}", uuid()));
         let dir = StateDir::new(&tmp, "dev", "online");
         let p = MemPages::new();
-        let opts = TreeOptions { now: 1, token: &uuid, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None };
+        let opts = TreeOptions { now: 1, token: &uuid, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None, web: None };
         let titles = || t.children(root, "").unwrap().into_iter().map(|n| n.title).collect::<Vec<_>>();
         // Up.
         let mine = p.add("", "本地页（可删）", Some("<title>本地页（可删）</title>\n<p>本地写的</p>\n"));
@@ -1486,7 +1486,7 @@ mod tables {
             f(&TableSync { feishu: &self.bases, root: &self.root, dir: &self.dir, embed: &embed, create: &create, options: OPT })
         }
         pub(super) fn sync(&self, l: &MemDoc, k: &MemKeep, doc: &str) -> DocOutcome {
-            self.with(|ts| sync_doc(&self.f, l, k, doc, &DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None, boards: None, tables: Some(*ts) }).unwrap())
+            self.with(|ts| sync_doc(&self.f, l, k, doc, &DocOptions { path: "笔记.xml", now: 1000, token: &token, assets: None, boards: None, tables: Some(*ts), pages: None }).unwrap())
         }
         pub(super) fn file(&self, src: &str) -> std::path::PathBuf { self.root.join(src) }
         pub(super) fn load(&self, src: &str) -> Tables { crate::table::sqlite::load(&self.file(src)).unwrap() }
@@ -1670,7 +1670,7 @@ mod table_pages {
             T { lib, p, st, root: Parent::Wiki { space: "s".into(), node: String::new() } }
         }
         fn sync(&self) -> TreeOutcome {
-            self.lib.with(|ts| sync_tree(&self.lib.f, &self.lib.f, &self.p, &self.st, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: Some(*ts) }).unwrap())
+            self.lib.with(|ts| sync_tree(&self.lib.f, &self.lib.f, &self.p, &self.st, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: Some(*ts), web: None }).unwrap())
         }
         /// A table page made here.
         fn table(&self, title: &str, b: &crate::table::Base) -> String {
@@ -1758,7 +1758,7 @@ mod table_pages {
         let t = T::new();
         t.table("任务表", &sample());
         t.lib.f.add_other(&t.root, "", "飞书的表", NodeKind::Bitable);
-        let o = sync_tree(&t.lib.f, &t.lib.f, &t.p, &t.st, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap();
+        let o = sync_tree(&t.lib.f, &t.lib.f, &t.p, &t.st, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None, web: None }).unwrap();
         assert_eq!((o.pushed, o.pulled), (0, 1));
         assert!(t.node("任务表").is_none());
         assert!(t.p.by_title("飞书的表").unwrap().page.external);
@@ -1814,7 +1814,7 @@ fn a_whiteboard_edited_on_feishu_comes_down_in_a_tree() {
     let mut d = parse(&paragraphs("页", &["前"])).unwrap();
     d.blocks.push(board_block(a_board()));
     t.p.add("", "页", Some(&serialize(&d)));
-    let go = || sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: Some(BoardSync { feishu: &w, user: "ou_test" }), tables: None }).unwrap();
+    let go = || sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: Some(BoardSync { feishu: &w, user: "ou_test" }), tables: None, web: None }).unwrap();
     assert_eq!(go().pushed, 1);
     let obj = t.node("页").unwrap().obj;
     let wb = t.dir.doc(&obj).unwrap().boards[0].token.clone();
@@ -1831,7 +1831,7 @@ fn a_first_sync_tells_its_progress() {
     let t = Tree::new();
     for i in 0..30 { t.feishu_page("", &format!("页{i}"), &["x"]); }
     let seen = RefCell::new(vec![]);
-    let o = sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|d, n| seen.borrow_mut().push((d, n)), delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap();
+    let o = sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|d, n| seen.borrow_mut().push((d, n)), delete_on_feishu: false, assets: None, boards: None, tables: None, web: None }).unwrap();
     assert_eq!(o.pulled, 30);
     let seen = seen.into_inner();
     assert!(seen.len() >= 30, "{seen:?}");
@@ -1874,7 +1874,7 @@ fn stopped_between_pulling_a_page_and_linking_it_the_next_round_takes_it_back() 
     let t = Tree::new();
     t.feishu_page("", "设计月报", &["飞书写的"]);
     t.p.cut.set(true);
-    let r = sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None });
+    let r = sync_tree(&t.f, &t.f, &t.p, &t.dir, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None, web: None });
     assert!(r.is_err());
     assert!(t.p.by_title("设计月报").unwrap().page.link.is_none());
     t.p.cut.set(false);
@@ -1911,4 +1911,180 @@ fn removing_a_folder_for_real_takes_whats_under_it_too() {
         assert_eq!((o.pulled, o.pushed), (0, 0), "slow {slow}: nothing came back here: {o:?}");
         assert_eq!(t.p.list().unwrap().iter().map(|p| p.title.clone()).collect::<Vec<_>>(), ["留着"]);
     }
+}
+
+// ------------------------------------------------------------ @文档 and links between pages
+
+const WEB: &str = "https://fake.feishu.cn";
+
+impl Tree {
+    fn sync_linked(&self) -> TreeOutcome {
+        sync_tree(&self.f, &self.f, &self.p, &self.dir, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None, web: Some(WEB) }).unwrap()
+    }
+    fn local(&self, title: &str) -> Document { parse(std::str::from_utf8(self.p.by_title(title).unwrap().doc.as_deref().unwrap()).unwrap()).unwrap() }
+    fn remote(&self, title: &str) -> Document { self.f.document(&self.node(title).unwrap().obj).unwrap() }
+}
+
+/// Each run of block `i`: its text, its link, the @文档's target.
+fn runs(d: &Document, i: usize) -> Vec<(String, Option<String>, Option<String>)> {
+    let t = &d.blocks[i].text;
+    t.spans().map(|(r, m)| {
+        let doc = match m.inline.as_ref().map(|i| &i.kind) { Some(crate::model::InlineKind::DocLink(l)) => Some(l.id.clone()), _ => None };
+        (t.text[r].to_string(), m.link.clone(), doc)
+    }).collect()
+}
+
+fn cite(id: &str, title: &str) -> String { format!("<cite type=\"doc\" doc-id=\"{id}\" file-type=\"docx\">{title}</cite>") }
+
+#[test]
+fn mentions_and_links_between_new_pages_go_up_as_feishus_in_the_same_round() {
+    let t = Tree::new();
+    // 甲 comes first and points at 乙, which has no node until later in the round.
+    let b = format!("p{}", t.p.next.get() + 3);
+    let a = t.p.add("", "甲", Some(&format!("<title>甲</title>\n<p>见 {} 和 <a href=\"乙.xml#第二节\">第二节</a> 和 <a href=\"乙.xml\">乙页</a> 和 <a href=\"图.png\">图</a></p>\n", cite(&b, "乙"))));
+    assert_eq!(t.p.add("", "乙", Some("<title>乙</title>\n<p>一</p>\n<h2>第二节</h2>\n")), b);
+    let o = t.sync_linked();
+    assert_eq!(o.pushed, 2, "{o:?}");
+    let (nb, d) = (t.node("乙").unwrap(), t.remote("甲"));
+    let h = t.f.find(&nb.obj, "第二节").unwrap();
+    let rs = runs(&d, 0);
+    assert!(rs.iter().any(|r| r.2.as_deref() == Some(nb.obj.as_str())), "a cite of 乙's document: {rs:?}");
+    assert!(rs.iter().any(|r| r.0 == "第二节" && r.1.as_deref() == Some(format!("{}#{h}", nb.url).as_str())), "the heading's block: {rs:?}");
+    assert!(rs.iter().any(|r| r.0 == "乙页" && r.1.as_deref() == Some(nb.url.as_str())), "{rs:?}");
+    assert!(rs.iter().any(|r| r.0.ends_with("图") && r.1.is_none()), "a file's link is lost: {rs:?}");
+    // Here nothing changed, and nothing goes either way the next time.
+    let before = t.p.by_title("甲").unwrap().doc;
+    let o = t.sync_linked();
+    assert_eq!((o.pulled, o.pushed, o.docs), (0, 0, 0), "{o:?}");
+    assert_eq!(t.p.by_title("甲").unwrap().doc, before);
+    assert_eq!(runs(&t.local("甲"), 0).iter().filter_map(|r| r.2.clone()).collect::<Vec<_>>(), [b]);
+    let _ = a;
+}
+
+#[test]
+fn feishus_mentions_come_down_as_the_folders_and_go_back_as_they_were() {
+    let t = Tree::new();
+    // 甲 first: its mention of 乙 comes down before 乙 has a page here.
+    let na = t.feishu_page("", "甲", &[]);
+    let nb = t.feishu_page("", "乙", &["一"]);
+    t.f.other(&nb.obj, &[Op::Insert { at: Anchor::End(t.f.tagged(&nb.obj).unwrap().doc_id), xml: "<h2>第二节</h2>".into() }]).unwrap();
+    let h = t.f.find(&nb.obj, "第二节").unwrap();
+    let ids = t.f.tagged(&na.obj).unwrap();
+    let p = format!("<p>见 {} 和 {} 和 <a href=\"{}#{h}\">那节</a></p>", cite(&nb.obj, "乙"), cite("doxElsewhere", "别处"), nb.url);
+    t.f.other(&na.obj, &[Op::Insert { at: Anchor::Start(ids.doc_id), xml: p }]).unwrap();
+    let o = t.sync_linked();
+    assert_eq!(o.pulled, 2, "{o:?}");
+    let b = t.p.by_title("乙").unwrap().page.id;
+    let rs = runs(&t.local("甲"), 0);
+    assert!(rs.iter().any(|r| r.2.as_deref() == Some(b.as_str())), "乙's page here: {rs:?}");
+    assert!(rs.iter().any(|r| r.0 == "别处" && r.1.as_deref() == Some(format!("{WEB}/docx/doxElsewhere").as_str()) && r.2.is_none()), "a document elsewhere is its address: {rs:?}");
+    assert!(rs.iter().any(|r| r.0 == "那节" && r.1.as_deref() == Some("乙.xml#第二节")), "{rs:?}");
+    // Nothing moves the next time, and Feishu keeps its cites.
+    let o = t.sync_linked();
+    assert_eq!((o.pulled, o.pushed, o.docs), (0, 0, 0), "{o:?}");
+    let d = t.remote("甲");
+    let rs = runs(&d, 0);
+    assert!(rs.iter().any(|r| r.2.as_deref() == Some("doxElsewhere")), "{rs:?}");
+    assert!(rs.iter().any(|r| r.2.as_deref() == Some(nb.obj.as_str())), "{rs:?}");
+    // An edit here goes up with the mentions as Feishu's.
+    let id = t.p.by_title("甲").unwrap().page.id;
+    t.p.edit(&id, |r| { let mut d = parse(std::str::from_utf8(r.doc.as_deref().unwrap()).unwrap()).unwrap(); d.blocks.push(Block::new(BlockKind::Text, RichText::plain("本地加的"))); r.doc = Some(serialize(&d).into_bytes()) });
+    let o = t.sync_linked();
+    assert_eq!(o.docs, 1, "{o:?}");
+    let d = t.remote("甲");
+    assert_eq!(texts(&d).last().unwrap(), "本地加的");
+    let rs = runs(&d, 0);
+    assert!(rs.iter().any(|r| r.2.as_deref() == Some(nb.obj.as_str())) && rs.iter().any(|r| r.2.as_deref() == Some("doxElsewhere")), "{rs:?}");
+    assert!(rs.iter().any(|r| r.0 == "那节" && r.1.as_deref() == Some(format!("{}#{h}", nb.url).as_str())), "{rs:?}");
+    assert_eq!((t.sync_linked().docs, t.sync_linked().pushed), (0, 0));
+}
+
+#[test]
+fn without_feishus_address_mentions_stay_lost_as_before() {
+    let t = Tree::new();
+    let b = format!("p{}", t.p.next.get() + 3);
+    t.p.add("", "甲", Some(&format!("<title>甲</title>\n<p>见 {}</p>\n", cite(&b, "乙"))));
+    t.p.add("", "乙", Some("<title>乙</title>\n<p>一</p>\n"));
+    t.sync();
+    assert!(runs(&t.remote("甲"), 0).iter().all(|r| r.2.is_none()));
+}
+
+/// Mentions and links between pages added and removed on both sides, synced after each step: each
+/// side names the same pages (here by id, there by document), and a second round moves nothing.
+#[test]
+fn random_mentions_between_pages_settle() {
+    for seed in 1..=seeds() / 10 + 1 {
+        let mut rng = Rng(seed * 0x2545_f491_4f6c + 7);
+        let t = Tree::new();
+        let titles = ["甲", "乙", "丙"];
+        for n in titles { t.feishu_page("", n, &["开头"]); }
+        t.sync_linked();
+        for step in 0..8 {
+            let at = titles[rng.below(3)];
+            let to = titles[rng.below(3)];
+            let w = word(&mut rng);
+            if rng.below(2) == 0 {
+                let target = t.p.by_title(to).unwrap().page.id;
+                let p = match rng.below(4) {
+                    0 => format!("<p>{w} {}</p>", cite(&target, to)),
+                    1 => format!("<p>{w} <a href=\"{to}.xml\">去{to}</a></p>"),
+                    2 => format!("<p>{w} <a href=\"https://example.com/{w}\">外面</a></p>"),
+                    _ => String::new(),
+                };
+                let id = t.p.by_title(at).unwrap().page.id;
+                t.p.edit(&id, |r| {
+                    let mut d = parse(std::str::from_utf8(r.doc.as_deref().unwrap()).unwrap()).unwrap();
+                    if p.is_empty() { if d.blocks.len() > 1 { d.blocks.pop(); } } else { d.blocks.extend(parse(&format!("<title></title>{p}")).unwrap().blocks) }
+                    r.doc = Some(serialize(&d).into_bytes())
+                });
+            } else {
+                let (n, target) = (t.node(at).unwrap(), t.node(to).unwrap());
+                let p = match rng.below(3) { 0 => format!("<p>{w} {}</p>", cite(&target.obj, to)), 1 => format!("<p>{w} {}</p>", cite("doxElsewhere", "别处")), _ => format!("<p>{w} <a href=\"{}\">去{to}</a></p>", target.url) };
+                t.f.other(&n.obj, &[Op::Insert { at: Anchor::End(t.f.tagged(&n.obj).unwrap().doc_id), xml: p }]).unwrap();
+            }
+            t.sync_linked();
+            let o = t.sync_linked();
+            assert_eq!((o.pulled, o.pushed, o.docs), (0, 0, 0), "seed {seed} step {step}: not settled {o:?}");
+            for n in titles {
+                let (l, r) = (t.local(n), t.remote(n));
+                let here: Vec<String> = l.blocks.iter().flat_map(|b| runs(&Document { blocks: vec![b.clone()], ..Default::default() }, 0)).filter_map(|r| r.2).map(|id| t.p.recs.borrow().iter().find(|x| x.page.id == id).and_then(|x| x.page.link.clone()).map_or(id, |k| k.obj)).collect();
+                let there: Vec<String> = r.blocks.iter().flat_map(|b| runs(&Document { blocks: vec![b.clone()], ..Default::default() }, 0)).filter_map(|r| r.2).filter(|id| id != "doxElsewhere").collect();
+                assert_eq!(here, there, "seed {seed} step {step}: {n}\nlocal {}\nfeishu {}", xml(&l), xml(&r));
+                assert_eq!(texts(&l).len(), texts(&r).len(), "seed {seed} step {step}: {n}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mentioned_page_renamed_on_either_side_settles() {
+    let t = Tree::new();
+    let b = format!("p{}", t.p.next.get() + 3);
+    t.p.add("", "甲", Some(&format!("<title>甲</title>\n<p>见 {}</p>\n", cite(&b, "乙"))));
+    t.p.add("", "乙", Some("<title>乙</title>\n<p>一</p>\n"));
+    t.sync_linked();
+    // On Feishu: its cites read back with the new title.
+    let nb = t.node("乙").unwrap();
+    t.f.rename(&t.root, &nb, "乙飞书改").unwrap();
+    t.sync_linked();
+    let o = t.sync_linked();
+    assert_eq!((o.pulled, o.pushed, o.docs), (0, 0, 0), "{o:?}");
+    assert_eq!(runs(&t.local("甲"), 0).iter().filter_map(|r| r.2.clone()).collect::<Vec<_>>(), std::slice::from_ref(&b));
+    // Here.
+    t.p.rename(&b, "乙本地改").unwrap();
+    t.sync_linked();
+    let o = t.sync_linked();
+    assert_eq!((o.pulled, o.pushed, o.docs, o.renamed), (0, 0, 0, 0), "{o:?}");
+    assert!(runs(&t.remote("甲"), 0).iter().any(|r| r.2.as_deref() == Some(nb.obj.as_str())));
+}
+
+#[test]
+fn the_list_before_connecting_leaves_out_what_points_at_the_folders_pages() {
+    let t = Tree::new();
+    let b = t.p.add("", "乙", Some("<title>乙</title>\n<p>一</p>\n"));
+    let d = parse(&format!("<title>甲</title>\n<p>{} <a href=\"乙.xml#x\">乙</a></p>\n", cite(&b, "乙"))).unwrap();
+    let pages = t.p.list().unwrap();
+    assert!(folder_losses(&d, "甲.xml", &pages).is_empty());
+    let d = parse(&format!("<title>甲</title>\n<p>{} <a href=\"丁.xml\">丁</a> <a href=\"图.png\">图</a></p>\n", cite("p999", "别的"))).unwrap();
+    assert_eq!(folder_losses(&d, "甲.xml", &pages), [lens::Loss::Links, lens::Loss::DocLinks]);
 }

@@ -41,6 +41,10 @@ use crate::merge_file::{self, Kind};
 use crate::model::{Align, Block, BlockKind, ColorName, Cover, Document, RichText};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+#[path = "engine_links.rs"]
+mod links;
+pub use links::{LinkPage, PageMap, folder_losses, web_of};
+
 #[cfg(not(target_family = "wasm"))]
 #[path = "engine_tables.rs"]
 mod tables;
@@ -834,10 +838,25 @@ fn whiteboard_token(b: &Block) -> Option<String> {
 /// The lens with boards and 数据表: a board that syncs goes as its whiteboard (so a whiteboard
 /// left as it was is the local board again), a new one as a blank whiteboard Feishu makes; a
 /// 数据表 as its embedded base.
-struct SyncEnv<'a> { boards: Option<&'a HashMap<usize, String>>, tables: Option<&'a tables::DocTables> }
+struct SyncEnv<'a> { boards: Option<&'a HashMap<usize, String>>, tables: Option<&'a tables::DocTables>, links: Option<Links<'a>> }
+/// The folder's pages for a document's mentions and links: its path, what didn't map.
+#[derive(Clone, Copy)]
+struct Links<'a> { map: &'a PageMap<'a>, from: &'a str, missed: &'a std::cell::RefCell<BTreeSet<String>> }
 impl lens::Env for SyncEnv<'_> {
     fn board(&self, b: &Board) -> Option<Block> { Some(whiteboard(self.boards?.get(&(b as *const Board as usize)).map(String::as_str))) }
     fn data_table(&self, r: &crate::table::TableRef) -> Option<Block> { self.tables?.block(r) }
+    fn doc_link(&self, l: &crate::model::InlineDocLink, _: &str) -> Option<String> {
+        let k = self.links?;
+        let c = k.map.cite(k.from, l);
+        if c.is_none() { k.missed.borrow_mut().insert(l.id.clone()); }
+        c
+    }
+    fn link(&self, href: &str) -> Option<String> {
+        let k = self.links?;
+        let u = k.map.link_out(k.from, href);
+        if u.is_none() && !href.contains("://") { k.missed.borrow_mut().insert(href.into()); }
+        u
+    }
 }
 
 /// The blank whiteboards a write made, given the tokens Feishu put on them (read back in
@@ -921,6 +940,8 @@ pub struct DocOptions<'a> {
     pub boards: Option<BoardSync<'a>>,
     /// 数据表 as Feishu's 多维表格 (L7); None: a line saying where to see it.
     pub tables: Option<TableSync<'a>>,
+    /// The folder's pages (§5.2): @文档 and links to them as Feishu's; None: their titles as text.
+    pub pages: Option<&'a PageMap<'a>>,
 }
 
 /// What [`sync_doc`] did.
@@ -1150,7 +1171,9 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
         dt = d;
         if embedded { keep.save_doc(&st)? }
     }
-    if let (Some(b), Some(d)) = (&st.base, &ours) && st.local.as_deref() == Some(serialize(d).as_str()) && feishu.revision(doc)? == b.revision {
+    // (Unless a mention or link the last push couldn't point at Feishu now can.)
+    let remap = o.pages.is_some_and(|m| st.unmapped.iter().any(|u| m.would_map(o.path, u)));
+    if let (Some(b), Some(d)) = (&st.base, &ours) && !remap && st.local.as_deref() == Some(serialize(d).as_str()) && feishu.revision(doc)? == b.revision {
         if let Some(c) = st.found.take() { out.conflict = Some(c) }
         // The document as it was; its whiteboards change on their own.
         let r = boards_round(local, &mut original, kind, d, &tokens, &mut st, o, &mut out);
@@ -1158,6 +1181,8 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
         r?;
         return Ok(out);
     }
+    // Mentions and links the push couldn't point at Feishu (kept in the state: §5.2).
+    let missed = std::cell::RefCell::new(BTreeSet::new());
     for _ in 0..TRIES {
         let fetched = feishu.fetch(doc)?;
         let theirs = read_tagged(&fetched.xml)?;
@@ -1169,7 +1194,7 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
         // merge sees only what was changed there.
         if o.tables.is_some() { dt.saw(&theirs.doc) }
         let mut base = {
-            let env = SyncEnv { boards: o.boards.is_some().then_some(&tokens), tables: o.tables.is_some().then_some(&dt) };
+            let env = SyncEnv { boards: o.boards.is_some().then_some(&tokens), tables: o.tables.is_some().then_some(&dt), links: o.pages.map(|map| Links { map, from: o.path, missed: &missed }) };
             if let Some(o) = &ours { here = lens::lift_with(&here, o, &env) }
             base.map(|b| match &ours { Some(o) => lens::lift_with(&b, o, &env), None => b })
         };
@@ -1177,6 +1202,11 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
         if let Some(ts) = &o.tables {
             tables::lift(ts, local_assets, &mut here, &mut dt, true, done, &mut out.tables, &mut out.warnings)?;
             if let Some(b) = &mut base { tables::lift(ts, local_assets, b, &mut dt, false, done, &mut out.tables, &mut out.warnings)? }
+        }
+        // Feishu's mentions and links that didn't lift back: the folder's pages, or addresses.
+        if let Some(m) = o.pages {
+            m.bring_in(o.path, &mut here);
+            if let Some(b) = &mut base { m.bring_in(o.path, b) }
         }
         let (merged, places) = match (&ours, &base) {
             (None, _) => (here.clone(), vec![]),
@@ -1200,8 +1230,10 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
                 st.held.push(h);
             }
         }
-        let env = SyncEnv { boards: o.boards.is_some().then_some(&tokens), tables: o.tables.is_some().then_some(&dt) };
+        missed.borrow_mut().clear();
+        let env = SyncEnv { boards: o.boards.is_some().then_some(&tokens), tables: o.tables.is_some().then_some(&dt), links: o.pages.map(|map| Links { map, from: o.path, missed: &missed }) };
         let (mut want, losses) = lens::down_with(&hold_back(&merged, &mut st.held), &env);
+        if o.pages.is_some() { st.unmapped = missed.borrow().iter().cloned().collect() }
         out.losses = losses.into_iter().filter(|l| !(o.tables.is_some() && *l == lens::Loss::DataTable || o.boards.is_some() && *l == lens::Loss::Board)).collect();
         let mut ups = vec![];
         tokenize(&mut want, &table, o.assets.is_some(), &mut ups);
@@ -1343,6 +1375,9 @@ pub struct TreeOptions<'a> {
     pub boards: Option<BoardSync<'a>>,
     /// 数据表 as 多维表格 (L7): table pages as nodes, embedded ones in documents.
     pub tables: Option<TableSync<'a>>,
+    /// Feishu's web address for the folder (`https://x.feishu.cn`, [`web_of`] the connection's):
+    /// @文档 and links between its pages as Feishu's mentions and addresses (§5.2); None: as text.
+    pub web: Option<&'a str>,
 }
 
 /// What [`sync_tree`] did.
@@ -1418,7 +1453,8 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
     let parent_page = |linked: &HashMap<String, String>, node_parent: &str| -> Option<String> { if node_parent.is_empty() { Some(String::new()) } else { linked.get(node_parent).cloned() } };
     let mut touched: BTreeSet<String> = BTreeSet::new();
     // Apps synced this round (a 数据表 shown in several documents goes round once).
-    let done = tables::Done::default();
+    let round = Round::default();
+    let done = &round.done;
     let assets = o.assets.map(|a| a.local);
     // Nodes made on either side this round: up to date already.
     let mut made_now: BTreeSet<String> = BTreeSet::new();
@@ -1452,7 +1488,7 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
         let Some(parent) = parent_page(&linked, &n.parent) else { out.waiting += 1; continue };
         pulling.insert(n.token.clone(), (parent.clone(), n.title.clone()));
         dir.save_pulling(&pulling)?;
-        let made = match make_page(docs, pages, dir, n, &parent, o, &done, out) { Ok(id) => id, Err(e) if fatal(&e) => return Err(e), Err(e) => { out.failed.push((n.title.clone(), e.to_string())); continue } };
+        let made = match make_page(docs, pages, dir, n, &parent, o, &round, out) { Ok(id) => id, Err(e) if fatal(&e) => return Err(e), Err(e) => { out.failed.push((n.title.clone(), e.to_string())); continue } };
         pages.set_link(&made, Some(&link_of(n)))?;
         pulling.remove(&n.token);
         dir.save_pulling(&pulling)?;
@@ -1466,6 +1502,10 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
 
     dir.save_pulling(&pulling)?;
 
+    // Mentions and links in what came down: the folder's pages once all have come (below).
+    let pulled_now: Vec<String> = made_now.iter().filter(|t| by_token.get(*t).is_some_and(|n| is_doc(&n.kind))).cloned().collect();
+    round.remap(o, pages, dir)?;
+
     // 2. New here: nodes on Feishu, made only by the device the page first appeared on.
     let mut i = 0;
     while i < local.len() {
@@ -1475,7 +1515,7 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
         if p.external || p.table.is_some() && o.tables.is_none() || p.link.as_ref().is_some_and(|l| !l.node.is_empty() && (by_token.contains_key(&l.node) || st.nodes.contains_key(&l.node))) { continue }
         if !p.mine { out.waiting += 1; continue }
         let Some(parent) = parent_token(&linked, &p.parent) else { out.waiting += 1; continue };
-        match push_new(tree, docs, pages, dir, root, &p, &parent, o, &done, out) {
+        match push_new(tree, docs, pages, dir, root, &p, &parent, o, &round, out) {
             Ok((node, outcome)) => {
                 linked.insert(node.token.clone(), p.id.clone());
                 if let Some(c) = outcome.conflict { out.conflicts.push(c) }
@@ -1487,6 +1527,27 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
             }
             Err(e) if fatal(&e) => return Err(e),
             Err(e) => out.failed.push((p.path.clone(), e.to_string())),
+        }
+    }
+
+    // Now every page made this round has its node: what came down points at the folder's pages,
+    // and what went up and named a page that had none goes again.
+    round.remap(o, pages, dir)?;
+    if let Some(map) = round.map() {
+        local = pages.list()?;
+        for t in &made_now {
+            let Some(id) = linked.get(t) else { continue };
+            let Some(p) = page(&local, id) else { continue };
+            let Some(b) = st.nodes.get(t).cloned() else { continue };
+            if pulled_now.contains(t) {
+                if relink(pages, dir, &map, &p, &b.obj)? { touched.insert(p.id.clone()); }
+            } else if is_doc(&b.kind) && p.table.is_none() && dir.doc(&b.obj).is_ok_and(|d| d.unmapped.iter().any(|u| map.would_map(&p.path, u))) {
+                match sync_page(docs, pages, dir, &b.obj, &p, o, &round) {
+                    Ok(d) => { if d.wrote { touched.insert(p.id.clone()); } add_tally(&mut out.tables, d.tables); out.warnings.extend(d.warnings) }
+                    Err(e) if fatal(&e) => { dir.save_tree(st)?; return Err(e) }
+                    Err(e) => out.failed.push((p.path.clone(), e.to_string())),
+                }
+            }
         }
     }
 
@@ -1528,9 +1589,11 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
                 nb.edited = r.edited;
                 // A whiteboard's edits leave its document's time as it was: a page with boards
                 // goes every round (a revision read, and each board's nodes).
-                let changed = r.edited != b.edited || p.modified != b.modified || o.boards.is_some() && dir.doc(&r.obj).is_ok_and(|d| !d.boards.is_empty());
+                let changed = r.edited != b.edited || p.modified != b.modified || o.boards.is_some() && dir.doc(&r.obj).is_ok_and(|d| !d.boards.is_empty())
+                    // a mention or link the last push couldn't point at Feishu now can
+                    || round.map().is_some_and(|m| dir.doc(&r.obj).is_ok_and(|d| d.unmapped.iter().any(|u| m.would_map(&p.path, u))));
                 if is_doc(&r.kind) && !p.external && p.table.is_none() && changed {
-                    match sync_page(docs, pages, dir, &r.obj, &p, o, &done) {
+                    match sync_page(docs, pages, dir, &r.obj, &p, o, &round) {
                         Ok(d) => {
                             if d.wrote || d.pushed > 0 { out.docs += 1; touched.insert(p.id.clone()); }
                             if let Some(c) = d.conflict { out.conflicts.push(c) }
@@ -1543,7 +1606,7 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
                 } else if r.kind == NodeKind::Bitable && let (Some(path), Some(ts)) = (&p.table, &o.tables) {
                     // Every round: a record's edit may leave the node's time as it was, and an app
                     // whose tables didn't change costs one read.
-                    match tables::sync_app(ts, assets, path, &r.obj, &done, &mut out.tables) {
+                    match tables::sync_app(ts, assets, path, &r.obj, done, &mut out.tables) {
                         Ok(c) => if c { out.docs += 1; touched.insert(p.id.clone()); },
                         Err(e) if fatal(&e) => { dir.save_tree(st)?; return Err(e) }
                         Err(e) => out.failed.push((p.path.clone(), e.to_string())),
@@ -1569,7 +1632,7 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
             let parent = parent_token(&linked, &p.parent).unwrap_or_default();
             dir.forget_doc(&b.obj)?;
             st.nodes.remove(t);
-            match push_new(tree, docs, pages, dir, root, &p, &parent, o, &done, out) {
+            match push_new(tree, docs, pages, dir, root, &p, &parent, o, &round, out) {
                 Ok((node, _)) => {
                     linked.remove(t);
                     linked.insert(node.token.clone(), p.id.clone());
@@ -1620,7 +1683,7 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
             if up != r.parent { tree.move_to(root, r, &up)? }
             let parent = parent_page(&linked, &up).unwrap_or_default();
             dir.forget_doc(&b.obj)?;
-            let made = make_page(docs, pages, dir, r, &parent, o, &done, out)?;
+            let made = make_page(docs, pages, dir, r, &parent, o, &round, out)?;
             pages.set_link(&made, Some(&link_of(r)))?;
             linked.insert(t.clone(), made.clone());
             st.nodes.insert(t.clone(), NodeBase { obj: r.obj.clone(), kind: r.kind.clone(), title: r.title.clone(), parent: up, edited: r.edited, page: made.clone(), page_parent: parent, page_title: r.title.clone(), modified: 0 });
@@ -1631,7 +1694,7 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
     }
 
     // The embedded bases no document took round.
-    if let Some(ts) = &o.tables { tables::sync_rest(ts, assets, &done, &mut out.tables, &mut out.warnings)? }
+    if let Some(ts) = &o.tables { tables::sync_rest(ts, assets, done, &mut out.tables, &mut out.warnings)? }
 
     // What this round changed here, as the folder now has it: not taken for the person's edits next round.
     if !touched.is_empty() {
@@ -1644,18 +1707,50 @@ fn run_tree(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
     Ok(())
 }
 
+/// What a tree's round shares among its pages: the apps synced, the folder's pages for mentions.
+#[derive(Default)]
+struct Round<'a> { done: tables::Done, map: std::cell::RefCell<Option<std::rc::Rc<PageMap<'a>>>> }
+
+impl<'a> Round<'a> {
+    fn map(&self) -> Option<std::rc::Rc<PageMap<'a>>> { self.map.borrow().clone() }
+    /// The folder's pages as they are now.
+    fn remap(&self, o: &TreeOptions, pages: &dyn Pages, dir: &'a StateDir) -> Result<()> {
+        let Some(web) = o.web else { return Ok(()) };
+        *self.map.borrow_mut() = Some(std::rc::Rc::new(PageMap::of(&pages.list()?, web, Some(dir))));
+        Ok(())
+    }
+}
+
 fn add_tally(t: &mut TableTally, d: TableTally) { t.synced += d.synced; t.conflicts += d.conflicts; t.losses.extend(d.losses) }
 
-fn sync_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, obj: &str, p: &Page, o: &TreeOptions, done: &tables::Done) -> Result<DocOutcome> {
+fn sync_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, obj: &str, p: &Page, o: &TreeOptions, round: &Round) -> Result<DocOutcome> {
+    let map = round.map();
     let path = if p.path.is_empty() { format!("{}.xml", p.title) } else { p.path.clone() };
-    sync_doc_in(docs, &PageDoc { pages, id: p.id.clone() }, dir, obj, &DocOptions { path: &path, now: o.now, token: o.token, assets: o.assets, boards: o.boards, tables: o.tables }, done)
+    sync_doc_in(docs, &PageDoc { pages, id: p.id.clone() }, dir, obj, &DocOptions { path: &path, now: o.now, token: o.token, assets: o.assets, boards: o.boards, tables: o.tables, pages: map.as_deref() }, &round.done)
+}
+
+/// A page that came down this round with its mentions and links pointing at the folder's pages
+/// (all here now) and Feishu's documents elsewhere; whether it changed.
+fn relink(pages: &dyn Pages, dir: &StateDir, map: &PageMap, p: &Page, obj: &str) -> Result<bool> {
+    let Some(bytes) = pages.read(&p.id)? else { return Ok(false) };
+    let kind = Kind::of_name(&p.path);
+    let Ok(mut d) = read_local(&bytes, kind) else { return Ok(false) };
+    let before = serialize(&d);
+    map.bring_in(&p.path, &mut d);
+    if serialize(&d) == before { return Ok(false) }
+    pages.write(&p.id, merge_file::write_doc(&d, &String::from_utf8_lossy(&bytes), kind).as_bytes())?;
+    let mut st = dir.doc(obj)?;
+    if st.local.is_some() && let Some(now) = pages.read(&p.id)? { st.local = read_local(&now, kind).ok().map(|d| serialize(&d)) }
+    dir.save_doc(&st)?;
+    Ok(true)
 }
 
 /// A page made here for Feishu's new node `n`: a document, a table page, or (what Quiet doesn't
 /// sync) a link entry; its id.
 #[allow(clippy::too_many_arguments)]
-fn make_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, n: &Node, parent: &str, o: &TreeOptions, done: &tables::Done, out: &mut TreeOutcome) -> Result<String> {
-    if is_doc(&n.kind) { return pull_new(docs, pages, dir, n, parent, o, done, out) }
+fn make_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, n: &Node, parent: &str, o: &TreeOptions, round: &Round, out: &mut TreeOutcome) -> Result<String> {
+    let done = &round.done;
+    if is_doc(&n.kind) { return pull_new(docs, pages, dir, n, parent, o, round, out) }
     if n.kind == NodeKind::Folder { return pages.create_folder(parent, &n.title) }
     if n.kind == NodeKind::Bitable && let Some(ts) = &o.tables && let Some(id) = tables::pull_node(ts, o.assets.map(|a| a.local), pages, n, parent, done, &mut out.tables)? { return Ok(id) }
     pages.create_external(parent, &n.title, &n.kind, &n.url)
@@ -1663,7 +1758,8 @@ fn make_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, n: &Node, 
 
 /// A page made here for Feishu's new node `n`, with its document; its id.
 #[allow(clippy::too_many_arguments)]
-fn pull_new(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, n: &Node, parent: &str, o: &TreeOptions, done: &tables::Done, out: &mut TreeOutcome) -> Result<String> {
+fn pull_new(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, n: &Node, parent: &str, o: &TreeOptions, round: &Round, out: &mut TreeOutcome) -> Result<String> {
+    let done = &round.done;
     let f = docs.fetch(&n.obj)?;
     let mut d = read_tagged(&f.xml)?.doc;
     let mut assets = BTreeMap::new();
@@ -1681,13 +1777,14 @@ fn pull_new(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, n: &Node, p
 /// A node made on Feishu for the page `p`, its link saved at once (another device then uses it),
 /// and the page's document pushed into it.
 #[allow(clippy::too_many_arguments)]
-fn push_new(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, root: &Parent, p: &Page, parent: &str, o: &TreeOptions, done: &tables::Done, out: &mut TreeOutcome) -> Result<(Node, DocOutcome)> {
+fn push_new(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, root: &Parent, p: &Page, parent: &str, o: &TreeOptions, round: &Round, out: &mut TreeOutcome) -> Result<(Node, DocOutcome)> {
+    let done = &round.done;
     if let (Some(path), Some(ts)) = (&p.table, &o.tables) { return Ok((tables::push_page(ts, o.assets.map(|a| a.local), pages, root, p, path, parent, done, &mut out.tables)?, DocOutcome::default())) }
     // A folder without a document of its own is a folder in a drive folder (a docx node in a wiki).
     let node = if pages.read(&p.id)?.is_none() { tree.make_folder(root, parent, &p.title)? } else { tree.create(root, parent, &p.title)? };
     pages.set_link(&p.id, Some(&link_of(&node)))?;
     dir.forget_doc(&node.obj)?;
-    let d = if pages.read(&p.id)?.is_some() { sync_page(docs, pages, dir, &node.obj, p, o, done)? } else { DocOutcome::default() };
+    let d = if pages.read(&p.id)?.is_some() { sync_page(docs, pages, dir, &node.obj, p, o, round)? } else { DocOutcome::default() };
     add_tally(&mut out.tables, d.tables.clone());
     Ok((node, d))
 }

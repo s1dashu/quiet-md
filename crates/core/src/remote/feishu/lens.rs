@@ -84,6 +84,9 @@ pub trait Env {
     /// An @文档 whose page syncs to Feishu: the `<cite type="doc" …>` for it; None: its title as text.
     /// (`xml` is the mention as read: one Feishu wrote comes back here as it was.)
     fn doc_link(&self, _: &InlineDocLink, _xml: &str) -> Option<String> { None }
+    /// A link that isn't a web address (another page here, a heading in one): where it goes on
+    /// Feishu (that page's address); None: its text stays, the link goes.
+    fn link(&self, _: &str) -> Option<String> { None }
     /// An image from a web address, once fetched and uploaded: the `<img>` source (`src`, the media
     /// token); None: a link to it.
     fn external_image(&self, _: &str) -> Option<String> { None }
@@ -353,13 +356,17 @@ impl Cx<'_> {
             let mut m = m.clone();
             m.text_color = self.colour(Palette::Text, m.text_color.as_ref()).map(|c| ColorName(c.into()));
             m.bg_color = self.colour(Palette::Highlight, m.bg_color.as_ref()).map(|c| ColorName(c.into()));
-            if m.link.as_deref().is_some_and(|l| !link_ok(l)) { m.link = None; self.lose(Loss::Links) }
+            if let Some(l) = m.link.as_deref().filter(|l| !link_ok(l)) {
+                m.link = self.env.link(l);
+                if m.link.is_none() { self.lose(Loss::Links) }
+            }
             let Some(obj) = m.inline.take() else { out.push(&t.text[r], m); continue };
             for _ in t.text[r].chars() {
                 match &obj.kind {
                     InlineKind::Footnote(id) => { self.lose(Loss::Footnotes); out.push(&format!("[^{id}]"), m.clone()) }
                     InlineKind::DocLink(l) => match self.env.doc_link(l, &obj.xml) {
-                        Some(xml) => out.push("\u{fffc}", Marks { inline: Some(Inline { kind: obj.kind.clone(), xml }), ..m.clone() }),
+                        // As Feishu reads it (the hook may point it at the page's document there).
+                        Some(xml) => { let i = reread(&xml).unwrap_or(Inline { kind: obj.kind.clone(), xml }); out.push("\u{fffc}", Marks { inline: Some(i), ..m.clone() }) }
                         None => { self.lose(Loss::DocLinks); out.push(&l.title, m.clone()) }
                     },
                     InlineKind::Reminder(rm) => out.push("\u{fffc}", Marks { inline: Some(Inline { kind: obj.kind.clone(), xml: reminder_xml(rm) }), ..m.clone() }),
@@ -516,19 +523,38 @@ fn canon(bs: &mut [Block]) {
 
 /// Text with objects in the form both sides write: a reminder by its time alone, a button
 /// rewritten, a link preview as the link it becomes.
+/// A Feishu document's web address (`https://x.feishu.cn/docx/<token>#<block>`) as one key for
+/// the document (and block) it opens, whichever host and kind of address.
+pub fn feishu_doc(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.to_ascii_lowercase();
+    if !["feishu.cn", "larksuite.com", "larkoffice.com", "feishu.net"].iter().any(|h| host == *h || host.ends_with(&format!(".{h}"))) { return None }
+    let (path, frag) = path.split_once('#').map_or((path, None), |(p, f)| (p, Some(f)));
+    let path = path.split('?').next().unwrap_or(path);
+    let mut it = path.split('/');
+    let (kind, token) = (it.next()?, it.next()?);
+    if !matches!(kind, "docx" | "docs" | "wiki") || token.is_empty() || it.any(|x| !x.is_empty()) { return None }
+    Some(match frag.filter(|f| !f.is_empty()) { Some(f) => format!("feishu-doc:{token}#{f}"), None => format!("feishu-doc:{token}") })
+}
+
 fn canon_rich(t: &RichText) -> RichText {
-    if !t.text.contains('\u{fffc}') { return t.clone() }
+    if !t.text.contains('\u{fffc}') && !t.runs.iter().any(|r| r.marks.link.as_deref().is_some_and(|l| feishu_doc(l).is_some())) { return t.clone() }
     let mut out = RichText::default();
     for (r, m) in t.spans() {
         let mut m = m.clone();
+        // A mention of a Feishu document and a link to its address are one (a document outside
+        // the folder comes down as a link to it).
+        if let Some(k) = m.link.as_deref().and_then(feishu_doc) { m.link = Some(k) }
         let Some(obj) = m.inline.take() else { out.push(&t.text[r], m); continue };
         for _ in t.text[r].chars() {
             match &obj.kind {
                 InlineKind::Reminder(rm) => out.push("\u{fffc}", Marks { inline: Some(Inline { kind: obj.kind.clone(), xml: reminder_xml(rm) }), ..m.clone() }),
                 InlineKind::Button(bt) => out.push("\u{fffc}", Marks { inline: Some(docxml::to_inline(InlineKind::Button(bt.clone()))), ..m.clone() }),
+                InlineKind::DocLink(l) => out.push(&l.title, Marks { link: Some(format!("feishu-doc:{}", l.id)), ..m.clone() }),
                 InlineKind::Other { tag } if tag == "a" => {
                     let (text, link) = docxml::raw_summary(&obj.xml);
-                    out.push(&text, Marks { link, ..m.clone() })
+                    out.push(&text, Marks { link: link.map(|l| feishu_doc(&l).unwrap_or(l)), ..m.clone() })
                 }
                 _ => out.push("\u{fffc}", Marks { inline: Some(obj.clone()), ..m.clone() }),
             }
@@ -755,3 +781,9 @@ fn sim_rich(t: &RichText) -> RichText {
 #[cfg(test)]
 #[path = "lens_tests.rs"]
 pub(crate) mod tests;
+
+/// An inline element's XML read back as the object it is.
+fn reread(xml: &str) -> Option<Inline> {
+    let d = docxml::parse(&format!("<title>{xml}</title>")).ok()?;
+    d.title.runs.into_iter().find_map(|r| r.marks.inline)
+}

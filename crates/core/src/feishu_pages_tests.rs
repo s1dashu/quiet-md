@@ -19,7 +19,7 @@ impl T {
         T { f: FakeFeishu::new(), p: StorePages::new(store), st, root: Parent::Wiki { space: "s".into(), node: String::new() }, dir }
     }
     fn sync(&self) -> crate::remote::feishu::engine::TreeOutcome {
-        sync_tree(&self.f, &self.f, &self.p, &self.st, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap()
+        sync_tree(&self.f, &self.f, &self.p, &self.st, &self.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None, web: None }).unwrap()
     }
     fn page(&self, title: &str) -> Option<Page> { self.p.list().unwrap().into_iter().find(|p| p.title == title) }
     fn feishu_page(&self, parent: &str, title: &str, ps: &[&str]) -> crate::remote::feishu::Node {
@@ -125,10 +125,10 @@ fn a_folder_inside_connects_on_its_own() {
     crate::store::save_feishu_connection_at(&t.dir, Some(&f), None).unwrap();
     assert_eq!(crate::store::feishu_connections(&t.dir), vec![(None, c("top"))]);
     // The wiki under it comes down into it.
-    let o = sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap();
+    let o = sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 1, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None, web: None }).unwrap();
     assert_eq!(o.pushed, 1, "{o:?}");
     t.feishu_page("", "飞书来的", &["段"]);
-    sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 2, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None }).unwrap();
+    sync_tree(&t.f, &t.f, &inner, &t.st, &t.root, &TreeOptions { now: 2, token: &token, progress: &|_, _| {}, delete_on_feishu: false, assets: None, boards: None, tables: None, web: None }).unwrap();
     let came = inner.list().unwrap().into_iter().find(|p| p.title == "飞书来的").unwrap();
     assert_eq!(came.parent, "");
     assert!(t.p.store().folder_of_note(&came.id).is_none() && t.p.list().unwrap().iter().any(|p| p.id == came.id && p.parent == f), "made inside 项目");

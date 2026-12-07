@@ -875,7 +875,9 @@ fn inline_of(e: &Element) -> Inline {
         // FORMAT 4 writes the target as a path relative to the file (`href`);
         // the store turns it into the document's id while it is open.
         "cite" if e.attr("type") == Some("doc") => {
-            e.attr("doc-id").or_else(|| e.attr("href")).map(|id| InlineKind::DocLink(InlineDocLink { id: id.to_string(), title: code_text(&e.children) }))
+            // Feishu writes the title as an attribute, the element empty.
+            let title = Some(code_text(&e.children)).filter(|t| !t.is_empty()).or_else(|| e.attr("title").map(str::to_string)).unwrap_or_default();
+            e.attr("doc-id").or_else(|| e.attr("href")).map(|id| InlineKind::DocLink(InlineDocLink { id: id.to_string(), title }))
         }
         "footnote-ref" => e.attr("id").filter(|id| !id.is_empty()).map(|id| InlineKind::Footnote(id.to_string())),
         _ => None,

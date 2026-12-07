@@ -294,7 +294,7 @@ fn sync_one(home: &Home, f: &dyn Remote, lib: &Lib, l: &Linked, tell: Tell) -> R
     let r: fs::Result<Vec<conflict::Conflict>> = match (&l.lone, &l.conn) {
         (Some((id, link)), _) => {
             v["document"] = json!(name);
-            rich(f, lib, &dir, |boards, tables| engine::sync_doc(f, &One { pages: &lib.pages, id: id.clone() }, &dir, &link.obj, &DocOptions { path: &l.rel, now, token: &token, assets: assets(), boards, tables })).map(|o| {
+            rich(f, lib, &dir, |boards, tables| engine::sync_doc(f, &One { pages: &lib.pages, id: id.clone() }, &dir, &link.obj, &DocOptions { path: &l.rel, now, token: &token, assets: assets(), boards, tables, pages: None })).map(|o| {
                 v["wrote"] = json!(o.wrote); v["pushed"] = json!(o.pushed); v["busy"] = json!(o.busy);
                 if !o.warnings.is_empty() { v["warnings"] = json!(o.warnings) }
                 o.conflict.into_iter().collect()
@@ -302,12 +302,13 @@ fn sync_one(home: &Home, f: &dyn Remote, lib: &Lib, l: &Linked, tell: Tell) -> R
         }
         (None, Some(conn)) => {
             let root = local::parent_of(conn).ok_or_else(|| fail("feishu", "this connection names no place on Feishu"))?;
+            let web = engine::web_of(&conn.url).or_else(|| engine::web_of(&l.url));
             let last = std::cell::Cell::new(u64::MAX);
             let progress = |done: u64, total: u64| if total > 20 && done != last.get() && (done.is_multiple_of(10) || done == total) {
                 last.set(done);
                 match tell { Tell::Lines => eprintln!("{name}: {done}/{total}"), Tell::Json => eprintln!("{}", json!({ "event": "progress", "folder": name, "done": done, "total": total })), Tell::Quiet => {} }
             };
-            rich(f, lib, &dir, |boards, tables| engine::sync_tree(f, f, &lib.pages, &dir, &root, &TreeOptions { now, token: &token, progress: &progress, delete_on_feishu: conn.delete_on_feishu, assets: assets(), boards, tables })).map(|o| {
+            rich(f, lib, &dir, |boards, tables| engine::sync_tree(f, f, &lib.pages, &dir, &root, &TreeOptions { now, token: &token, progress: &progress, delete_on_feishu: conn.delete_on_feishu, assets: assets(), boards, tables, web: web.as_deref() })).map(|o| {
                 for (k, n) in [("pulled", o.pulled), ("pushed", o.pushed), ("renamed", o.renamed), ("moved", o.moved), ("trashed_here", o.trashed_here), ("trashed_there", o.trashed_there), ("docs", o.docs), ("waiting", o.waiting)] { v[k] = json!(n) }
                 if !o.failed.is_empty() { v["failed"] = json!(o.failed.iter().map(|(p, e)| json!({ "path": p, "error": e })).collect::<Vec<_>>()) }
                 o.conflicts
@@ -628,7 +629,7 @@ fn link(home: &Home, f: &dyn Remote, a: &Args, folder: &str, to: &str) -> R<Valu
     for pg in &here {
         let Ok(Some(bytes)) = lib.pages.read(&pg.id) else { continue };
         let Some(doc) = fdl_core::merge_file::parse_doc(&bytes, fdl_core::merge_file::Kind::of_name(&pg.path)) else { continue };
-        let losses = fs::lens::losses(&doc);
+        let losses = engine::folder_losses(&doc, &pg.path, &here);
         if !losses.is_empty() { lossy.push(json!({ "path": pg.path, "losses": losses.iter().map(|l| local::loss_text(*l)).collect::<Vec<_>>() })) }
     }
     let mut v = json!({ "folder": name, "to": root_text(&p.root), "feishu": p.url, "title": p.title, "download": down, "upload": up, "links": others, "lossy": lossy, "dry_run": a.has("dry-run") });

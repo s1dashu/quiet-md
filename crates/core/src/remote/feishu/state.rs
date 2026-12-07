@@ -52,6 +52,10 @@ pub struct DocState {
     /// The document's boards on Feishu (L6), in the order the last sync met them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boards: Vec<BoardLink>,
+    /// @文档 and links the last push couldn't point at a Feishu document (a page without its
+    /// node yet): the document goes again once one of them has its node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmapped: Vec<String>,
 }
 
 /// A board of the document and the Feishu whiteboard it syncs with.

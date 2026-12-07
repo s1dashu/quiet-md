@@ -846,8 +846,6 @@ impl R<'_> {
         // Header: fold triangle, caption at x 29, then the toolbar (22 tall,
         // right-aligned), revealed on hover / while editing.
         let editing = self.focused && self.ed.core.sel.head.block == id;
-        // Its language list open: the toolbar stays with the button it hangs from (#573).
-        let lang_open = matches!(&self.ed.menu, Some(Menu::Lang { block, .. }) if *block == id);
         let folded = b.folded;
         let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
         let mermaid = !folded && lang == crate::mermaid::LANG;
@@ -1023,7 +1021,7 @@ impl R<'_> {
                             .flex_none()
                             .items_center()
                             .gap(px(17.))
-                            .when(!editing && !lang_open, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
+                            .when(!editing, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
                             .child(lang_btn)
                             .when(!folded, |d| {
                                 d.child(
@@ -2623,8 +2621,6 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
         // Header: fold triangle, caption at x 29, then the toolbar (22 tall,
         // right-aligned), revealed on hover / while editing.
         let editing = self.focused && self.ed.core.sel.head.block == id;
-        // Its language list open: the toolbar stays with the button it hangs from (#573).
-        let lang_open = matches!(&self.ed.menu, Some(Menu::Lang { block, .. }) if *block == id);
         let folded = b.folded;
         let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
         let mermaid = !folded && lang == crate::mermaid::LANG;
@@ -2783,7 +2779,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                             .flex_none()
                             .items_center()
                             .gap(px(17.))
-                            .when(!editing && !lang_open, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
+                            .when(!editing, |d| d.opacity(0.).group_hover(g.clone(), |s| s.opacity(1.)))
                             .child(lang_btn)
                             .when(!folded, |d| {
                                 d.child(

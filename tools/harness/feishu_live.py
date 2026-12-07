@@ -11,7 +11,7 @@ QUIET_MD_HOME (so each is its own device) and QUIET_FEISHU_HOME; everything made
 titled 「…（可删）」, made under one node of the test wiki space (or in the test drive folder) and
 deleted at the end (--keep leaves it, to look at).
 
-Cases: pull, tree, images, boards, tables, two_devices, offline, expired, events. With none, all.
+Cases: pull, tree, doclinks, images, boards, tables, two_devices, offline, expired, events. With none, all.
 Each prints 是/否 and what went wrong; --out writes the results as JSON.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
@@ -267,6 +267,41 @@ def case_tree(ctx, c):
     trash_here = d.q("trash").stdout
     c.check("飞书删除进 Quiet 回收站", "夹里的文档" in trash_here and not any("夹里的文档" in f for f in d.files()), trash_here[:200])
     ctx.dev_tree = d
+
+
+def case_doclinks(ctx, c):
+    """@文档 and links between the folder's pages: up as Feishu's cites and addresses (a heading as
+    its block), down as the folder's again, a document elsewhere as its address; nothing moves after."""
+    top = ctx.node("引用")
+    d = Device("doclinks", ctx.base)
+    a, b = "甲引用（可删）", "乙被引（可删）"
+    (d.lib / f"{b}.xml").write_text(f"<title>{b}</title>\n<p>一</p>\n<h2>第二节</h2>\n")
+    (d.lib / f"{a}.xml").write_text(f'<title>{a}</title>\n<p>见 <cite type="doc" href="{b}.xml" file-type="docx">{b}</cite> 和 <a href="{b}.xml#第二节">那节</a> 和 <a href="{b}.xml">乙页</a></p>\n')
+    d.j("feishu", "link", str(d.lib), f"node:{top}")
+    names = {n["title"]: n for n in wiki_all(top)}
+    if not c.check("连接：两页推上去", a in names and b in names, ", ".join(names)): return
+    na, nb = names[a], names[b]
+    xa = doc_fetch(na["obj_token"])
+    c.check("@文档推成飞书引用", f'doc-id="{nb["obj_token"]}"' in xa, xa[:400])
+    c.check("页面链接推成飞书网址", nb["node_token"] in xa and "乙页" in xa, xa[:400])
+    c.check("标题链接带块锚点", re.search(re.escape(nb["node_token"]) + r"#[A-Za-z0-9_]+", xa) is not None, xa[:400])
+    s = d.sync()
+    c.check("再同步无改动", total(s, "pushed") == 0, json.dumps(s, ensure_ascii=False)[:300])
+    # Feishu side: a new page mentioning 甲 and a document outside the folder.
+    other = doc_create("<title>别处的文档（可删）</title><p>外面</p>")
+    ctx.docs.append(other)
+    nc = wiki_create(top, "丙飞书引（可删）")
+    append(nc["obj_token"], f'<p>丙引 <cite type="doc" doc-id="{na["obj_token"]}" file-type="docx">{a}</cite> 和 <cite type="doc" doc-id="{other}" file-type="docx">别处</cite></p>')
+    xc0 = doc_fetch(nc["obj_token"])
+    c.check("飞书接受 doc-id 引用", f'doc-id="{other}"' in xc0 and f'doc-id="{na["obj_token"]}"' in xc0, xc0[:400])
+    d.sync()
+    f = next((p for p in d.lib.rglob("丙飞书引（可删）.xml")), None)
+    text = f.read_text() if f else ""
+    c.check("飞书引用本文件夹页面 → 本地 @文档", re.search(r'<cite type="doc" (href="甲引用（可删）\.xml"|doc-id="[^"]+")', text) is not None and f'doc-id="{na["obj_token"]}"' not in text, text[:400])
+    c.check("引用别处文档 → 飞书网址链接", f"/docx/{other}" in text, text[:400])
+    s = d.sync()
+    xc = doc_fetch(nc["obj_token"])
+    c.check("拉下来后再同步无改动，飞书仍是引用", total(s, "pushed") == 0 and f'doc-id="{other}"' in xc and f'doc-id="{na["obj_token"]}"' in xc, json.dumps(s, ensure_ascii=False)[:200] + xc[:300])
 
 
 def case_delete_folder(ctx, c):
@@ -544,7 +579,7 @@ def case_events(ctx, c):
         except subprocess.TimeoutExpired: p.kill()
 
 
-CASES = {"pull": case_pull, "drive": case_drive, "tree": case_tree, "delete_folder": case_delete_folder, "images": case_images, "boards": case_boards, "tables": case_tables, "two_devices": case_two_devices, "offline": case_offline, "expired": case_expired, "events": case_events}
+CASES = {"pull": case_pull, "drive": case_drive, "tree": case_tree, "doclinks": case_doclinks, "delete_folder": case_delete_folder, "images": case_images, "boards": case_boards, "tables": case_tables, "two_devices": case_two_devices, "offline": case_offline, "expired": case_expired, "events": case_events}
 
 
 class Ctx:
