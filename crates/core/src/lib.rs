@@ -53,5 +53,6 @@ pub mod table;
 pub mod time;
 pub mod versions;
 pub mod vfs;
+pub mod writers;
 pub mod whiteboard;
 pub mod top_folders;
