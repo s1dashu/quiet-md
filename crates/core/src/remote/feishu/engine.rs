@@ -764,6 +764,30 @@ fn upload(doc: &str, made: &mut Live, at: &[(usize, BlockId)], ups: &[Upload], a
 
 /// `d` written with its images at no size: Feishu gives a new image one of its own (a 1×1 picture
 /// comes back 100×100), which isn't an edit to take back here.
+/// `after` is `made` with some files' tokens changed (and sizes): those (old, new); None when
+/// anything else differs.
+fn rehosted(made: &Document, after: &Document) -> Option<Vec<(String, String)>> {
+    // every image's and attachment block's source, in order, each handed to `f` (Feishu's are tokens)
+    fn each(bs: &mut [Block], f: &mut dyn FnMut(&mut String)) {
+        for b in bs {
+            match &mut b.kind {
+                BlockKind::Image { src, .. } => f(src),
+                BlockKind::File(file) => f(&mut file.src),
+                BlockKind::Table(t) => for c in t.rows.iter_mut().flatten() { each(&mut c.blocks, f) },
+                _ => {}
+            }
+            each(&mut b.children, f);
+        }
+    }
+    let sources = |d: &Document| { let mut v = vec![]; each(&mut d.clone().blocks, &mut |s| v.push(s.clone())); v };
+    let (old, new) = (sources(made), sources(after));
+    if old.len() != new.len() || old == new { return None }
+    let mut d = made.clone();
+    let mut it = new.iter();
+    each(&mut d.blocks, &mut |s| if let Some(n) = it.next() { *s = n.clone() });
+    (sizeless(&d) == sizeless(after)).then(|| old.into_iter().zip(new).filter(|(a, b)| a != b).collect())
+}
+
 fn sizeless(d: &Document) -> String {
     fn clear(bs: &mut [Block]) {
         for b in bs {
@@ -990,8 +1014,16 @@ fn boards_round(local: &dyn LocalDoc, original: &mut Option<Vec<u8>>, kind: Kind
     Ok(())
 }
 
-fn read_local(bytes: &[u8], kind: Kind) -> Result<Document> {
-    merge_file::parse_doc(bytes, kind).ok_or_else(|| Error::Local("不是能同步的文档".into()))
+/// A page's file as a document. A Markdown file holds no title: its name is its title (as the
+/// node's was made), so a round never takes the missing title for one cleared here and sends
+/// Feishu an empty one (99992402); a title changed there comes as the node's rename.
+fn read_local(bytes: &[u8], kind: Kind, path: &str) -> Result<Document> {
+    let mut d = merge_file::parse_doc(bytes, kind).ok_or_else(|| Error::Local("不是能同步的文档".into()))?;
+    if kind == Kind::Markdown && d.title.plain_text().is_empty() {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        d.title = RichText::plain(name.rsplit_once('.').map_or(name, |(stem, _)| stem));
+    }
+    Ok(d)
 }
 
 /// A base where there is none (§4.6: a node another device linked, met here for the first
@@ -1114,6 +1146,8 @@ fn replay(feishu: &dyn FeishuDoc, keep: &dyn Keep, st: &mut DocState) -> Result<
     } else { None };
     let assets = st.base.as_ref().map(|b| b.assets.clone()).unwrap_or_default();
     match (sent, made) {
+        // a first write that broke off: the next round sends the file again over what landed
+        _ if st.fresh => {}
         (Some(revision), Some(m)) => st.base = Some(Base { revision, xml: m.xml(), assets }),
         (None, Some(m)) => {
             let now = read_tagged(&feishu.fetch(&st.doc)?.xml)?.doc;
@@ -1160,7 +1194,7 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
     let mut table = st.base.as_ref().map(|b| b.assets.clone()).unwrap_or_default();
     let kind = Kind::of_name(o.path);
     let mut original = local.read()?;
-    let mut ours = original.as_deref().map(|b| read_local(b, kind)).transpose()?;
+    let mut ours = original.as_deref().map(|b| read_local(b, kind, o.path)).transpose()?;
     // Each local board and its whiteboard, for this round (new boards get theirs when pushed).
     let mut tokens = ours.as_ref().map(|d| pair_boards(d, &st.boards)).unwrap_or_default();
     // Its 数据表 synced with their apps, those new to Feishu embedded.
@@ -1210,7 +1244,7 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
         }
         let (merged, places) = match (&ours, &base) {
             (None, _) => (here.clone(), vec![]),
-            (Some(o), None) if blank(&here) => (Document { title: if o.title.is_empty() { here.title.clone() } else { o.title.clone() }, ..o.clone() }, vec![]),
+            (Some(o), None) if st.fresh || blank(&here) => (Document { title: if o.title.is_empty() { here.title.clone() } else { o.title.clone() }, ..o.clone() }, vec![]),
             (Some(o), None) if blank(o) => (here.clone(), vec![]),
             (Some(o), b) => {
                 let b = b.clone().unwrap_or_else(|| common_base(o, &here));
@@ -1241,6 +1275,7 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
         let ops = diff(&theirs, &want);
         if ops.is_empty() {
             st.base = Some(Base { revision: fetched.revision, xml: fetched.xml, assets: table.clone() });
+            st.fresh = false;
             (st.local, st.synced_at) = (Some(merged_xml), o.now);
             out.conflict = st.found.take();
             let r = boards_round(local, &mut original, kind, &merged, &tokens, &mut st, o, &mut out);
@@ -1271,9 +1306,17 @@ fn sync_doc_in(feishu: &dyn FeishuDoc, local: &dyn LocalDoc, keep: &dyn Keep, do
                 let after_t = read_tagged(&after.xml).ok();
                 // New boards: the whiteboards Feishu made for them.
                 if let Some(t) = &after_t && o.boards.is_some() { new_whiteboards(&mut made, t, &merged, &mut tokens) }
-                let same = after_t.is_some_and(|t| sizeless(&t.doc) == sizeless(&made.tagged().doc));
+                let mut same = after_t.as_ref().is_some_and(|t| sizeless(&t.doc) == sizeless(&made.tagged().doc));
+                // Feishu hosts an image put in again anew (another token, its size its own): the
+                // same document but for those, and the new tokens the same files here. Else the
+                // next round would take them for images changed on Feishu.
+                if !same && let Some(t) = &after_t && let Some(pairs) = rehosted(&made.tagged().doc, &t.doc) {
+                    for (old, new) in pairs { if let Some(path) = table.get(&old).cloned() { table.insert(new, path); } }
+                    same = true;
+                }
                 let (revision, xml) = if same { (after.revision, after.xml) } else { (fetched.revision, made.xml()) };
                 st.base = Some(Base { revision, xml, assets: table.clone() });
+                st.fresh = false;
                 (st.local, st.synced_at) = (sent.then_some(merged_xml), o.now);
                 out.conflict = st.found.take();
                 let r = boards_round(local, &mut original, kind, &merged, &tokens, &mut st, o, &mut out);
@@ -1734,13 +1777,13 @@ fn sync_page(docs: &dyn FeishuDoc, pages: &dyn Pages, dir: &StateDir, obj: &str,
 fn relink(pages: &dyn Pages, dir: &StateDir, map: &PageMap, p: &Page, obj: &str) -> Result<bool> {
     let Some(bytes) = pages.read(&p.id)? else { return Ok(false) };
     let kind = Kind::of_name(&p.path);
-    let Ok(mut d) = read_local(&bytes, kind) else { return Ok(false) };
+    let Ok(mut d) = read_local(&bytes, kind, &p.path) else { return Ok(false) };
     let before = serialize(&d);
     map.bring_in(&p.path, &mut d);
     if serialize(&d) == before { return Ok(false) }
     pages.write(&p.id, merge_file::write_doc(&d, &String::from_utf8_lossy(&bytes), kind).as_bytes())?;
     let mut st = dir.doc(obj)?;
-    if st.local.is_some() && let Some(now) = pages.read(&p.id)? { st.local = read_local(&now, kind).ok().map(|d| serialize(&d)) }
+    if st.local.is_some() && let Some(now) = pages.read(&p.id)? { st.local = read_local(&now, kind, &p.path).ok().map(|d| serialize(&d)) }
     dir.save_doc(&st)?;
     Ok(true)
 }
@@ -1784,6 +1827,7 @@ fn push_new(tree: &dyn FeishuTree, docs: &dyn FeishuDoc, pages: &dyn Pages, dir:
     let node = if pages.read(&p.id)?.is_none() { tree.make_folder(root, parent, &p.title)? } else { tree.create(root, parent, &p.title)? };
     pages.set_link(&p.id, Some(&link_of(&node)))?;
     dir.forget_doc(&node.obj)?;
+    if pages.read(&p.id)?.is_some() { let mut s = dir.doc(&node.obj)?; s.fresh = true; dir.save_doc(&s)? }
     let d = if pages.read(&p.id)?.is_some() { sync_page(docs, pages, dir, &node.obj, p, o, round)? } else { DocOutcome::default() };
     add_tally(&mut out.tables, d.tables.clone());
     Ok((node, d))

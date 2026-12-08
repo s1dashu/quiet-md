@@ -46,6 +46,30 @@ fn attr(e: &BytesStart, name: &str) -> Option<String> {
 }
 
 /// The text of `xml`'s `<title>`, if it has one.
+/// One `docs_ai` command takes at most 5,000 blocks (12320002 DOC_OPERATION_BLOCK_LIMIT): `xml`'s
+/// top-level elements in runs of at most [`PIECE`] tags (every tag counted, inline ones too, so a
+/// run is never over); a single element bigger than that stays whole.
+pub fn pieces(xml: &str) -> Vec<&str> {
+    let b = xml.as_bytes();
+    let (mut out, mut start, mut depth, mut tags, mut i) = (vec![], 0usize, 0i32, 0usize, 0usize);
+    while i < b.len() {
+        if b[i] != b'<' { i += 1; continue }
+        let end = match xml[i..].find('>') { Some(e) => i + e, None => break };
+        let tag = &xml[i + 1..end];
+        if tag.starts_with('/') { depth -= 1 }
+        else if !tag.starts_with('!') && !tag.starts_with('?') {
+            if depth == 0 && tags >= PIECE && i > start { out.push(xml[start..i].trim()); start = i; tags = 0 }
+            tags += 1;
+            if !tag.ends_with('/') { depth += 1 }
+        }
+        i = end + 1;
+    }
+    let last = xml[start..].trim();
+    if !last.is_empty() || out.is_empty() { out.push(last) }
+    out
+}
+pub const PIECE: usize = 3000;
+
 pub fn title_of(xml: &str) -> Option<String> {
     let mut r = Reader::from_str(xml);
     let (mut inside, mut t) = (false, String::new());
@@ -219,10 +243,12 @@ pub fn style_request(block: &str, attrs: &[(String, String)]) -> Result<Value> {
 }
 
 /// docx v1 `batch_update` requests for the text and attribute ops, with their warnings; None for other ops.
-fn v1_request(op: &Op) -> Option<Result<(String, Value, Vec<String>)>> {
+pub(super) fn v1_request(op: &Op) -> Option<Result<(String, Value, Vec<String>)>> {
     match op {
         Op::EditText { block, xml } => {
-            let (els, warn) = inline_elements(xml);
+            let (mut els, warn) = inline_elements(xml);
+            // a text cleared: Feishu wants at least one element (99992402), an empty run clears it
+            if els.is_empty() { els.push(json!({ "text_run": { "content": "" } })) }
             Some(Ok((block.clone(), json!({ "block_id": block, "update_text_elements": { "elements": els } }), warn)))
         }
         Op::SetAttrs { block, attrs } => Some(style_request(block, attrs).map(|r| (block.clone(), r, vec![]))),
@@ -469,14 +495,29 @@ impl DocsAi {
         if first == last { json!({ "block_id": first }) } else { json!({ "start_block_id": first, "end_block_id": last }) }
     }
 
+    /// `xml` in after block `id`, in [`pieces`] when it is more than one command takes: each after
+    /// `id` again, last first, so they end in order (at the end, `-1`, first first).
+    fn insert_after(&self, doc: &str, id: &str, xml: &str) -> Result<(Revision, Vec<String>)> {
+        let mut ps = pieces(xml);
+        if id != "-1" { ps.reverse() }
+        let mut r = (0, vec![]);
+        for p in ps { let (rev, w) = self.put(doc, json!({ "command": "block_insert_after", "block_id": id, "content": p }))?; r.0 = rev; r.1.extend(w) }
+        Ok(r)
+    }
+
     fn command(&self, doc: &str, op: &Op, seq: &Seq) -> Result<(Revision, Vec<String>)> {
         let with = |mut v: Value, extra: Value| { if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) { m.extend(e.clone()) } v };
         match op {
             Op::Insert { at, xml } => {
                 let (id, ph) = self.anchor(doc, at, seq)?;
-                let r = self.put(doc, json!({ "command": "block_insert_after", "block_id": id, "content": xml }))?;
+                let r = self.insert_after(doc, &id, xml)?;
                 if let Some(ph) = ph { return self.put(doc, json!({ "command": "block_delete", "block_id": ph })).map(|(rev, _)| (rev, r.1)) }
                 Ok(r)
+            }
+            // Over Feishu's blocks-per-command limit: the new blocks after the old, then the old gone.
+            Op::Replace { first, last, xml } if pieces(xml).len() > 1 => {
+                let r = self.insert_after(doc, last, xml)?;
+                self.put(doc, with(json!({ "command": "block_delete" }), Self::range(first, last))).map(|(rev, _)| (rev, r.1))
             }
             Op::Replace { first, last, xml } => self.put(doc, with(json!({ "command": "block_replace", "content": xml }), Self::range(first, last))),
             Op::Delete { first, last } => self.put(doc, with(json!({ "command": "block_delete" }), Self::range(first, last))),

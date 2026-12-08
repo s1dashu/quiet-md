@@ -342,6 +342,11 @@ fn recorded_cells_read_alike_from_search_and_list() {
     assert!(matches!(up("人", json!(["谁"])), Err(Some(_))));
     assert_eq!(up("状态", json!(["完成"])), Ok(json!("完成")));
     assert_eq!(up("链接", json!("https://a.b")), Ok(json!({ "text": "https://a.b", "link": "https://a.b" })));
+    // what was written comes back, not Feishu's tidied address
+    let lf = fields.iter().find(|f| f.field_name == "链接").unwrap();
+    for (sent, tidied) in [("//a.b/)", "http:////a.b/)"), ("http://a.b/ ", "http://a.b/")] {
+        assert_eq!(cell_in(lf, FieldType::Url, &json!({ "text": sent, "link": tidied, "type": "url" }), &mut Ids), json!(sent));
+    }
     assert_eq!(up("关联", json!([3])), Ok(json!(["rec3"])));
     assert_eq!(up("附件", json!([{ "path": ".assets/boxA", "name": "a.png" }])), Ok(json!([{ "file_token": "boxA" }])));
     assert_eq!(up("建者", json!("x")), Err(None));
@@ -360,7 +365,7 @@ fn local_fields_go_up_and_come_back_the_same() {
         fb.push(b);
     }
     // number formats both ways
-    for (p, style, fmt) in [(Some(2), crate::table::NumberStyle::Plain, "0.00"), (Some(0), crate::table::NumberStyle::Thousands, "1,000"), (Some(1), crate::table::NumberStyle::Percent, "0.0%")] {
+    for (p, style, fmt) in [(Some(2), crate::table::NumberStyle::Plain, "0.00"), (Some(0), crate::table::NumberStyle::Thousands, "1,000"), (Some(2), crate::table::NumberStyle::Percent, "0.00%"), (Some(0), crate::table::NumberStyle::Percent, "%")] {
         let f = Field { id: 1, name: "n".into(), ty: FieldType::Number, opts: FieldOpts { precision: p, style, ..Default::default() }, desc: String::new() };
         let b = field_out(&f, &base, t, "", &NoNames).unwrap();
         assert_eq!(b.property["formatter"], fmt);
@@ -874,6 +879,22 @@ fn the_blank_table_feishu_made_is_taken_over() {
     assert_eq!(t.views[0].view_name, "表格视图");
     assert_eq!(b.tables.len(), 1);
     agree(&fb, &b, &st);
+    let w = fb.writes();
+    sync(&fb, &mut b, &mut st);
+    assert_eq!(fb.writes(), w);
+}
+
+#[test]
+fn a_table_of_the_same_name_already_on_feishu_shares_its_first_view() {
+    // a round made it (or took it over) and broke off before keeping that: met again by its name
+    let fb = FakeBase::default();
+    fb.create_table("app", "任务", &[BField { field_name: "标题".into(), ty: ty::TEXT, ..Default::default() }]).unwrap();
+    let mut b = sample();
+    let views = b.tables[0].views.len();
+    let mut st = BaseState::new("app");
+    sync(&fb, &mut b, &mut st);
+    assert_eq!(b.tables[0].views.len(), views, "no view of Feishu's comes down as another");
+    assert_eq!(fb.table_named("任务").views.len(), views, "nor one of these goes up as another");
     let w = fb.writes();
     sync(&fb, &mut b, &mut st);
     assert_eq!(fb.writes(), w);

@@ -3,7 +3,7 @@
 
 use super::api::{Api, Call, Class, Clock, Fixed, Limiter, Tokens, error_of};
 use super::auth::{self, App, Grant, MemorySecrets, Poll, Refresher, Registration, Secrets, Session};
-use super::doc::{DocsAi, DocxV1, Upload, block_ids, mark_uploads, body_of, inline_elements, style_request, title_of};
+use super::doc::{DocsAi, pieces, PIECE, DocxV1, Upload, block_ids, mark_uploads, body_of, inline_elements, style_request, title_of};
 use super::events::{Frame, Kind, Poller, enable_url, parse_event};
 use super::media::{Media, adler32};
 use super::tree::Tree;
@@ -806,4 +806,23 @@ fn signing_out_keeps_which_app_quiet_made_so_connecting_again_reuses_it() {
     assert_eq!(home.registered(Brand::Feishu).as_deref(), Some("cli_x"));
     assert_eq!(home.registered(Brand::Lark), None);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_document_over_feishus_blocks_per_command_goes_in_pieces_in_order() {
+    let one = "<p>甲<b>乙</b></p>";
+    assert_eq!(pieces(one), vec![one]);
+    let big: String = (0..PIECE * 2).map(|i| format!("<ul><li>{i}</li></ul>\n")).collect();
+    let ps = pieces(&big);
+    assert!(ps.len() >= 4 && ps.iter().all(|p| p.matches('<').count() / 2 <= PIECE), "{}", ps.len());
+    assert_eq!(ps.concat().replace('\n', ""), big.replace('\n', ""));
+    assert!(ps[0].starts_with("<ul><li>0</li>") && ps.last().unwrap().ends_with("</ul>"));
+    let img = format!("<p>a</p>{}<img src=\"x\"/>", "<p>b</p>".repeat(PIECE));
+    assert!(pieces(&img).last().unwrap().ends_with("<img src=\"x\"/>"));
+}
+
+#[test]
+fn a_cleared_text_goes_as_one_empty_run() {
+    let (_, req, _) = super::doc::v1_request(&Op::EditText { block: "b1".into(), xml: String::new() }).unwrap().unwrap();
+    assert_eq!(req["update_text_elements"]["elements"], json!([{ "text_run": { "content": "" } }]));
 }

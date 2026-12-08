@@ -354,3 +354,24 @@ fn boards_and_data_tables_are_not_listed_as_lost() {
     assert!(!l.contains(&Loss::Board) && !l.contains(&Loss::DataTable), "{l:?}");
     assert!(down(&all).1.contains(&Loss::Board));
 }
+
+#[test]
+fn what_feishu_keeps_not_of_a_file_or_table_stays_as_the_file_has_it() {
+    let local = doc(concat!(
+        "<p>前</p>",
+        "<img src=\".assets/a.jpg\" width=\"690\" crop=\"0.25,0.1,0.75,0.9\" caption=\"图下说明\" align=\"center\"/>",
+        "<figure view-type=\"Preview\"><source path=\".assets/n.md\" name=\"n.md\"/></figure>",
+        "<table><tbody><tr><th><p>行</p></th><td><p>一</p></td></tr><tr><th><p>列</p></th><td><p>二</p></td></tr></tbody></table>",
+    ));
+    // as it comes back from Feishu (files by their paths here): its size, no caption, a card, no header column
+    let theirs = doc(concat!(
+        "<p>前</p>",
+        "<img src=\".assets/a.jpg\" width=\"2000\" height=\"400\" align=\"center\"/>",
+        "<figure view-type=\"Card\"><source path=\".assets/n.md\" name=\"n.md\"/></figure>",
+        "<table><tbody><tr><td><p>行</p></td><td><p>一</p></td></tr><tr><td><p>列</p></td><td><p>二</p></td></tr></tbody></table>",
+    ));
+    assert_eq!(serialize(&lift(&theirs, &local)), serialize(&local));
+    // a different picture there is Feishu's
+    let other = doc("<p>前</p><img src=\".assets/b.jpg\" width=\"2000\" height=\"400\"/>");
+    assert!(serialize(&lift(&other, &local)).contains("b.jpg"));
+}

@@ -935,8 +935,19 @@ pub fn save_feishu_connection_at(root: &Path, folder: Option<&str>, c: Option<&c
 
 /// The device each item of top-level folder `root` first appeared on (the one that stamped its
 /// `created`): only that device makes its Feishu node (feishu-sync.md §4.6).
-pub fn origins(root: &Path) -> HashMap<String, String> {
-    load(root, &device().id, &mut vec![]).items.iter().filter_map(|(id, f)| Some((id.clone(), f.get("created")?.dev.clone()))).collect()
+/// Which device makes each page's Feishu node (feishu-sync §4.6): the one it first appeared on,
+/// unless that device has never synced with Feishu here (a phone, a build without Feishu: it never
+/// would), then the device that connected the folder. One maker per page, so no page is made twice.
+/// A device has synced when it last wrote some page's `feishu` field or the folder's connection.
+pub fn origins(root: &Path) -> HashMap<String, String> { makers(&load(root, &device().id, &mut vec![])) }
+
+pub(super) fn makers(m: &Merged) -> HashMap<String, String> {
+    let linker = m.items.get(FOLDER_ITEM).and_then(|f| f.get("feishu")).filter(|w| !w.v.is_null()).map(|w| w.dev.clone());
+    let syncers: std::collections::HashSet<&str> = m.items.values().filter_map(|f| f.get("feishu")).map(|w| w.dev.as_str()).collect();
+    m.items.iter().filter_map(|(id, f)| {
+        let made = &f.get("created")?.dev;
+        Some((id.clone(), match &linker { Some(l) if !syncers.contains(made.as_str()) => l.clone(), _ => made.clone() }))
+    }).collect()
 }
 
 /// This computer's id, made once and kept with its other local data; the

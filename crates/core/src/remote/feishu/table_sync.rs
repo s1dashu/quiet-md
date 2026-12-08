@@ -343,7 +343,11 @@ fn round(fb: &dyn FeishuBase, assets: Option<&dyn LocalAssets>, base: &mut Base,
                 id
             }
         };
-        st.tables.push(TableLink { local, remote: t.table_id.clone(), name: t.name.clone(), revision: -1, ..Default::default() });
+        let mut link = TableLink { local, remote: t.table_id.clone(), name: t.name.clone(), revision: -1, ..Default::default() };
+        // a local table of its name (a round that made or took it over and broke off before keeping
+        // that): their first views are the same view too, not one more on each side
+        if unlinked.is_some() && let Some(lt) = base.table(local).cloned() { link_default_view(fb, &app, &lt, &mut link)? }
+        st.tables.push(link);
     }
     if push {
         for t in base.tables.clone() {

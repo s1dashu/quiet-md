@@ -2088,3 +2088,60 @@ fn the_list_before_connecting_leaves_out_what_points_at_the_folders_pages() {
     let d = parse(&format!("<title>甲</title>\n<p>{} <a href=\"丁.xml\">丁</a> <a href=\"图.png\">图</a></p>\n", cite("p999", "别的"))).unwrap();
     assert_eq!(folder_losses(&d, "甲.xml", &pages), [lens::Loss::Links, lens::Loss::DocLinks]);
 }
+
+#[test]
+fn a_markdown_file_keeps_its_name_as_feishus_title_round_after_round() {
+    let f = FakeFeishu::new();
+    // tree.create makes the node with the page's name as its title
+    let doc = f.add_doc("<title>笔记</title>");
+    let (l, k) = (MemDoc::default(), MemKeep::default());
+    *l.0.borrow_mut() = Some("一\n\n二\n".as_bytes().to_vec());
+    let o = DocOptions { path: "资料/笔记.md", ..opts() };
+    sync_doc(&f, &l, &k, &doc, &o).unwrap();
+    let after_first = f.writes();
+    sync_doc(&f, &l, &k, &doc, &o).unwrap();
+    assert_eq!(f.document(&doc).unwrap().title.plain_text(), "笔记", "never cleared");
+    assert_eq!(f.writes(), after_first, "nothing changed, nothing sent");
+    let text = String::from_utf8(l.0.borrow().clone().unwrap()).unwrap();
+    assert!(text.contains('一') && text.contains('二') && !text.contains("笔记"), "the file holds no title: {text}");
+}
+
+#[test]
+fn a_first_write_that_broke_off_is_finished_from_the_file_and_nothing_comes_back() {
+    let f = FakeFeishu::new();
+    // what landed of the first write, as Feishu holds it (not quite what was sent)
+    let doc = f.add_doc("<title>笔记</title><p>一（飞书的样子）</p>");
+    let (l, k) = (MemDoc::default(), MemKeep::default());
+    l.set_xml(&paragraphs("笔记", &["一", "二"]));
+    let before = xml(&l.doc());
+    let mut s = DocState::new(&doc);
+    s.fresh = true;
+    k.save_doc(&s).unwrap();
+    sync(&f, &l, &k, &doc).unwrap();
+    assert_eq!(xml(&l.doc()), before, "the file is as it was");
+    assert_eq!(xml(&f.document(&doc).unwrap()), before, "Feishu has the file");
+    assert!(!k.state(&doc).fresh && k.state(&doc).base.is_some(), "settled");
+}
+
+#[test]
+fn a_picture_feishu_hosts_anew_when_put_in_again_stays_the_same_file_here() {
+    let (f, l, k, doc) = linked(&["一", "二"]);
+    let a = MemAssets::default();
+    a.files.borrow_mut().insert(".assets/p.png".into(), PNG.to_vec());
+    edit_local(&l, |d| d.blocks.insert(1, parse_blocks("<img src=\".assets/p.png\" width=\"200\" caption=\"说明\"/>").unwrap().remove(0)));
+    sync_with(&f, &a, &l, &k, &doc);
+    f.rehost_images(true);
+    // changed here: the block goes again with the token Feishu gave, and Feishu gives another
+    edit_local(&l, |d| if let BlockKind::Image { width, .. } = &mut d.blocks[1].kind { *width = Some(300.0) });
+    let mine = xml(&l.doc());
+    sync_with(&f, &a, &l, &k, &doc);
+    let t = media_of(&f.document(&doc).unwrap())[0].2.clone();
+    assert_eq!(k.state(&doc).base.unwrap().assets.get(&t).map(String::as_str), Some(".assets/p.png"), "the new token is the same file");
+    a.files.borrow_mut().clear();
+    for _ in 0..2 {
+        let o = sync_with(&f, &a, &l, &k, &doc);
+        assert!(!o.wrote, "{o:?}");
+        assert_eq!(xml(&l.doc()), mine, "the file is as it was");
+        assert!(a.files.borrow().is_empty(), "nothing downloaded");
+    }
+}

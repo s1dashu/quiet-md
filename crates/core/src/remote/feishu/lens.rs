@@ -272,6 +272,9 @@ impl Cx<'_> {
                 if t.caption.take().is_some() { self.lose(Loss::TableCaption) }
                 // 自动换行 is how this side draws a column: Feishu's cells always wrap, nothing to report
                 t.nowrap.clear();
+                // Feishu's XML keeps one header row and no header column (it reads them back as plain
+                // cells, so sending them would change the table every round); lifting puts them back
+                (t.header_rows, t.header_col) = (t.header_rows.min(1), false);
                 let mut rows = std::mem::take(&mut t.rows);
                 for cell in rows.iter_mut().flatten().filter(|c| !c.is_covered()) {
                     cell.bg = self.colour(Palette::Cell, cell.bg.as_ref()).map(|c| ColorName(c.into()));
@@ -624,6 +627,9 @@ impl Cx<'_> {
         if std::mem::discriminant(&f.kind) != std::mem::discriminant(&l.kind) { return false }
         match (&f.kind, &l.kind) {
             (BlockKind::Table(a), BlockKind::Table(b)) => a.rows.len() == b.rows.len() && a.ncols() == b.ncols(),
+            // the same file: what Feishu doesn't keep of it (a caption, the size shown) differs
+            (BlockKind::Image { src: a, .. }, BlockKind::Image { src: b, .. }) => a == b,
+            (BlockKind::File(a), BlockKind::File(b)) => a.src == b.src,
             (BlockKind::Quote | BlockKind::Callout { .. } | BlockKind::Grid | BlockKind::Column { .. }, _) => true,
             _ if f.kind.has_text() => similar(&f.text.plain_text(), &l.text.plain_text()) >= 0.5 || !f.children.is_empty() && !l.children.is_empty(),
             _ => false,
@@ -646,9 +652,17 @@ impl Cx<'_> {
                 if *lang == crate::lang::PLAIN && !enums::language_ok(&crate::lang::to_token(ll)) { *lang = ll.clone() }
                 *show_code = *ls;
             }
-            (BlockKind::Image { src, crop, .. }, BlockKind::Image { src: ls, crop: lc, .. }) if src == ls => *crop = *lc,
+            // Feishu shows an image at its own size and keeps no caption or crop: the file's stay
+            (BlockKind::Image { src, crop, caption, width, height, .. }, BlockKind::Image { src: ls, crop: lc, caption: lcap, width: lw, height: lh, .. }) if src == ls => {
+                (*crop, *width, *height) = (*lc, *lw, *lh);
+                if caption.as_deref().is_none_or(str::is_empty) { *caption = lcap.clone() }
+            }
+            (BlockKind::File(f), BlockKind::File(lf)) if f.src == lf.src => f.view = lf.view,
             (BlockKind::Table(t), BlockKind::Table(lt)) => {
                 t.caption = lt.caption.clone();
+                // header rows and column as the file has them where Feishu's table shows none
+                if t.header_rows == lt.header_rows.min(1) { t.header_rows = lt.header_rows }
+                t.header_col |= lt.header_col;
                 for (r, row) in t.rows.iter_mut().enumerate() {
                     for (c, cell) in row.iter_mut().enumerate() {
                         let lc = &lt.rows[r][c];

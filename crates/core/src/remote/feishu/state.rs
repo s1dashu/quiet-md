@@ -56,6 +56,11 @@ pub struct DocState {
     /// node yet): the document goes again once one of them has its node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmapped: Vec<String>,
+    /// Feishu's document was made here for the page and no round has settled it yet: what it holds
+    /// is (some of) this device's own first write, never someone's edit, so the file goes as it is
+    /// and nothing of Feishu's copy (images as Feishu stores them, what the lens can't hold) comes back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
 }
 
 /// A board of the document and the Feishu whiteboard it syncs with.

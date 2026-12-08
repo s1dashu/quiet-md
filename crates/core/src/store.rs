@@ -6673,6 +6673,24 @@ mod tests {
     }
 
     #[test]
+    fn a_page_from_a_device_that_never_syncs_with_feishu_is_made_there_by_the_one_that_connected_the_folder() {
+        let lib = Lib::new("meta-makers");
+        let put = |by: &str, id: &str, k: &str, v: serde_json::Value| meta::commit(&lib.0, &dev(by), &Default::default(), vec![(id.into(), k.into(), v)], &mut vec![]).unwrap();
+        let made = serde_json::json!([1, 1]);
+        put("phone", "p1", "created", made.clone());
+        put("mac2", "p2", "created", made.clone());
+        put("mac2", "p2", "feishu", serde_json::json!({ "node": "n2" }));
+        put("mac1", "p3", "created", made.clone());
+        let m = |lib: &Lib| meta::makers(&meta::load(&lib.0, "mac1", &mut vec![]));
+        assert_eq!(m(&lib)["p1"], "phone", "no folder connected yet: where it appeared");
+        put("mac1", meta::FOLDER_ITEM, "feishu", serde_json::json!({ "brand": "feishu" }));
+        let w = m(&lib);
+        assert_eq!(w["p1"], "mac1", "the phone never syncs: the connecting device makes it");
+        assert_eq!(w["p2"], "mac2", "another syncing device keeps its own");
+        assert_eq!(w["p3"], "mac1");
+    }
+
+    #[test]
     fn a_device_file_removed_or_added_is_noticed() {
         let lib = Lib::new("meta-files");
         let mut a = Store::open_as(lib.0.clone(), &library_key(&lib.0), dev("aaaa")).unwrap();

@@ -438,7 +438,9 @@ fn number_fmt(o: &FieldOpts) -> Option<String> {
         (NumberStyle::Plain, None) => None,
         (NumberStyle::Plain, Some(p)) => Some(format!("0{}", digits(p))),
         (NumberStyle::Thousands, p) => Some(format!("1,000{}", digits(p.unwrap_or(0)))),
-        (NumberStyle::Percent, p) => Some(format!("0{}%", digits(p.unwrap_or(0)))),
+        // a number field takes only these two (0%, 0.0% … are refused: 1254001, tried 2026-12-08)
+        (NumberStyle::Percent, None | Some(0)) => Some("%".into()),
+        (NumberStyle::Percent, Some(_)) => Some("0.00%".into()),
     }
 }
 
@@ -704,6 +706,14 @@ fn names_of(v: &Json) -> Vec<String> {
 fn round(n: f64) -> Json { if n.is_finite() { json!(n) } else { Json::Null } }
 
 /// Feishu's cell `v` of field `f` in the canonical form of the local field it comes down as.
+/// A URL cell's address: the `link`, but the `text` as written when `link` is only Feishu's tidied
+/// copy of it (spaces trimmed, `http://` put in front), which would otherwise come back as an edit.
+fn url_in(text: &str, link: &str) -> String {
+    let t = text.trim();
+    let tidied = if t.contains("://") { t.to_string() } else { format!("http://{t}") };
+    if link.is_empty() || !text.is_empty() && tidied == link { text.to_string() } else { link.to_string() }
+}
+
 pub fn cell_in(f: &BField, local: FieldType, v: &Json, cx: &mut dyn Cells) -> Canon {
     if v.is_null() { return Json::Null }
     let c = match (f.ty, local) {
@@ -721,7 +731,7 @@ pub fn cell_in(f: &BField, local: FieldType, v: &Json, cx: &mut dyn Cells) -> Ca
         (ty::SINGLE | ty::MULTI, FieldType::SingleSelect | FieldType::MultiSelect) => Json::Array(names_of(v).into_iter().map(Json::String).collect()),
         (_, FieldType::Checkbox) => Json::Bool(v.as_bool().unwrap_or_else(|| text_of(v) == "true")),
         (ty::DATE | ty::CREATED_TIME | ty::MODIFIED_TIME, FieldType::Date | FieldType::CreatedTime | FieldType::ModifiedTime) => match number_of(v) { Some(ms) => json!(ms as i64 + cx.offset_ms()), None => Json::Null },
-        (ty::URL, FieldType::Url) => Json::String(match v { Json::Object(m) => m.get("link").map(text_of).filter(|l| !l.is_empty()).unwrap_or_else(|| text_of(v)), _ => text_of(v) }),
+        (ty::URL, FieldType::Url) => Json::String(match v { Json::Object(m) => url_in(&m.get("text").map(text_of).unwrap_or_default(), &m.get("link").map(text_of).unwrap_or_default()), _ => text_of(v) }),
         (ty::ATTACHMENT, FieldType::Attachment) => Json::Array(v.as_array().into_iter().flatten().filter_map(|a| {
             let (token, name) = (s(a, "file_token"), s(a, "name"));
             cx.file_in(&token, &name).map(|path| json!({ "path": path, "name": name }))

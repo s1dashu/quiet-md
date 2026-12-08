@@ -59,6 +59,8 @@ struct Inner {
     /// node lifted by its parent's delete meanwhile stays (its own delete is lost).
     slow_deletes: bool,
     pending: Vec<String>,
+    /// An image put in with a token Feishu has gets a token of its own (as Feishu does).
+    rehost: bool,
     /// Writes that landed, calls made.
     writes: usize,
     calls: usize,
@@ -117,11 +119,22 @@ impl Inner {
     /// `ops` done to `doc`, whole or not at all.
     fn land(&mut self, doc: &str, ops: &[Op]) -> Result<Applied> {
         let mut next = self.next;
-        let d = self.doc(doc)?;
-        let mut live = d.live.clone();
+        let mut live = self.doc(doc)?.live.clone();
         let made = live.apply(ops, &mut || { next += 1; format!("doxcn{next:06}") })?;
         let uploads = live.empty_uploads().into_iter().map(|(id, n)| (n, id)).collect();
         boards_made(&mut live.nodes, &mut next);
+        if self.rehost {
+            for id in made.iter().flatten() {
+                let Some(b) = live.block(id) else { continue };
+                let BlockKind::Image { src, width, .. } = &mut b.kind else { continue };
+                if src.is_empty() { continue }
+                next += 1;
+                let new = format!("img{next:06}");
+                if let Some(m) = self.media.get(src.as_str()).cloned() { self.media.insert(new.clone(), m); }
+                (*src, *width) = (new, Some(1020.0));
+            }
+        }
+        let d = self.doc(doc)?;
         d.live = live;
         d.revision += ops.len().max(1) as Revision;
         let (revision, title, node) = (d.revision, d.live.head.title.plain_text(), d.node.clone());
@@ -213,6 +226,7 @@ impl FakeFeishu {
     pub fn fail_writes(&self, n: usize) { self.inner().fail = n }
     /// Feishu's bare API: writes against an older revision are taken over whatever is there.
     pub fn set_raw(&self, raw: bool) { self.inner().raw = raw }
+    pub fn rehost_images(&self, on: bool) { self.inner().rehost = on }
     /// Someone else's `ops` on `doc` land right after the next write's revision check.
     pub fn race(&self, doc: &str, ops: Vec<Op>) { self.inner().race.push((doc.into(), ops)) }
     /// Someone else's `ops` on `doc` land just before the next write, which is then refused.

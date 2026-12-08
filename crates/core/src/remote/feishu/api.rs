@@ -266,7 +266,15 @@ impl Api {
             };
             let started = std::time::Instant::now();
             let got = self.http.send(Request { method: c.method.into(), url: self.url(c), headers, body });
-            if trace() { eprintln!("feishu-trace {} {} {} {}ms", c.method, c.path, got.as_ref().map_or_else(|e| format!("error: {e}"), |r| format!("{} {}", r.status, code_of(&r.body).0)), started.elapsed().as_millis()) }
+            if trace() {
+                eprintln!("feishu-trace {} {} {} {}ms", c.method, c.path, got.as_ref().map_or_else(|e| format!("error: {e}"), |r| format!("{} {}", r.status, code_of(&r.body).0)), started.elapsed().as_millis());
+                // What was sent and what came back, for an answer that's an error (never the token).
+                if let Ok(r) = &got && code_of(&r.body).0 != 0 {
+                    let cut = |b: &[u8]| { let t = String::from_utf8_lossy(b); t.chars().take(4000).collect::<String>() };
+                    if let Body::Json(v) = &c.body { eprintln!("feishu-trace   sent {}", cut(&serde_json::to_vec(v).unwrap_or_default())) }
+                    eprintln!("feishu-trace   got {}", cut(&r.body));
+                }
+            }
             let (err, resp) = match got {
                 Ok(r) => match error_of(&r, self.clock.unix()) { None => return Ok(r), Some(e) => (e, Some(r)) },
                 Err(e) => (e, None),
