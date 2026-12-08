@@ -373,6 +373,9 @@ pub enum Confirm {
     ClearHistory(String, String, u64),
     /// 管理空间's 永久删除 for a folder removed from the cloud (library id, name).
     PurgeLibrary(String, String),
+    /// A folder's 版本历史 → 恢复到此版本 for the change selected there (`history_folder`).
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    RestoreFolder,
     /// The web client's session ended (signed out elsewhere, run out, the account deleted) with
     /// these files not in the cloud: 重新登录 / 下载这些文件 / 清除 this browser's copies.
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]

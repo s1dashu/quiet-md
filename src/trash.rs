@@ -467,6 +467,10 @@ impl Workspace {
             Confirm::EmptyTrashOf(key, _, _) => self.empty_trash_of(&key, cx),
             Confirm::ClearHistory(lib, _, _) => crate::cloud::Cloud::clear_history(&lib, cx),
             Confirm::PurgeLibrary(lib, _) => crate::cloud::Cloud::purge_library(&lib, cx),
+            #[cfg(not(target_family = "wasm"))]
+            Confirm::RestoreFolder => self.restore_folder(window, cx),
+            #[cfg(target_family = "wasm")]
+            Confirm::RestoreFolder => {}
             Confirm::RemoveUnused(root, files) => self.remove_unused_assets(root, files, cx),
             Confirm::Refs { show, no_ask } => {
                 if no_ask {
@@ -601,6 +605,12 @@ impl Workspace {
                 crate::localized_format!("云端会只保留这个文件夹现在的文件，旧版本和删掉的文件（{}）会立即删除，无法找回；各设备上的文件不受影响。", "The cloud keeps only the folder’s files as they are now; older versions and deleted files ({}) are removed at once and can’t be restored. Files on your devices are not affected.", crate::cloud::ui::size(*bytes)),
                 crate::settings::tr("清除历史版本", "Clear History"),
                 true,
+            ),
+            Confirm::RestoreFolder => (
+                crate::settings::tr("恢复到此版本？", "Restore this version?").to_string(),
+                crate::settings::tr("改过的文件会回到那时的样子，之后新建的文件会留着。这次恢复会记成一次新的改动，可以撤回。", "Changed files go back to how they were. Files made since stay. The restore is kept as a new change you can undo.").to_string(),
+                crate::settings::tr("恢复到此版本", "Restore this version"),
+                false,
             ),
             Confirm::PurgeLibrary(_, name) => (
                 crate::localized_format!("永久删除「{}」？", "Delete “{}” permanently?", name),
