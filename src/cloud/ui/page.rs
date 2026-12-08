@@ -16,7 +16,8 @@ use gpui::prelude::FluentBuilder;
 
 /// What only this computer adds (`Workspace::local_folders`): each folder's place and its ⋯ by key, and
 /// 添加文件夹 under the list. None on the web and in the 组件库 panel.
-pub struct Local { pub rows: std::collections::HashMap<String, (String, AnyElement)>, pub add: AnyElement, pub drives: std::collections::HashMap<String, String> }
+/// `under`: what goes under a folder's row (its Git mirror's line or form, `mirror_settings`).
+pub struct Local { pub rows: std::collections::HashMap<String, (String, AnyElement)>, pub add: AnyElement, pub drives: std::collections::HashMap<String, String>, pub under: std::collections::HashMap<String, AnyElement> }
 
 /// A sync service by the name people know it (`store::sync_drive`'s ids).
 pub fn drive_name(id: &str) -> String {
@@ -237,10 +238,10 @@ fn phone_like() -> bool { crate::cloud::sync_first() }
 pub fn folders(s: &CloudStatus, on: &OnAct, local: Option<Local>) -> Div {
     let signed_in = matches!(s.account, AccountState::SignedIn { .. });
     let quota = s.usage.map(|u| u.quota);
-    let (mut places, add, drives) = local.map_or((Default::default(), None, Default::default()), |l| (l.rows, Some(l.add), l.drives));
+    let (mut places, add, drives, mut under) = local.map_or((Default::default(), None, Default::default(), Default::default()), |l| (l.rows, Some(l.add), l.drives, l.under));
     let mut rows: Vec<AnyElement> = if s.folders.is_empty() {
         vec![div().px(px(geo().item_px)).py(px(geo().item_py)).text_size(px(geo().text)).text_color(color::muted_foreground()).child(if web() { tr("这个浏览器里还没有打开文件夹。", "No folders are open in this browser yet.") } else if phone_like() { tr("这台设备上还没有文件夹。", "There are no folders on this device yet.") } else { tr("这台电脑上还没有文件夹。", "There are no folders on this computer yet.") }).into_any_element()]
-    } else { s.folders.iter().map(|f| folder_row(f, quota, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str)).into_any_element()).collect() };
+    } else { s.folders.iter().map(|f| folder_row(f, quota, signed_in, on, places.remove(&f.key), drives.get(&f.key).map(String::as_str)).children(under.remove(&f.key)).into_any_element()).collect() };
     rows.extend(add);
     group("sync-folders", Some(if web() { tr("在这个浏览器中打开的文件夹", "Folders open in this browser") } else if phone_like() { tr("这台设备上的文件夹", "Folders on this device") } else { tr("这台电脑上的文件夹", "Folders on this computer") }), rows)
 }

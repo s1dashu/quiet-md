@@ -2114,11 +2114,16 @@ impl Workspace {
             if let Some(d) = fdl_core::store::sync_drive(&path) { drives.insert(key.clone(), d); }
             let place = match &error { Some(e) => format!("{} · {}", short(&path), diagnostic(e)), None => short(&path) };
             let mut labels = vec![reveal, tr("检查未使用资源", "Check for Unused Assets")];
+            // A synced folder's history can go to a Git repository too (`mirror_settings`); the desktop only.
+            let mirror = MIRRORS && crate::cloud::Cloud::folder(&key, cx).is_some_and(|f| f.library.as_deref().is_some_and(|l| !l.is_empty()));
+            if mirror { labels.push(tr("镜像到 Git 仓库…", "Mirror to Git…")); }
             if removable { labels.push(tr("移除…", "Remove…")); }
             let (k, n) = (key.clone(), name);
-            let menu = self.action_menu(SharedString::from(format!("folder-more-{key}")), labels, removable.then_some(2), move |w, i, cx| match i {
+            let at = if mirror { 3 } else { 2 };
+            let menu = self.action_menu(SharedString::from(format!("folder-more-{key}")), labels, removable.then_some(at), move |w, i, cx| match i {
                 0 => cx.reveal_path(&path),
                 1 => w.check_unused(path.clone(), cx),
+                2 if mirror => w.open_mirror(&k, cx),
                 _ => { w.confirm = Some(crate::app::Confirm::RemoveFolder(k.clone(), n.clone())); cx.notify(); }
             }, cx);
             (key, (place, menu))
@@ -2126,7 +2131,19 @@ impl Workspace {
         // A new folder is made in the system's own open panel (its 新建文件夹 button), not here.
         let add = row(tr("添加文件夹", "Add a folder"), Some(tr("原位使用电脑上的文件夹，直接编辑里面的文件，显示在侧栏里；要新的文件夹，在选择窗口里新建。", "Uses a folder on your computer where it is, editing its files directly, and shows it in the sidebar; for a new one, make it in the picker.").into()),
             button("open-folder", tr("添加…", "Add…")).on_click(cx.listener(|w, _, window, cx| w.open_folder_dialog(window, cx)))).into_any_element();
-        crate::cloud::ui::page::Local { rows, add, drives }
+        #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+        let under = self.mirror_rows(cx);
+        #[cfg(any(target_family = "wasm", target_os = "ios", target_os = "android"))]
+        let under = Default::default();
+        crate::cloud::ui::page::Local { rows, add, drives, under }
+    }
+
+    /// The folder's ⋯ › 镜像到 Git 仓库…
+    fn open_mirror(&mut self, key: &str, cx: &mut Context<Self>) {
+        #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+        self.open_mirror_form(key, cx);
+        #[cfg(any(target_family = "wasm", target_os = "ios", target_os = "android"))]
+        let _ = (key, cx);
     }
 
     /// #237: the files in `root`'s asset folder no document (the Trash included) mentions; any, and
@@ -3283,3 +3300,6 @@ mod prefs_tests {
         assert_eq!(["", "small", "hidden", "huge"].map(super::title_mode_of), [0, 1, 2, 0]);
     }
 }
+
+/// Settings › Sync offers a synced folder's Git mirror (`mirror_settings`): the desktop only.
+const MIRRORS: bool = cfg!(not(any(target_family = "wasm", target_os = "ios", target_os = "android")));
