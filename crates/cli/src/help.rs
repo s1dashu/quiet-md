@@ -49,7 +49,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
 
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
   quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
-  quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
+  quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|mirror [URL]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
                                          Quiet's cloud sync (`quiet help sync`)
 
   quiet run [FILE|-] [-e CODE]           a JavaScript script, as one transaction
@@ -411,11 +411,19 @@ icon and cover…; front matter the other way) is listed in error confirm;
 --force goes ahead."),
     (&["export"], "quiet export DOC --to FILE.md [--all] [--force]
 quiet export BOARD --to FILE.svg|FILE.excalidraw
+quiet export --git DEST [--in FOLDER]
 
 下载为 → Markdown: 仅文本, or with --all 所有内容 (pictures, files and each
 画板's SVG and .excalidraw in FILE.assets/ beside it). A 画板 exports as SVG or
 Excalidraw. An existing file needs --force. PDF and printing need the app; a
-数据库 exports with `quiet table DOC --as csv`."),
+数据库 exports with `quiet table DOC --as csv`.
+
+--git: the folder and its whole history as a Git repository in DEST (new or
+empty; several folders: one each in DEST/<name>), one commit per version, by
+who wrote it, from which device, at its time: the cloud's history, so the
+folder must sync (`quiet sync on`). Versions whose
+contents are gone (older history thinned) are left out. Run again on the same
+DEST: what is new is added, and files you changed there are left as they are."),
     (&["batch"], "quiet batch [JSON|-]
 
 A JSON list of operations, [{\"op\": NAME, \"args\": {…}}, …] (the names
@@ -479,6 +487,7 @@ Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
 quiet sync devices [--json] | devices sign-out ID
 quiet sync on FOLDER [--join LIBRARY] | off FOLDER | now [FOLDER] [--merge]
 quiet sync list-remote | clone LIBRARY DEST | history DOC | restore DOC VERSION | export DEST
+quiet sync mirror [URL --in FOLDER [--branch B] [--token -]] [--now] [--off] [--force]
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
 (kept in the system keychain), one set of synced folders. `login` opens the
@@ -497,6 +506,16 @@ cloud's libraries, `clone` downloads one into a new or empty DEST and adds it
 to Quiet's folders. `history` lists a document's cloud versions (DOC as
 FOLDER/path or a path on disk), `restore` puts one back (its number or
 commit) as a new edit. `export` downloads every library into DEST.
+`mirror URL --in FOLDER` copies the folder's whole history, one Git commit per
+version, to a Git repository (GitHub, Gitea, any https address) and keeps it
+there: `sync now` pushes what is new, at most every 10 seconds. One way only:
+nothing comes back from it. The folder must sync (its cloud history is what
+goes). The token (one that can write
+the repository) comes from QUIET_MIRROR_TOKEN or stdin with --token - and is
+kept in the system keychain; files over 100 MB stay out on GitHub. Without
+URL it lists the mirrors; --now pushes them now; --off stops (the repository
+stays); --force overwrites a branch something else pushed to, or starts over
+when the folder's history changed (a folder synced with another library).
 `check` says which proxy sync goes through and whether Quiet's server and
 Google's sign-in can be reached. The proxy is HTTPS_PROXY or ALL_PROXY when
 set, else the system's (Windows's and macOS's proxy settings, an automatic
@@ -504,6 +523,7 @@ PAC setup too); each proxy is tried in turn, then a direct connection.
 QUIET_CLOUD_API picks the service (default https://api.quiet.md).
 
   quiet sync on Notes
+  QUIET_MIRROR_TOKEN=github_pat_… quiet sync mirror https://github.com/me/notes --in Notes
   quiet sync history Notes/周报.xml && quiet sync restore Notes/周报.xml 2"),
     (&["open"], "quiet open DOC[#REF] [--dry-run] | quiet open --folder FOLDER | quiet open --trash
 
