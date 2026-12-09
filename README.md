@@ -185,12 +185,12 @@ WeChat users can scan the code below to join our user group. A Discord server is
 
 ## Recent updates
 
+- **0.2.6** (Dec ?): properties get tags, aliases and a date picker; HTML blocks and .mdx files kept as written; drag table rows and columns; better videos and pictures; zoomable Mermaid diagrams; JSON formatting; a default page width; many fixes.
+  - **Properties**: `tag:` and `#tag` search, aliases found by search, `@` and `[[alias]]`; a date picker; sturdier front matter; `quiet props` on the command line.
+  - **Markdown**: HTML blocks and inline tags come back exactly as written; .mdx files open, import and stay intact (#612); merged table cells stay merged (#615).
+  - **Tables, pictures, video**: drag rows and columns by a grip; turn cells into equations; pictures side by side and a default width for new ones; videos show their first frame; pictures from lazy-loading pages paste whole (#607).
+  - **Also**: a comment card's own menu with Delete and undo; Mermaid diagrams open larger (#614); format or compact JSON (#590); a default page width (#585); turn off the versions kept on this computer (#611); bold in fonts without a bold weight; fixes for indented paragraphs (#625), pasted text taken for code (#619) and the sidebar's folder names (#623); a smoother phone app (#620, #624).
 - **0.2.5** (Dec 9): a simpler Settings › Sync, conflicts found and settled in one place, version history with who made each change, and faster sync.
-  - **Sync settings**: each folder shows its status and a Sync or Stop Syncing button instead of a switch; turning sync on asks nothing and joins the cloud folder it already is (⋯ › Separate from the Cloud One… undoes a wrong match); Cloud storage redone, by kind and by folder.
-  - **Conflicts**: "Conflicts · N edits to review" opens the document, or the new Edits to review page to pick Got it, Restore mine or Keep both without opening; the sidebar marks them; `quiet sync conflicts` and `quiet sync resolve`.
-  - **Version history** (synced folders): each cloud version with who made it (you, an agent, the command line, the device); undo one change or an agent's whole round, later edits kept; a folder's own history in its … menu; Mirror to Git… pushes the history to a Git repository; `quiet log`, `diff`, `blame`, `revert --batch`, `restore --at`, `export --git`.
-  - **Faster sync**: a save goes up at once, another device's push arrives with the live notice, and small notes are stored and fetched faster.
-  - **Also**: vivid text highlights in the dark look (Feishu's dark palette); equations typed straight into table cells; the ? beside Cloud storage explains where your space is and what counts; deleting a comment you hadn't finished no longer crashes the app (#622).
 - **0.2.4** (Dec 9): tabs and split panes, comments, spell checking, a document info row, Markdown properties and a masonry view for pictures; a first sync several times faster, sign-in by email code or Apple, and many sync fixes.
 - **0.2.3** (Dec 5): fixes signing in to sync with Google on the desktop, which failed in 0.2.2.
 - **0.2.2** (Dec 5): Sync across devices (beta), Vim mode, pinyin search, justified text and first-line indent, a sort of its own for each folder, full keyboard control, and Mermaid diagrams are back; almost no CPU at rest; Markdown files and Obsidian vaults kept far more faithfully.
