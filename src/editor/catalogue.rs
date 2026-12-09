@@ -31,7 +31,7 @@ const EDITOR_MIN: f32 = 520.;
 const RESPONSE_MAX: f32 = 265.;
 /// Catalogue padding-top; the pin row (PIN_HEIGHT 40) sits below it.
 const CAT_TOP: f32 = 54.;
-const PIN_H: f32 = 40.;
+pub(super) const PIN_H: f32 = 40.;
 /// Item height: a 22px line plus 8px padding-bottom.
 /// 36pt on touch: denser than a 44pt list, a long outline reads at a glance.
 const ROW_H: f32 = if crate::design::touch() { 36. } else { 30. };
@@ -42,7 +42,7 @@ const ACTIVE_LINE: f32 = 90.;
 /// The floating outline's inset from the pane's left edge.
 const FLOAT_X: f32 = 8.;
 /// On the right, the outline keeps clear of the page's scrollbar lane.
-const BAR_LANE: f32 = 12.;
+pub(super) const BAR_LANE: f32 = 12.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum CatMode {
@@ -503,6 +503,13 @@ impl Editor {
         self.core.sel = super::core::Selection::caret(super::core::Pos::new(id, 0));
     }
 
+    pub(super) fn catalogue_top(&self, window: &Window) -> f32 {
+        CAT_TOP + self.core.doc.cover.as_ref().map_or(0., |_| {
+            let at = self.list.logical_scroll_top();
+            if at.item_ix == 0 { (super::cover::cover_height(window) - f32::from(at.offset_in_item)).max(0.) } else { 0. }
+        })
+    }
+
     pub(super) fn render_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.layout.cat;
         self.cat_rect.set(None);
@@ -538,10 +545,7 @@ impl Editor {
             _ => None,
         };
         // Below the cover while it is in view.
-        let top = CAT_TOP + self.core.doc.cover.as_ref().map_or(0., |_| {
-            let at = self.list.logical_scroll_top();
-            if at.item_ix == 0 { (super::cover::cover_height(window) - f32::from(at.offset_in_item)).max(0.) } else { 0. }
-        });
+        let top = self.catalogue_top(window);
         let body = list_w.map(|w| self.catalogue_list(w, f32::from(pane.height) - top - PIN_H - 40., window, cx));
         let edge = px(if floating { FLOAT_X } else { 0. });
         Some(

@@ -28,6 +28,8 @@ pub(crate) mod overlays;
 mod numbering;
 mod proof;
 mod props;
+mod quick_navigation;
+mod quick_navigation_branch;
 mod reading;
 mod scrollbar;
 pub mod reminder;
