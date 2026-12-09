@@ -1372,7 +1372,8 @@ impl Workspace {
                 match z { Zone::Center => w.move_tab(d.tab, p, None, window, cx), z => w.split_pane(p, z, Some(d.tab), window, cx) }
             }))
             .children(shade);
-        div().id(("pane", p)).relative().size_full().min_w_0().min_h_0().flex().flex_col().bg(self.page_color())
+        div().id(("pane", p)).relative().size_full().min_w_0().min_h_0().flex().flex_col()
+            .when(!focused || self.view != View::Doc || !crate::theme::document_glass(), |d| d.bg(self.page_color()))
             // a press anywhere in a pane behind brings it forward first, so what it presses acts on its page
             .when(!focused, |d| d.capture_any_mouse_down(cx.listener(move |w, _, window, cx| {
                 let Some(pi) = w.tabs.pane_ix(p) else { return };
