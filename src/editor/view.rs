@@ -303,6 +303,7 @@ pub struct Editor {
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
+    pub(super) quick_nav: super::quick_navigation::QuickNavigation,
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
     /// The outline's measured width, and the generation and UI font it was measured for.
@@ -660,6 +661,7 @@ impl Editor {
             replace_field,
             page_width,
             layout: Default::default(),
+            quick_nav: super::quick_navigation::QuickNavigation::new(cx),
             cat_pinned: false,
             cat_float: false,
             sub_pages: vec![],

@@ -1243,7 +1243,7 @@ impl Editor {
         self.heading_orders = core::heading_orders(&self.core.doc.blocks);
         let orders = &self.heading_orders;
         #[allow(clippy::too_many_arguments)]
-        fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, lead: f32, seed: u64, items: &mut Vec<Item>, keys: &mut Vec<u64>) {
+        fn rows(list: &[Block], orders: &rustc_hash::FxHashMap<BlockId, String>, path: &mut Vec<usize>, lead: f32, seed: u64, items: &mut Vec<Item>, keys: &mut Vec<u64>, rail: &mut Option<super::quick_navigation::RailIndex>) {
             for (n, (ix, gap)) in visible_with_gaps(list, TOP).into_iter().enumerate() {
                 // A nested column starts 8px below its parent (`children_of`).
                 let gap = gap + if n == 0 { lead } else { 0. };
@@ -1253,15 +1253,19 @@ impl Editor {
                 gap.to_bits().hash(&mut h);
                 path.len().hash(&mut h);
                 hash_block(&list[ix], orders, &mut h);
+                if let Some(rail) = rail { rail.push(&list[ix], items.len()); }
                 items.push(Item::Block { path: path.clone(), gap });
                 keys.push(h.finish());
                 if flattens(&list[ix]) {
-                    rows(&list[ix].children, orders, path, 8., seed, items, keys);
+                    rows(&list[ix].children, orders, path, 8., seed, items, keys, rail);
                 }
                 path.pop();
             }
         }
-        rows(&self.core.doc.blocks, orders, &mut vec![], 0., seed, &mut items, &mut keys);
+        let generation = self.core.generation;
+        let mut rail = self.quick_nav.needs_index(generation).then(super::quick_navigation::RailIndex::default);
+        rows(&self.core.doc.blocks, orders, &mut vec![], 0., seed, &mut items, &mut keys, &mut rail);
+        if let Some(rail) = rail { self.quick_nav.set_index(generation, rail); }
         items.push(Item::Below);
         keys.push(links);
         for (id, nonce) in nonces {
@@ -1832,6 +1836,7 @@ impl Editor {
         self.touch_frame(focused, window, cx);
         self.below_h = self.below_height();
         self.sync_items(focused, super::cover::cover_height(window));
+        let quick_navigation = self.render_quick_navigation(window, cx);
         self.sync_lit(window);
         let generation = self.core.generation;
         let (units, eqnos) = match self.frame.generation == Some(generation) {
@@ -2049,7 +2054,8 @@ impl Editor {
                     ed.start_thumbs(cx);
                     // A notify during the draw is dropped (even a deferred
                     // one); send it from a task, after the frame.
-                    if ed.update_active() {
+                    let catalogue_changed = ed.update_active();
+                    if ed.update_quick_navigation() || catalogue_changed {
                         cx.spawn(async |this, cx| this.update(cx, |_, cx| cx.notify())).detach();
                     }
                     ed.apply_reveal(window);
@@ -2071,6 +2077,7 @@ impl Editor {
                 }
             }))
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::focus_quick_navigation))
             .size_full()
             .relative()
             // No fill of its own: the note panel behind it is white and rounded.
@@ -2115,6 +2122,7 @@ impl Editor {
             .child(self.page_scrollbar())
             .children(file_line)
             .children(catalogue)
+            .children(quick_navigation)
             .children(overlays)
             .children(col_overlay)
             .children(table_overlay)

@@ -87,6 +87,7 @@ actions!(
 );
 
 pub fn bind_keys(cx: &mut App) {
+    super::quick_navigation::bind_keys(cx);
     // Moving, selecting and copying also work in 阅读模式 ("EditorRO"),
     // which binds nothing that edits.
     // So do they outside Vim's Insert ("EditorVim"), where letters are commands.

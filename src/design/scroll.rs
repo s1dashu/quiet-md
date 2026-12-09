@@ -279,6 +279,15 @@ impl ScrollBar {
     }
 
     pub fn render(self: &std::rc::Rc<Self>, handle: &ScrollHandle) -> impl IntoElement + use<> {
+        self.render_with_thumb(handle, THUMB)
+    }
+
+    /// A document's compact navigation rail keeps the regular drag target.
+    pub(crate) fn render_narrow(self: &std::rc::Rc<Self>, handle: &ScrollHandle) -> impl IntoElement + use<> {
+        self.render_with_thumb(handle, 2.)
+    }
+
+    fn render_with_thumb(self: &std::rc::Rc<Self>, handle: &ScrollHandle, width: f32) -> impl IntoElement + use<> {
         let (list, list2) = (handle.clone(), handle.clone());
         let (sb, sb2) = (self.clone(), self.clone());
         canvas(
@@ -314,7 +323,7 @@ impl ScrollBar {
                 let a = sb.fade.step(over || held, f32::from(offset), window, cx);
                 let tone = sb.tone.step(if held { HELD } else if on_thumb { HOVER } else { 0. }, window, cx);
                 if a > 0. {
-                    let thumb = Bounds::new(point(area.right() - inset - px(THUMB), top), size(px(THUMB), h));
+                    let thumb = Bounds::new(point(area.right() - inset - px(width), top), size(px(width), h));
                     paint_thumb(window, thumb, if sb.solid.get() { solid_tone(tone, a) } else { thumb_tone(tone, a) });
                 }
                 window.on_mouse_event({
