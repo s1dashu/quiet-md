@@ -185,8 +185,9 @@ WeChat users can scan the code below to join our user group. A Discord server is
 
 ## Recent updates
 
-- **0.2.6** (Dec ?): properties get tags, aliases and a date picker; HTML blocks and .mdx files kept as written; drag table rows and columns; better videos and pictures; zoomable Mermaid diagrams; JSON formatting; a default page width; many fixes.
-  - **Properties**: `tag:` and `#tag` search, aliases found by search, `@` and `[[alias]]`; a date picker; sturdier front matter; `quiet props` on the command line.
+- **0.2.6** (Dec ?): a table view for folders; properties get tags, aliases and a date picker; HTML blocks and .mdx files kept as written; drag table rows and columns; better videos and pictures; zoomable Mermaid diagrams; JSON formatting; a default page width; many fixes.
+  - **Folder tables**: a folder page's View menu has Table: one row per page, one column per property, edited, filtered, sorted and grouped in place; a new row is a new page; renaming or removing a property says how many pages change and undoes as one.
+  - **Properties**: `tag:` and `#tag` search, aliases found by search, `@` and `[[alias]]`; #tags in the text are links and the search completes tags; one new calendar for properties, data tables, reminders and countdowns; sturdier front matter; `quiet props` on the command line.
   - **Markdown**: HTML blocks and inline tags come back exactly as written; .mdx files open, import and stay intact (#612); merged table cells stay merged (#615).
   - **Tables, pictures, video**: drag rows and columns by a grip; turn cells into equations; pictures side by side and a default width for new ones; videos show their first frame; pictures from lazy-loading pages paste whole (#607).
   - **Version history**: stored a new way, on by default; old history comes in in the background and the old copy is kept; versions follow renames and Markdown ⇄ Quiet document conversions; an agent's rounds and synced changes are recorded; a size limit (the larger of 200 MB and half the folder).
