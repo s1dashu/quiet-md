@@ -478,6 +478,8 @@ pub struct Workspace {
     /// Keyboard highlight inside search results.
     pub search_sel: Option<usize>,
     pub sidebar_open: bool,
+    pub(crate) sidebar_motion: Option<crate::sidebar_motion::SidebarMotion>,
+    pub(crate) sidebar_motion_width: Option<f32>,
     /// Dragged width (300 by default, 268 to min(800, window − 540)).
     pub sidebar_width: f32,
     /// The resize handle is being dragged.
@@ -858,6 +860,8 @@ impl Workspace {
             search_sel: None,
             // A phone starts on its page; the sidebar is a drawer it opens.
             sidebar_open: sidebar_open && !theme::compact(f32::from(window.viewport_size().width)),
+            sidebar_motion: None,
+            sidebar_motion_width: None,
             sidebar_width,
             // a sidebar taken from the main window is already there: too narrow, it hides rather than widening the window (`render`)
             sidebar_was_open: quick && sidebar_open,
@@ -2617,7 +2621,6 @@ impl Render for Workspace {
         if let (Some(id), Some(ed)) = (&self.current, &self.editor) && ed.read(cx).table_file && let Some(p) = self.store.file_path(id) { ed.update(cx, |e, cx| e.table_file_at(&p, cx)); }
         // Full screen: the sidebar is solid (`Theme::window`) and the native glass stays hidden.
         crate::theme::set_fullscreen(window.is_fullscreen());
-        self.native_sidebar.sync(if self.sidebar_open && !crate::theme::fullscreen() { self.sidebar_w(window) } else { 0. }, window);
         // The pane keeps its minimum beside the sidebar: opening the sidebar in
         // a narrow window widens the window rather than squeezing the note, and
         // narrowing the window below that (half-screen snapping) hides the
@@ -2653,8 +2656,17 @@ impl Render for Workspace {
         // The drawer opening (it remembers nothing yet): the note's keyboard and edit menu step aside.
         if drawer && self.sidebar_open && self.drawer_from.is_none() && let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
         if !crate::sidebar::drawer_stays(&mut self.drawer_from, drawer && self.sidebar_open, &(self.view, self.current.clone())) && drawer { self.sidebar_open = false; }
+        // Only manual desktop toggles animate. Snap if layout or accessibility changes mid-flight.
+        let fraction = self.sidebar_motion.as_ref().and_then(|motion| {
+            if drawer || self.focus_mode.on() || self.sidebar_auto_hidden || self.widen_from.is_some() { return None }
+            if !crate::sidebar_motion::allowed(crate::settings::prefs().sidebar_animation, || !cx.reduce_motion() && crate::sidebar_motion::system_allows()) { return None }
+            motion.fraction(self.sidebar_open, Instant::now())
+        });
+        self.sidebar_motion_width = fraction.map(|p| p * self.sidebar_w(window));
+        if fraction.is_some() { window.request_animation_frame(); } else { self.sidebar_motion = None; }
+        self.native_sidebar.sync(if window.is_fullscreen() { 0. } else { self.sidebar_room(window) }, window);
         // A phone's drawer is always the documents': 设置 lists its sections on its own page.
-        let sidebar = if self.sidebar_open { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
+        let sidebar = if self.sidebar_open || fraction.is_some() { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
         let sidebar = sidebar.map(|s| if inset_top + inset_bottom > 0. { div().flex_none().h_full().pt(px(inset_top)).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s });
         // A phone: over the note instead of beside it.
         let (sidebar, drawer_el) = if drawer { (None, sidebar.map(|s| self.render_drawer(s, window, cx))) } else { (sidebar, None) };
@@ -2662,7 +2674,7 @@ impl Render for Workspace {
         row_menu.extend(self.render_cloud_pop(cx));
         if cx.has_global::<crate::cloud::Cloud>() { self.sync_conflicts(cx); }
         let phone_held = self.render_phone_held(window, cx);
-        let resize = (self.sidebar_open && !drawer).then(|| self.render_resize_handle(window, cx));
+        let resize = (self.sidebar_open && !drawer && fraction.is_none()).then(|| self.render_resize_handle(window, cx));
         let resize_overlay = self.render_resize_overlay(cx);
         let folder_drag_overlay = self.render_folder_drag_overlay(window, cx);
         let card_drag_overlay = self.render_card_drag_overlay(window, cx);
@@ -2984,7 +2996,8 @@ impl Render for Workspace {
             .when(can_swipe, |d| d.on_back_gesture(cx.listener(|w, ev: &BackGestureEvent, window, cx| w.back_gesture(ev, window, cx))))
             .children(under_keyboard)
             .children(swipe_down)
-            .children(sidebar.map(|s| crate::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus).child(s)))
+            .children(sidebar.map(|s| crate::regions::part(div().flex_none().h_full(), &self.parts.sidebar, &self.focus)
+                .when_some(self.sidebar_motion_width, |d, width| d.w(px(width)).overflow_hidden()).child(s)))
             .children(back_layer)
             .child(note)
             .child(nav_mouse)

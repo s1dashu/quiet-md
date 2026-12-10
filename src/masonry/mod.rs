@@ -331,7 +331,7 @@ impl Workspace {
         if cards.list.is_empty() && subs.is_empty() {
             return Some(crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element());
         }
-        let main_w = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
+        let main_w = f32::from(window.viewport_size().width) - if self.drawer(window) && self.sidebar_open { self.sidebar_w(window) } else { self.sidebar_room(window) };
         let width = (main_w - SIDE * 2.).max(1.);
         let (target, gap) = (look.column(), look.spacing());
         let mut m = mz.motion.borrow_mut();

@@ -145,6 +145,8 @@ pub struct Preferences {
     pub tray_hinted: bool,
     /// 动画: "high" animates folding, the selection and hover; empty keeps them instant.
     pub motion: String,
+    /// Optional animation for manually opening and closing the desktop sidebar.
+    pub sidebar_animation: bool,
     /// 快捷新建 (⌘N) 的默认类型: "doc", "markdown", or empty to repeat the last one.
     pub new_default: String,
     /// The type last created from the 新建 menu: "doc" or "markdown" (empty before any).
@@ -308,7 +310,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), sidebar_animation: false, new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
     }
 }
 
@@ -2100,6 +2102,10 @@ impl Workspace {
                     Some(row(tr("动画", "Animation"), Some(tr("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Low: switching is instant, only dragging animates. High: folding, selection and hover animate too.").into()),
                         segmented("motion", &[tr("克制", "Low"), tr("丰富", "High")], usize::from(prefs().motion == "high"),
                             |w, i, cx| w.set_pref(|p| p.motion = ["", "high"][i].into(), cx), cx)).into_any_element()),
+                    crate::sidebar_motion::SUPPORTED.then(|| row(tr("侧栏开合动画", "Sidebar animation"),
+                        Some(tr("系统启用减少动态效果时不播放。", "Disabled when the system reduces motion.").into()),
+                        switch("pref-sidebar-animation", prefs().sidebar_animation)
+                            .on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.sidebar_animation = !p.sidebar_animation, cx)))).into_any_element()),
                     // 表情样式: Fluent Emoji's pictures, the same on every desktop, or the system's
                     crate::emoji_style::available().then(|| row(tr("表情样式", "Emoji style"), Some(tr("Fluent：最常用的表情在 macOS、Windows 和 Linux 上画得一样，其余仍用系统的。", "Fluent: the most used emoji look the same on macOS, Windows and Linux; the rest stay the system's.").into()),
                         segmented("emoji-style", &["Fluent", tr("系统", "System")], usize::from(prefs().emoji_style == "system"),
