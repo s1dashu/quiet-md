@@ -571,6 +571,30 @@ pub(crate) fn result_info(e: &Entry, q: &str, o: SearchOptions, summary: Option<
         .child(extra_line(e))
 }
 
+/// How many 语义相关 rows `q` has now (实验功能 › 语义搜索).
+fn semantic_count(q: &str) -> usize {
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    { crate::semantic::hits(q).len() }
+    #[cfg(any(target_family = "wasm", target_os = "ios"))]
+    { let _ = q; 0 }
+}
+
+/// The 语义相关 section's height with `n` rows.
+fn semantic_height(n: usize) -> f32 {
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    { if n == 0 { 0. } else { crate::semantic::HEAD_H + crate::semantic::ROW_H * n as f32 } }
+    #[cfg(any(target_family = "wasm", target_os = "ios"))]
+    { let _ = n; 0. }
+}
+
+/// 「语义索引 N/M」 while 语义搜索 is on.
+fn semantic_progress() -> Option<String> {
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    { crate::semantic::progress().map(|(d, t, running)| if running { crate::localized_format!("语义索引 {}/{}", "Semantic index {}/{}", d, t) } else { crate::localized_format!("语义索引 {} 项", "Semantic index: {} items", t) }) }
+    #[cfg(any(target_family = "wasm", target_os = "ios"))]
+    { None }
+}
+
 impl Workspace {
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.still_loading(cx) { return }
@@ -591,6 +615,8 @@ impl Workspace {
         });
         window.focus(&search.focus_handle(cx), cx);
         self.search_scroll.set_offset(point(px(0.), px(0.)));
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+        crate::semantic::ensure(self, cx);
         cx.notify();
     }
 
@@ -612,6 +638,13 @@ impl Workspace {
 
     pub(crate) fn pick_search(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         let (q, o) = (self.search_query(cx), self.search_options());
+        let row = match self.search_row_kind(&q, row) {
+            Ok(r) => r,
+            #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+            Err(j) => return self.pick_semantic(j, &q, window, cx),
+            #[cfg(any(target_family = "wasm", target_os = "ios"))]
+            Err(_) => return,
+        };
         let Some(&(i, at)) = self.search_items(&q).get(row) else { return };
         let e = &self.entries[i];
         let id = e.id.clone();
@@ -631,7 +664,8 @@ impl Workspace {
     }
 
     pub(crate) fn move_search_sel(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = self.search_items(&self.search_query(cx)).len();
+        let q = self.search_query(cx);
+        let n = self.search_items(&q).len() + semantic_count(&q);
         if n == 0 { self.search_sel = None; return; }
         let next = match self.search_sel {
             Some(i) => (i as isize + delta).rem_euclid(n as isize) as usize,
@@ -639,9 +673,27 @@ impl Workspace {
             None => n - 1,
         };
         self.search_sel = Some(next);
-        let title = usize::from(self.search_query(cx).is_empty());
-        self.search_scroll.scroll_to_item(next + title);
+        let title = usize::from(q.is_empty());
+        // The 语义相关 heading is a child too, before its rows.
+        let (kw, sem, first) = self.search_layout(&q);
+        let head = usize::from(sem > 0 && (first || next >= kw));
+        self.search_scroll.scroll_to_item(next + title + head);
         cx.notify();
+    }
+
+    /// The word matches' rows, the 语义相关 rows, and whether those come first: they do unless
+    /// the first word match has the query in its title (what was typed is a name).
+    fn search_layout(&self, q: &str) -> (usize, usize, bool) {
+        let items = self.search_items(q);
+        let sem = semantic_count(q);
+        let named = items.first().is_some_and(|&(i, at)| at.is_none() && find_ci(&self.entries[i].title, &q.to_lowercase()).is_some());
+        (items.len(), sem, sem > 0 && !named)
+    }
+
+    /// Row `row` as a word match's (`Ok`, its place in `search_items`) or a 语义相关 hit's (`Err`).
+    fn search_row_kind(&self, q: &str, row: usize) -> Result<usize, usize> {
+        let (kw, sem, first) = self.search_layout(q);
+        if first { if row < sem { Err(row) } else { Ok(row - sem) } } else if row < kw { Ok(row) } else { Err(row - kw) }
     }
 
     /// Title hits first, then body hits; with no query, 最近浏览.
@@ -650,7 +702,7 @@ impl Workspace {
     }
 
     /// The query: trimmed, and lowercased unless 区分大小写.
-    fn search_query(&self, cx: &App) -> String {
+    pub(crate) fn search_query(&self, cx: &App) -> String {
         if self.search_cache.borrow().options.case { self.search.read(cx).text.trim().to_string() } else { self.query(cx) }
     }
 
@@ -915,7 +967,7 @@ impl Workspace {
                     .child(crate::settings::tr("最近浏览", "Recently viewed")),
             );
         }
-        if results.is_empty() && !q.is_empty() {
+        if results.is_empty() && !q.is_empty() && semantic_count(&q) == 0 {
             list = list.child(
                 div()
                     .flex_none()
@@ -939,13 +991,20 @@ impl Workspace {
             let heights = self.search_heights(&q, window);
             let view = dialog_h - 46. - 1. - 36.;
             let top = -f32::from(self.search_scroll.offset().y);
-            let (mut y, mut sel) = (4., None);
-            if let Some(s) = self.search_sel.filter(|&s| s < heights.len()) {
-                let (y0, y1) = (4. + heights[..s].iter().sum::<f32>(), 4. + heights[..=s].iter().sum::<f32>());
+            // 语义相关 first (`search_layout`): the word matches' rows come after its heading and rows.
+            let (_, sem_n, sem_first) = self.search_layout(&q);
+            let off = if sem_first { sem_n } else { 0 };
+            #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+            if sem_first { list = list.children(self.semantic_section(&q, 0, cx)); }
+            let mut y = 4. + if sem_first { semantic_height(sem_n) } else { 0. };
+            let mut sel = None;
+            if let Some(s) = self.search_sel.and_then(|s| s.checked_sub(off)).filter(|&s| s < heights.len()) {
+                let (y0, y1) = (y + heights[..s].iter().sum::<f32>(), y + heights[..=s].iter().sum::<f32>());
                 // Off screen, it is scrolled to the top or bottom edge.
                 if y0 < top || y1 > top + view { sel = Some((y0 - view, y1 + view)) }
             }
             for (ix, (&(i, at), &h)) in results.iter().zip(&heights).enumerate() {
+                let ix = ix + off;
                 let near = |(a, b): (f32, f32)| y + h > a && y < b;
                 list = if near((top - 100., top + view + 100.)) || sel.is_some_and(near) {
                     match at {
@@ -957,6 +1016,8 @@ impl Workspace {
                 };
                 y += h;
             }
+            #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+            if !sem_first { list = list.children(self.semantic_section(&q, results.len(), cx)); }
         }
 
         let footer = div()
@@ -976,7 +1037,8 @@ impl Workspace {
             .text_color(Theme::text_caption())
             .whitespace_nowrap()
             .overflow_hidden()
-            .child(ui_text(crate::settings::tr("支持 ↑↓ 键选择、Enter 键打开", "Use ↑↓ to select, Enter to open")));
+            .child(ui_text(crate::settings::tr("支持 ↑↓ 键选择、Enter 键打开", "Use ↑↓ to select, Enter to open")))
+            .children(semantic_progress().map(|t| div().flex_1().flex().justify_end().child(ui_text(t))));
 
         // The dialog's shell only: the input row, list and footer run edge to edge.
         let modal = Dialog::new("search-dialog")

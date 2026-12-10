@@ -42,7 +42,7 @@ pub fn text(op: &str, v: &Value) -> String {
         "semantic_search" => {
             o += &format!("{} items searched, query embedded in {} ms, ranked in {} ms\n", s(v, "searched"), s(v, "embed_ms"), s(v, "rank_ms"));
             for h in list(v, "results") {
-                let place = if h.get("ref").is_some() { format!("{}#{}", s(h, "path"), s(h, "ref")) } else { s(h, "path") };
+                let place = if h.get("ref").is_some() { format!("{}{}", s(h, "path"), s(h, "ref")) } else { s(h, "path") };
                 o += &format!("\n{:.3}  {:<5} {}\n       {}\n", h["score"].as_f64().unwrap_or(0.), s(h, "kind"), place, if h.get("file").is_some() { format!("{}  ({})", s(h, "text"), s(h, "file")) } else { s(h, "text") });
             }
         }

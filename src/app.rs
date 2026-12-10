@@ -751,6 +751,8 @@ impl Workspace {
                     TextFieldEvent::Changed => {
                         this.search_sel = this.default_search_sel(cx);
                         this.search_scroll.set_offset(point(px(0.), px(0.)));
+                        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+                        { let q = this.search_query(cx); crate::semantic::typed(&q, cx); }
                     }
                     TextFieldEvent::Tab => this.search_tab(window, cx),
                     TextFieldEvent::Up => this.move_search_sel(-1, cx),

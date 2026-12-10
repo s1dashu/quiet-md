@@ -265,7 +265,8 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
     let op = match (cmd, sub.as_deref()) {
         ("ls", _) => { put(&mut v, "folder", a.pos.first().cloned()); if a.has("recursive") { v["recursive"] = json!(true); } put(&mut v, "kind", a.get("kind")); put(&mut v, "sort", a.get("sort")); "ls" }
         ("find" | "search", _) if a.has("semantic") => { if a.pos.is_empty() && a.get("like").is_none() { return Err(fail("usage", "search --semantic needs a query or --like IMAGE")); } v["query"] = json!(a.pos.join(" ")); put(&mut v, "like", a.get("like")); put(&mut v, "kind", a.get("kind")); put(&mut v, "limit", num("limit")); "semantic_search" }
-        ("index", _) => { if !a.has("semantic") { return Err(fail("usage", "quiet index --semantic (the experiment's only index)")); } "semantic_index" }
+        ("index", _) => { if !a.has("semantic") { return Err(fail("usage", "quiet index --semantic (the experiment's only index)")); }
+            if a.has("dry-run") { v["dry_run"] = json!(true); } "semantic_index" }
         ("find" | "search", _) => { if a.pos.is_empty() { return Err(fail("usage", "find needs a query")); } v["query"] = json!(a.pos.join(" ")); put(&mut v, "folder", a.get("in")); put(&mut v, "limit", num("limit")); "find" }
         ("outline", _) => { with_doc(&mut v, false)?; "outline" }
         // 评论 (comments.md 6): `comments [DOC] [--in FOLDER] [--status …]`.

@@ -83,6 +83,8 @@ mod tree_keys;
 mod page_keys;
 mod printing;
 mod search;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+mod semantic;
 mod comments_page;
 mod phone;
 mod phone_nav;

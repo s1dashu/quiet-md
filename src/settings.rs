@@ -256,6 +256,10 @@ pub struct Preferences {
     /// 编辑 › 插入图片的默认宽度: "" a new picture keeps its own size (no wider than the page),
     /// "fit" the page's width, "half" half of it.
     pub image_width: String,
+    /// 实验功能 › 语义搜索 (branch exp/gemini-embedding, `crate::semantic`): 搜索 also finds by meaning,
+    /// text and pictures, through Gemini Embedding 2. Off unless turned on: the library's text and
+    /// pictures go to Google.
+    pub semantic_search: bool,
 }
 
 /// A week between asks to move the library to real folders.
@@ -294,7 +298,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, comment_author: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), semantic_search: false }
     }
 }
 
@@ -1671,6 +1675,8 @@ impl Workspace {
         if p.appearance != old.appearance { apply_appearance(&p.appearance); }
         if p.doc_family != old.doc_family { crate::fonts::probe(&p.doc_family, cx); }
         if p.ui_family != old.ui_family { crate::fonts::probe(&p.ui_family, cx); }
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+        if p.semantic_search != old.semantic_search { crate::semantic::switched(self, p.semantic_search, cx); }
         if p.code_family != old.code_family { crate::fonts::probe(&p.code_family, cx); }
         if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) && let Some(ed) = &self.editor { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
         let spelling_changed = (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang);
@@ -1934,6 +1940,10 @@ impl Workspace {
                         |w, i, cx| w.set_pref(|p| p.search_engine = ["", "baidu", "bing", "duckduckgo"][i].into(), cx), cx)
                 }).into_any_element(),
             ]).collect()))
+            .when(!cfg!(target_family = "wasm") && !cfg!(target_os = "ios"), |d| d.child(group("group-labs", Some(tr("实验功能", "Labs")), vec![
+                row(tr("语义搜索", "Semantic search"), Some(semantic_about().into()),
+                    switch("pref-semantic", p.semantic_search).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.semantic_search = !p.semantic_search, cx)))).into_any_element(),
+            ])))
             .into_any_element()
     }
 
@@ -3439,4 +3449,12 @@ mod prefs_tests {
         assert_eq!(super::title_mode_of(&old.title_size), 0);
         assert_eq!(["", "small", "hidden", "huge"].map(super::title_mode_of), [0, 1, 2, 0]);
     }
+}
+
+/// 实验功能 › 语义搜索's description (the row isn't shown on the web or the phone, where there is no such module).
+fn semantic_about() -> &'static str {
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    { crate::semantic::about() }
+    #[cfg(any(target_family = "wasm", target_os = "ios"))]
+    { "" }
 }

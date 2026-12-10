@@ -398,7 +398,7 @@ impl Session {
     /// The open document a spec names (its session key, its path, its title), read in on first use.
     pub(crate) fn doc_index(&mut self, spec: &str) -> R<usize> { self.doc(spec) }
 
-    pub(crate) fn doc(&mut self, spec: &str) -> R<usize> {
+    fn doc(&mut self, spec: &str) -> R<usize> {
         // A document made in this run is known by its path until commit.
         if let Some(i) = self.docs.iter().position(|d| d.key == spec || d.path == spec.trim_matches('/')) { return Ok(i); }
         let id = self.find_entry(spec)?;
