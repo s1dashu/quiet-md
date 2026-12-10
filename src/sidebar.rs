@@ -191,6 +191,12 @@ impl Workspace {
     /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
     /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
     pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.sidebar_open != open {
+            use crate::sidebar_motion::{SidebarMotion, allowed, system_allows};
+            let enabled = crate::settings::prefs().sidebar_animation;
+            self.sidebar_motion = allowed(enabled, || !cx.reduce_motion() && system_allows())
+                .then(|| SidebarMotion::new(self.sidebar_motion.as_ref(), self.sidebar_open, open, web_time::Instant::now()));
+        }
         self.sidebar_open = open;
         if crate::settings::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
     }
@@ -232,7 +238,7 @@ impl Workspace {
 
     /// What the sidebar takes from the pane's width: nothing when closed or a drawer.
     pub(crate) fn sidebar_room(&self, window: &Window) -> f32 {
-        if self.sidebar_open && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
+        if self.drawer(window) { 0. } else { self.sidebar_motion_width.unwrap_or_else(|| if self.sidebar_open { self.sidebar_w(window) } else { 0. }) }
     }
 
     /// The drawer: the sidebar over the note, a scrim behind it that closes it when tapped.

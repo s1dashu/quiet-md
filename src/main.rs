@@ -96,6 +96,7 @@ mod selftest {
     pub fn start(_: &mut gpui::Window, _: &mut gpui::App) {}
 }
 mod sidebar;
+mod sidebar_motion;
 mod local_files;
 mod loading;
 mod local_folders;
