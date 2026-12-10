@@ -1355,19 +1355,18 @@ impl Editor {
         self.core.sel = Selection::caret(Pos::new(first, 0));
     }
 
-    fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Several at once, inserted in the order picked (#634).
+    pub(super) fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: Some(crate::settings::text("插入图片").into()),
             extensions: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(p) = paths.into_iter().next()
-            {
-                let _ = this.update_in(cx, |e, window, cx| e.insert_image_file(&p, window, cx));
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update_in(cx, |e, window, cx| for p in &paths { e.insert_image_file(p, window, cx) });
             }
         })
         .detach();
