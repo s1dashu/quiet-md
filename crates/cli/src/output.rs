@@ -39,6 +39,18 @@ pub fn text(op: &str, v: &Value) -> String {
                 o += &format!("{}/  ({state})  {}\n", s(e, "path"), s(e, "dir"));
             } else if s(e, "kind") == "folder" { o += &format!("{}/{mark}\n", s(e, "path")); } else { o += &format!("{}  [{}] {}{mark}\n", s(e, "path"), s(e, "kind"), s(e, "modified")); }
         },
+        "semantic_search" => {
+            o += &format!("{} items searched, query embedded in {} ms, ranked in {} ms\n", s(v, "searched"), s(v, "embed_ms"), s(v, "rank_ms"));
+            for h in list(v, "results") {
+                let place = if h.get("ref").is_some() { format!("{}#{}", s(h, "path"), s(h, "ref")) } else { s(h, "path") };
+                o += &format!("\n{:.3}  {:<5} {}\n       {}\n", h["score"].as_f64().unwrap_or(0.), s(h, "kind"), place, if h.get("file").is_some() { format!("{}  ({})", s(h, "text"), s(h, "file")) } else { s(h, "text") });
+            }
+        }
+        "semantic_index" => {
+            o += &format!("{} text chunks and {} pictures indexed ({} embedded now, {} unchanged) in {} s; {} calls, {} retries; tokens: {} text, {} image; ${}\n", s(v, "text_chunks"), s(v, "images"), s(v, "embedded"), s(v, "reused"), s(v, "seconds"), s(v, "calls"), s(v, "retries"), s(&v["tokens"], "text"), s(&v["tokens"], "image"), s(v, "cost_usd"));
+            let sk: Vec<&Value> = list(v, "skipped_images").collect();
+            if !sk.is_empty() { o += &format!("{} pictures skipped (only PNG and JPEG are embedded)\n", sk.len()); }
+        }
         "find" => {
             let res: Vec<&Value> = list(v, "results").collect();
             let total = v["total"].as_u64().unwrap_or(0) as usize;

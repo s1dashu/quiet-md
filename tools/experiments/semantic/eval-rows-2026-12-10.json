@@ -1,0 +1,1376 @@
+[
+ {
+  "id": "P1",
+  "cat": "paraphrase",
+  "query": "how blood circulates, proven by counting what the ventricle pumps out",
+  "sem": 1,
+  "sem_ms": 1178,
+  "sem_wall": 1.2,
+  "top": [
+   [
+    0.8270000219345093,
+    "text",
+    "Harvey and the Arithmetic of Blood, 1628.md",
+    "The quantitative argument (ch. 9) Harvey's decisive move is a thought "
+   ],
+   [
+    0.8100000023841858,
+    "text",
+    "Harvey and the Arithmetic of Blood, 1628.md",
+    "The quantitative argument (ch. 9) Quantity | Harvey's assumption | Mod"
+   ],
+   [
+    0.7509999871253967,
+    "text",
+    "Harvey and the Arithmetic of Blood, 1628.md",
+    "The ligature experiments (ch. 11–13) The arithmetic says that blood ci"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1188,
+  "plain_wall": 1.22,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "P2",
+  "cat": "paraphrase",
+  "query": "gene shuffling that lets the body make almost unlimited antibodies",
+  "sem": 1,
+  "sem_ms": 1172,
+  "sem_wall": 1.19,
+  "top": [
+   [
+    0.8209999799728394,
+    "text",
+    "V(D)J Recombination and Antibody Diversity.md",
+    "Immunology notes, autumn 2022; rewritten Jan 2025 while reading on var"
+   ],
+   [
+    0.7829999923706055,
+    "text",
+    "V(D)J Recombination and Antibody Diversity.md",
+    "Counting diversity Combinatorial, using round numbers: N_H \\approx 40 "
+   ],
+   [
+    0.7609999775886536,
+    "text",
+    "V(D)J Recombination and Antibody Diversity.md",
+    "Why I care, as a historian Variolation in Ming China and Ottoman Istan"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1209,
+  "plain_wall": 1.24,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "P3",
+  "cat": "paraphrase",
+  "query": "an epidemic traced to one contaminated street water pump",
+  "sem": 1,
+  "sem_ms": 1140,
+  "sem_wall": 1.16,
+  "top": [
+   [
+    0.8019999861717224,
+    "text",
+    "Snow’s Broad Street Map, Revisited.md",
+    "Chronology Date | Event 1849 | First edition, a 31-page pamphlet: chol"
+   ],
+   [
+    0.8019999861717224,
+    "text",
+    "Snow’s Broad Street Map, Revisited.md",
+    "The Broad Street outbreak Whitehead's contribution came later and clos"
+   ],
+   [
+    0.7910000085830688,
+    "text",
+    "Snow’s Broad Street Map, Revisited.md",
+    "The Broad Street outbreak Snow's own figures: within about 250 yards o"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1275,
+  "plain_wall": 1.3,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "P4",
+  "cat": "paraphrase",
+  "query": "did a Dutch painter trace his interiors with a lens projection",
+  "sem": 1,
+  "sem_ms": 1083,
+  "sem_wall": 1.11,
+  "top": [
+   [
+    0.7929999828338623,
+    "text",
+    "Vermeer and the Camera Obscura Debate.md",
+    "Steadman: the room as instrument Steadman’s argument is the strongest "
+   ],
+   [
+    0.7799999713897705,
+    "text",
+    "Vermeer and the Camera Obscura Debate.md",
+    "The claim and its pedigree Who | When | Claim | Kind of evidence Seymo"
+   ],
+   [
+    0.7760000228881836,
+    "text",
+    "Vermeer and the Camera Obscura Debate.md",
+    "Wadum’s pinholes: the counter-evidence Jørgen Wadum, then at the Mauri"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1214,
+  "plain_wall": 1.23,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "P5",
+  "cat": "paraphrase",
+  "query": "genes that keep the body's 24-hour sleep and wake rhythm",
+  "sem": 1,
+  "sem_ms": 1176,
+  "sem_wall": 1.2,
+  "top": [
+   [
+    0.7879999876022339,
+    "text",
+    "Circadian Clock — The Transcription–Translation Loop.md",
+    "Clock genes and their roles Gene (mammal) | Fly homologue | Role | Not"
+   ],
+   [
+    0.7730000019073486,
+    "text",
+    "Circadian Clock — The Transcription–Translation Loop.md",
+    "Konopka & Benzer 1971: a clock in a gene Ronald Konopka, in Seymour Be"
+   ],
+   [
+    0.7540000081062317,
+    "text",
+    "Circadian Clock — The Transcription–Translation Loop.md",
+    "Where the clock lives The master pacemaker is the suprachiasmatic nucl"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1262,
+  "plain_wall": 1.29,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "P6",
+  "cat": "paraphrase",
+  "query": "how the kidney makes concentrated urine",
+  "sem": 1,
+  "sem_ms": 1257,
+  "sem_wall": 1.28,
+  "top": [
+   [
+    0.7990000247955322,
+    "text",
+    "The Nephron — Countercurrent Multiplication.md",
+    "The single effect, multiplied Kuhn and Ryffel (1942) first argued this"
+   ],
+   [
+    0.7900000214576721,
+    "text",
+    "The Nephron — Countercurrent Multiplication.md",
+    "Revision notes, rewritten March 2022 from second-year renal block; ext"
+   ],
+   [
+    0.777999997138977,
+    "text",
+    "The Nephron — Countercurrent Multiplication.md",
+    "Comparative note Concentrating ability scales with relative medullary "
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1159,
+  "plain_wall": 1.19,
+  "kw": 1,
+  "bm25": 1
+ },
+ {
+  "id": "P7",
+  "cat": "paraphrase",
+  "query": "first public operation on a patient who had been put to sleep",
+  "sem": 1,
+  "sem_ms": 1096,
+  "sem_wall": 1.12,
+  "top": [
+   [
+    0.8149999976158142,
+    "text",
+    "Ether Day, 1846 — Anaesthesia and the Surgical Theatre.md",
+    "The event On Friday 16 October 1846, in the domed operating amphitheat"
+   ],
+   [
+    0.8080000281333923,
+    "text",
+    "Ether Day, 1846 — Anaesthesia and the Surgical Theatre.md",
+    "Chronology and the priority war Date | Person | Event 1799–1800 | Hump"
+   ],
+   [
+    0.7739999890327454,
+    "text",
+    "Ether Day, 1846 — Anaesthesia and the Surgical Theatre.md",
+    "What made Boston different Ether had been available for decades, and L"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1203,
+  "plain_wall": 1.23,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "P8",
+  "cat": "paraphrase",
+  "query": "reclining wax women whose organs can be lifted out",
+  "sem": 1,
+  "sem_ms": 1280,
+  "sem_wall": 1.3,
+  "top": [
+   [
+    0.7609999775886536,
+    "text",
+    "Ch. 2 — Wax, Flesh and the Anatomical Venus.md",
+    "The Venus Susini’s dismountable Venus (c. 1780–82) reclines on silk wi"
+   ],
+   [
+    0.7419999837875366,
+    "text",
+    "Ch. 2 — Wax, Flesh and the Anatomical Venus.md",
+    "Claim The Florentine anatomical waxes made between the 1770s and the 1"
+   ],
+   [
+    0.7350000143051147,
+    "text",
+    "Ch. 2 — Wax, Flesh and the Anatomical Venus.md",
+    "Before Florence Maker | Place, date | What they contributed Gaetano Zu"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1103,
+  "plain_wall": 1.12,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "P9",
+  "cat": "paraphrase",
+  "query": "equations for the nerve impulse from sodium and potassium currents",
+  "sem": 1,
+  "sem_ms": 2409,
+  "sem_wall": 2.43,
+  "top": [
+   [
+    0.7860000133514404,
+    "text",
+    "Action Potential — Hodgkin–Huxley from First Principles.md",
+    "Step 3 — The model Current conservation for a patch of membrane: C_m\\f"
+   ],
+   [
+    0.7730000019073486,
+    "text",
+    "Action Potential — Hodgkin–Huxley from First Principles.md",
+    "Step 1 — Why there is a resting potential at all Ions are unequally di"
+   ],
+   [
+    0.75,
+    "text",
+    "Action Potential — Hodgkin–Huxley from First Principles.md",
+    "Worked through Jan 2022 with the 1952 papers open beside me; code-alon"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1222,
+  "plain_wall": 1.25,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "P10",
+  "cat": "paraphrase",
+  "query": "protecting people with material from cows before modern vaccines",
+  "sem": 1,
+  "sem_ms": 1130,
+  "sem_wall": 1.15,
+  "top": [
+   [
+    0.7519999742507935,
+    "text",
+    "Smallpox — From Variolation to Eradication.md",
+    "Jenner Jenner's innovation was to replace the risky operation with mat"
+   ],
+   [
+    0.7099999785423279,
+    "text",
+    "Smallpox — From Variolation to Eradication.md",
+    "Chronology Date | Event | Source 16th c. (traditionally earlier) | Var"
+   ],
+   [
+    0.7049999833106995,
+    "text",
+    "Smallpox — From Variolation to Eradication.md",
+    "Variolation in Qing China The Yizong jinjian (1742) lists four methods"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1104,
+  "plain_wall": 1.13,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "C1",
+  "cat": "cross-language",
+  "query": "血液循环是怎么被发现的",
+  "sem": 1,
+  "sem_ms": 1120,
+  "sem_wall": 1.13,
+  "top": [
+   [
+    0.7360000014305115,
+    "text",
+    "Harvey and the Arithmetic of Blood, 1628.md",
+    "The quantitative argument (ch. 9) Harvey's decisive move is a thought "
+   ],
+   [
+    0.7170000076293945,
+    "text",
+    "Harvey and the Arithmetic of Blood, 1628.md",
+    "Chronology Year | Event | Source / note 1578 | Harvey born, Folkestone"
+   ],
+   [
+    0.7120000123977661,
+    "text",
+    "Harvey and the Arithmetic of Blood, 1628.md",
+    "The ligature experiments (ch. 11–13) The arithmetic says that blood ci"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1212,
+  "plain_wall": 1.23,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "C2",
+  "cat": "cross-language",
+  "query": "天花疫苗的历史",
+  "sem": 1,
+  "sem_ms": 1172,
+  "sem_wall": 1.19,
+  "top": [
+   [
+    0.753000020980835,
+    "text",
+    "Smallpox — From Variolation to Eradication.md",
+    "Chronology Date | Event | Source 16th c. (traditionally earlier) | Var"
+   ],
+   [
+    0.7509999871253967,
+    "text",
+    "Smallpox — From Variolation to Eradication.md",
+    "A long-run history: Qing variolation manuals, Lady Mary Wortley Montag"
+   ],
+   [
+    0.7409999966621399,
+    "text",
+    "Smallpox — From Variolation to Eradication.md",
+    "Jenner Jenner's innovation was to replace the risky operation with mat"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1192,
+  "plain_wall": 1.21,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "C3",
+  "cat": "cross-language",
+  "query": "敦煌壁画里的药师佛",
+  "sem": 1,
+  "sem_ms": 1131,
+  "sem_wall": 1.15,
+  "top": [
+   [
+    0.7599999904632568,
+    "text",
+    "Dunhuang Cave 220 — The Medicine Buddha Paradise.md",
+    "The north wall: medicine as paradise The Bhaiṣajyaguru-vaiḍūryaprabha-"
+   ],
+   [
+    0.7429999709129333,
+    "text",
+    "Mogao Grottoes Field Journal.md",
+    "Cave 220 The north wall: the paradise of Bhaiṣajyaguru, the Medicine B"
+   ],
+   [
+    0.7400000095367432,
+    "text",
+    "Dunhuang Cave 220 — The Medicine Buddha Paradise.md",
+    "The cave Mogao Cave 220 is a medium-sized, truncated-pyramid-ceiling c"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1140,
+  "plain_wall": 1.17,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "C4",
+  "cat": "cross-language",
+  "query": "唐朝长安城的坊和市",
+  "sem": 1,
+  "sem_ms": 1125,
+  "sem_wall": 1.15,
+  "top": [
+   [
+    0.7749999761581421,
+    "text",
+    "Tang Chang’an — Grid, Wards and Markets.md",
+    "Drums, curfew and time The grid only worked because it was also a time"
+   ],
+   [
+    0.7609999775886536,
+    "text",
+    "Tang Chang’an — Grid, Wards and Markets.md",
+    "The ward as unit Each ward was a walled block, usually with four gates"
+   ],
+   [
+    0.7549999952316284,
+    "text",
+    "Tang Chang’an — Grid, Wards and Markets.md",
+    "Markets and foreigners | East Market (東市) | West Market (西市) Neighbour"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1106,
+  "plain_wall": 1.13,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "C5",
+  "cat": "cross-language",
+  "query": "群青颜料从阿富汗的矿里来",
+  "sem": 1,
+  "sem_ms": 1184,
+  "sem_wall": 1.21,
+  "top": [
+   [
+    0.7990000247955322,
+    "text",
+    "Ultramarine — From Badakhshan to the Virgin’s Robe.md",
+    "Sar-i Sang and the long road The classical source, effectively the onl"
+   ],
+   [
+    0.7860000133514404,
+    "text",
+    "Ultramarine — From Badakhshan to the Virgin’s Robe.md",
+    "Sar-i Sang and the long road Bamiyan. The synchrotron campaign on frag"
+   ],
+   [
+    0.7720000147819519,
+    "text",
+    "Ultramarine — From Badakhshan to the Virgin’s Robe.md",
+    "Started March 2023 for the Technical Art History reading group; rewrit"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1154,
+  "plain_wall": 1.18,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "C6",
+  "cat": "cross-language",
+  "query": "生物钟的分子机制",
+  "sem": 1,
+  "sem_ms": 1138,
+  "sem_wall": 1.16,
+  "top": [
+   [
+    0.7760000228881836,
+    "text",
+    "Circadian Clock — The Transcription–Translation Loop.md",
+    "Clock genes and their roles Gene (mammal) | Fly homologue | Role | Not"
+   ],
+   [
+    0.7749999761581421,
+    "text",
+    "Circadian Clock — The Transcription–Translation Loop.md",
+    "The mammalian loop Positive limb. CLOCK (or NPAS2) and BMAL1 (ARNTL), "
+   ],
+   [
+    0.7639999985694885,
+    "text",
+    "Circadian Clock — The Transcription–Translation Loop.md",
+    "Konopka & Benzer 1971: a clock in a gene Ronald Konopka, in Seymour Be"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1134,
+  "plain_wall": 1.16,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "C7",
+  "cat": "cross-language",
+  "query": "视网膜其实是大脑的一部分",
+  "sem": 1,
+  "sem_ms": 1042,
+  "sem_wall": 1.06,
+  "top": [
+   [
+    0.8309999704360962,
+    "text",
+    "The Retina Is Brain Tissue.md",
+    "Started as neuroanatomy revision, Oct 2021; much expanded in Aug 2025 "
+   ],
+   [
+    0.8029999732971191,
+    "text",
+    "The Retina Is Brain Tissue.md",
+    "Embryology: why it counts as CNS At ≈ 22 days post-fertilisation (huma"
+   ],
+   [
+    0.7950000166893005,
+    "text",
+    "The Retina Is Brain Tissue.md",
+    "The long history of the receptor Ibn al-Haytham, Kitāb al-Manāẓir (c. "
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1107,
+  "plain_wall": 1.13,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "C8",
+  "cat": "cross-language",
+  "query": "中医经络和明代针灸图",
+  "sem": 1,
+  "sem_ms": 1076,
+  "sem_wall": 1.1,
+  "top": [
+   [
+    0.7710000276565552,
+    "text",
+    "The Body in the Huangdi Neijing and Ming Acupuncture Charts.md",
+    "Ming charts Ming printed charts (Gao Wu's Zhenjiu juying, 1529; Yang J"
+   ],
+   [
+    0.7459999918937683,
+    "text",
+    "The Body in the Huangdi Neijing and Ming Acupuncture Charts.md",
+    "Jing-luo: channels and points The twelve regular channels (jingmai) ea"
+   ],
+   [
+    0.734000027179718,
+    "text",
+    "The Body in the Huangdi Neijing and Ming Acupuncture Charts.md",
+    "The Song bronze figures In 1026 the court physician Wang Weiyi complet"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1142,
+  "plain_wall": 1.17,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "C9",
+  "cat": "cross-language",
+  "query": "文艺复兴时期大学里的解剖剧场",
+  "sem": 1,
+  "sem_ms": 1196,
+  "sem_wall": 1.22,
+  "top": [
+   [
+    0.7770000100135803,
+    "text",
+    "The Anatomy Theatre at Padua, 1595.md",
+    "Chronology of anatomical theatres Year | Place | Builder / patron | Ty"
+   ],
+   [
+    0.7749999761581421,
+    "text",
+    "The Anatomy Theatre at Padua, 1595.md",
+    "How a public anatomy worked Season. Winter, usually January–February, "
+   ],
+   [
+    0.7739999890327454,
+    "text",
+    "The Anatomy Theatre at Padua, 1595.md",
+    "What it is The anatomy theatre in the Palazzo del Bo is the oldest per"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1140,
+  "plain_wall": 1.17,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "C10",
+  "cat": "cross-language",
+  "query": "哥伦布之前朝鲜人画的世界地图",
+  "sem": 1,
+  "sem_ms": 2137,
+  "sem_wall": 2.16,
+  "top": [
+   [
+    0.7799999713897705,
+    "text",
+    "World Maps before Columbus — Kangnido and Fra Mauro.md",
+    "The Kangnido (1402) Makers. Commissioned at the early Chosŏn court; co"
+   ],
+   [
+    0.7739999890327454,
+    "text",
+    "World Maps before Columbus — Kangnido and Fra Mauro.md",
+    "Side by side | Kangnido (Ryūkoku copy) | Fra Mauro Date of design | 14"
+   ],
+   [
+    0.7699999809265137,
+    "text",
+    "World Maps before Columbus — Kangnido and Fra Mauro.md",
+    "The Kangnido (1402) The surviving copy I mean by \"the Kangnido\". The 1"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1539,
+  "plain_wall": 1.57,
+  "kw": null,
+  "bm25": 2
+ },
+ {
+  "id": "I1",
+  "cat": "text→image",
+  "query": "a guitar",
+  "sem": 1,
+  "sem_ms": 1310,
+  "sem_wall": 1.33,
+  "top": [
+   [
+    0.7020000219345093,
+    "image",
+    "guitar.jpg",
+    "guitar.jpg"
+   ],
+   [
+    0.625,
+    "image",
+    "violin.jpg",
+    "violin.jpg"
+   ],
+   [
+    0.5950000286102295,
+    "image",
+    "piano.jpg",
+    "piano.jpg"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1043,
+  "plain_wall": 1.07,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "I2",
+  "cat": "text→image",
+  "query": "a red rose",
+  "sem": 1,
+  "sem_ms": 1098,
+  "sem_wall": 1.12,
+  "top": [
+   [
+    0.6990000009536743,
+    "image",
+    "red-rose.jpg",
+    "red-rose.jpg"
+   ],
+   [
+    0.6299999952316284,
+    "image",
+    "whiterose.jpg",
+    "whiterose.jpg"
+   ],
+   [
+    0.6140000224113464,
+    "image",
+    "parrot.jpg",
+    "parrot.jpg"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1200,
+  "plain_wall": 1.23,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "I3",
+  "cat": "text→image",
+  "query": "hand-drawn city map with deaths clustered around a water pump",
+  "sem": 1,
+  "sem_ms": 1340,
+  "sem_wall": 1.36,
+  "top": [
+   [
+    0.7250000238418579,
+    "image",
+    "snow-broad-street-redrawn-map.png",
+    "Redrawn Broad Street map with death bars and pumps"
+   ],
+   [
+    0.6800000071525574,
+    "image",
+    "snow-walking-distance-notebook.png",
+    "My notebook page re-plotting the deaths by walking distance"
+   ],
+   [
+    0.671999990940094,
+    "image",
+    "snow-grand-experiment-infographic.png",
+    "South London water companies infographic"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1005,
+  "plain_wall": 1.02,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "I4",
+  "cat": "text→image",
+  "query": "glass jars of blue pigment powder",
+  "sem": 1,
+  "sem_ms": 1163,
+  "sem_wall": 1.18,
+  "top": [
+   [
+    0.7149999737739563,
+    "image",
+    "pigments-reference-jars-photo.png",
+    "Historic pigment jars in a reference collection"
+   ],
+   [
+    0.6389999985694885,
+    "image",
+    "pigments-timeline-poster.png",
+    "Pigment timeline poster with formulae"
+   ],
+   [
+    0.6290000081062317,
+    "image",
+    "pigments-blue-swatch-chart.png",
+    "Swatch chart of historical blues"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1116,
+  "plain_wall": 1.14,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "I5",
+  "cat": "text→image",
+  "query": "watercolour of cheek cells seen through a microscope",
+  "sem": 1,
+  "sem_ms": 1235,
+  "sem_wall": 1.26,
+  "top": [
+   [
+    0.7260000109672546,
+    "image",
+    "microscope-cheek-cells-watercolour-page.png",
+    "Watercolour page of stained cheek cells"
+   ],
+   [
+    0.6549999713897705,
+    "image",
+    "microscope-onion-epidermis-page.png",
+    "Sketchbook page of onion epidermis at two magnifications"
+   ],
+   [
+    0.6299999952316284,
+    "image",
+    "microscope-blood-smear-ink-page.png",
+    "Ink and watercolour page of a blood smear field"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1122,
+  "plain_wall": 1.15,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "I6",
+  "cat": "text→image",
+  "query": "cross-section drawing of a steep oval wooden anatomy theatre",
+  "sem": 1,
+  "sem_ms": 1058,
+  "sem_wall": 1.08,
+  "top": [
+   [
+    0.7200000286102295,
+    "image",
+    "padua-theatre-section-plate.png",
+    "The Padua anatomy theatre as a section and plan"
+   ],
+   [
+    0.6809999942779541,
+    "image",
+    "padua-sightlines-study.png",
+    "Section through the six galleries with sightlines"
+   ],
+   [
+    0.6510000228881836,
+    "image",
+    "ether-dome-amphitheatre-photo.png",
+    "The Ether Dome amphitheatre photographed from the top tier"
+   ]
+  ],
+  "plain": 2,
+  "plain_ms": 1124,
+  "plain_wall": 1.15,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "I7",
+  "cat": "text→image",
+  "query": "desert cliff face full of cave openings",
+  "sem": 1,
+  "sem_ms": 1193,
+  "sem_wall": 1.21,
+  "top": [
+   [
+    0.640999972820282,
+    "image",
+    "mogao-cliff-facade.png",
+    "The cliff facade of the Mogao Grottoes in morning light"
+   ],
+   [
+    0.5730000138282776,
+    "image",
+    "dunhuang-red-lead-cross-section.png",
+    "Cross-section of darkened red-lead flesh tone"
+   ],
+   [
+    0.5669999718666077,
+    "image",
+    "cactus.jpg",
+    "cactus.jpg"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1080,
+  "plain_wall": 1.1,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "I8",
+  "cat": "text→image",
+  "query": "企鹅",
+  "sem": 1,
+  "sem_ms": 1093,
+  "sem_wall": 1.11,
+  "top": [
+   [
+    0.6700000166893005,
+    "image",
+    "penguin.jpg",
+    "penguin.jpg"
+   ],
+   [
+    0.5649999976158142,
+    "image",
+    "eagle.jpg",
+    "eagle.jpg"
+   ],
+   [
+    0.5630000233650208,
+    "image",
+    "owl.jpg",
+    "owl.jpg"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1223,
+  "plain_wall": 1.25,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "I9",
+  "cat": "text→image",
+  "query": "一张手绘的眼球结构示意图",
+  "sem": 1,
+  "sem_ms": 2397,
+  "sem_wall": 2.42,
+  "top": [
+   [
+    0.6439999938011169,
+    "image",
+    "haytham-eye-diagram-study-sheet.png",
+    "Study sheet: Ibn al-Haytham's eye after the Latin manuscripts"
+   ],
+   [
+    0.6309999823570251,
+    "image",
+    "ibn-al-haytham-eye-diagram-study.png",
+    "My study sheet comparing Ibn al-Haytham’s eye diagram with a modern se"
+   ],
+   [
+    0.628000020980835,
+    "image",
+    "retina-layers-plate.png",
+    "Layers and cell types of the vertebrate retina, ink-and-wash plate"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1647,
+  "plain_wall": 1.67,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "I10",
+  "cat": "text→image",
+  "query": "lightning bolt",
+  "sem": 1,
+  "sem_ms": 1386,
+  "sem_wall": 1.41,
+  "top": [
+   [
+    0.6909999847412109,
+    "image",
+    "lightning.jpg",
+    "lightning.jpg"
+   ],
+   [
+    0.5860000252723694,
+    "image",
+    "target.jpg",
+    "target.jpg"
+   ],
+   [
+    0.5860000252723694,
+    "image",
+    "cactus.jpg",
+    "cactus.jpg"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1055,
+  "plain_wall": 1.07,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "X1",
+  "cat": "image→image",
+  "query": "ultramarine-lapis-route-map.png",
+  "sem": 1,
+  "sem_ms": 4169,
+  "sem_wall": 4.19,
+  "top": [
+   [
+    0.8289999961853027,
+    "image",
+    "silk-road-materia-medica-route-map.png",
+    "Route map: six drugs across Eurasia"
+   ],
+   [
+    0.7979999780654907,
+    "image",
+    "kangnido-framauro-sources-route-map.png",
+    "Map of transmission routes behind the two maps"
+   ],
+   [
+    0.7419999837875366,
+    "image",
+    "ultramarine-cross-section-stratigraphy.png",
+    "Cross-section stratigraphy of a mantle"
+   ]
+  ],
+  "kw": "n/a",
+  "bm25": "n/a"
+ },
+ {
+  "id": "X2",
+  "cat": "image→image",
+  "query": "microscope-onion-epidermis-page.png",
+  "sem": 1,
+  "sem_ms": 3764,
+  "sem_wall": 3.79,
+  "top": [
+   [
+    0.8360000252723694,
+    "image",
+    "microscope-cheek-cells-watercolour-page.png",
+    "Watercolour page of stained cheek cells"
+   ],
+   [
+    0.8029999732971191,
+    "image",
+    "microscope-blood-smear-ink-page.png",
+    "Ink and watercolour page of a blood smear field"
+   ],
+   [
+    0.7789999842643738,
+    "image",
+    "retina-layers-plate.png",
+    "Layers and cell types of the vertebrate retina, ink-and-wash plate"
+   ]
+  ],
+  "kw": "n/a",
+  "bm25": "n/a"
+ },
+ {
+  "id": "X3",
+  "cat": "image→image",
+  "query": "soccer.jpg",
+  "sem": 1,
+  "sem_ms": 1938,
+  "sem_wall": 1.96,
+  "top": [
+   [
+    0.8040000200271606,
+    "image",
+    "golf.jpg",
+    "golf.jpg"
+   ],
+   [
+    0.7940000295639038,
+    "image",
+    "baseball.jpg",
+    "baseball.jpg"
+   ],
+   [
+    0.777999997138977,
+    "image",
+    "basketball.jpg",
+    "basketball.jpg"
+   ]
+  ],
+  "kw": "n/a",
+  "bm25": "n/a"
+ },
+ {
+  "id": "X4",
+  "cat": "image→image",
+  "query": "ecorche-torso-sepia-wash-page.png",
+  "sem": 1,
+  "sem_ms": 3765,
+  "sem_wall": 3.79,
+  "top": [
+   [
+    0.8360000252723694,
+    "image",
+    "ecorche-lower-leg-red-chalk-sheet.png",
+    "Study sheet of the lower leg in red chalk"
+   ],
+   [
+    0.8220000267028809,
+    "image",
+    "ecorche-upper-limb-sketchbook-page.png",
+    "Sketchbook page of the upper limb in three layers"
+   ],
+   [
+    0.8069999814033508,
+    "image",
+    "gray-1858-labelling-comparison-plate.png",
+    "Labelling compared: letter keys versus labels on the structure"
+   ]
+  ],
+  "kw": "n/a",
+  "bm25": "n/a"
+ },
+ {
+  "id": "H1",
+  "cat": "hard",
+  "query": "the meeting where my advisor pushed back on my argument",
+  "sem": 1,
+  "sem_ms": 1186,
+  "sem_wall": 1.21,
+  "top": [
+   [
+    0.7120000123977661,
+    "text",
+    "Supervision Log.md",
+    "8 October 2025 — first meeting Talked through the proposal. Ruth likes"
+   ],
+   [
+    0.6970000267028809,
+    "text",
+    "Supervision Log.md",
+    "19 November 2025 Discussed the Darwin Centre — The Spirit Collection v"
+   ],
+   [
+    0.6930000185966492,
+    "text",
+    "Supervision Log.md",
+    "22 October 2025 The two pages. Ruth: “Good, but you’re attacking a sch"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1289,
+  "plain_wall": 1.32,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "H2",
+  "cat": "hard",
+  "query": "a blue colour discovered by accident in Berlin",
+  "sem": 1,
+  "sem_ms": 1133,
+  "sem_wall": 1.16,
+  "top": [
+   [
+    0.8009999990463257,
+    "text",
+    "Prussian Blue and the Great Wave.md",
+    "From Diesbach to Dejima Prussian blue, iron(III) hexacyanoferrate(II),"
+   ],
+   [
+    0.7450000047683716,
+    "text",
+    "Prussian Blue and the Great Wave.md",
+    "Prussian blue as a wider story Same pigment, other histories. Prussian"
+   ],
+   [
+    0.7390000224113464,
+    "text",
+    "Prussian Blue and the Great Wave.md",
+    "From Diesbach to Dejima Year | Event | Note 1704–06 | Diesbach, Berlin"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1268,
+  "plain_wall": 1.29,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "H3",
+  "cat": "hard",
+  "query": "我去年在佛罗伦萨看了什么",
+  "sem": 2,
+  "sem_ms": 1195,
+  "sem_wall": 1.22,
+  "top": [
+   [
+    0.7149999737739563,
+    "text",
+    "2026-05-15.md",
+    "Friday. Florence, last evening. Writing on the terrace of the guesthou"
+   ],
+   [
+    0.7059999704360962,
+    "text",
+    "La Specola, Florence — Day Two.md",
+    "Follow up Email the archivist about the eighteenth-century account boo"
+   ],
+   [
+    0.6890000104904175,
+    "text",
+    "La Specola, Florence — Day Two.md",
+    "Museo di Storia Naturale, Zoologia “La Specola”, Via Romana, Florence."
+   ]
+  ],
+  "plain": 2,
+  "plain_ms": 1077,
+  "plain_wall": 1.1,
+  "kw": null,
+  "bm25": null
+ },
+ {
+  "id": "H4",
+  "cat": "hard",
+  "query": "why does exercise make muscles take more oxygen from blood",
+  "sem": 1,
+  "sem_ms": 1114,
+  "sem_wall": 1.13,
+  "top": [
+   [
+    0.7260000109672546,
+    "text",
+    "Haemoglobin, Oxygen and the Bohr Effect.md",
+    "Oxygen delivery arithmetic C_{aO_2} = 1.34 \\times [\\mathrm{Hb}] \\times"
+   ],
+   [
+    0.7020000219345093,
+    "text",
+    "Haemoglobin, Oxygen and the Bohr Effect.md",
+    "Colour, briefly Oxyhaemoglobin absorbs strongly at 541 and 577 nm (the"
+   ],
+   [
+    0.6759999990463257,
+    "text",
+    "Haemoglobin, Oxygen and the Bohr Effect.md",
+    "Respiratory physiology notes, Feb 2022; the history section added June"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1176,
+  "plain_wall": 1.2,
+  "kw": null,
+  "bm25": 2
+ },
+ {
+  "id": "H5",
+  "cat": "hard-image",
+  "query": "bronze statue used for teaching acupuncture points",
+  "sem": 1,
+  "sem_ms": 1100,
+  "sem_wall": 1.12,
+  "top": [
+   [
+    0.675000011920929,
+    "image",
+    "neijing-bronze-figure-museum-case.png",
+    "Bronze acupuncture figure in a museum case"
+   ],
+   [
+    0.6039999723434448,
+    "image",
+    "neijing-ming-chart-vs-vesalius-sheet.png",
+    "Study sheet comparing a Ming point chart with a Vesalian figure"
+   ],
+   [
+    0.5920000076293945,
+    "image",
+    "neijing-channels-waterways-plate.png",
+    "Japanese-style plate of the twelve channels as waterways"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1080,
+  "plain_wall": 1.11,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "H6",
+  "cat": "hard-image",
+  "query": "curve of oxygen saturation against partial pressure",
+  "sem": 1,
+  "sem_ms": 1133,
+  "sem_wall": 1.16,
+  "top": [
+   [
+    0.6970000267028809,
+    "image",
+    "oxygen-dissociation-curve-plate.png",
+    "Oxygen dissociation curve with right and left shifts, museum-label pla"
+   ],
+   [
+    0.5929999947547913,
+    "image",
+    "haemoglobin-t-r-study-sheet.png",
+    "My study sheet: T and R states, salt bridges and the iron moving into "
+   ],
+   [
+    0.5789999961853027,
+    "image",
+    "copenhagen-blood-gas-apparatus.png",
+    "Danish-style glass tonometer and blood-gas apparatus in a museum case"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1109,
+  "plain_wall": 1.13,
+  "kw": null,
+  "bm25": 1
+ },
+ {
+  "id": "H7",
+  "cat": "hard-image",
+  "query": "照片：古代市场里的一个摊位",
+  "sem": 1,
+  "sem_ms": 1167,
+  "sem_wall": 1.19,
+  "top": [
+   [
+    0.6320000290870667,
+    "image",
+    "changan-west-market-stall-photo.png",
+    "Photograph: dried goods stall in a Xi'an market on the site of the old"
+   ],
+   [
+    0.5870000123977661,
+    "image",
+    "changan-ward-day-sketchbook.png",
+    "Her sketchbook: a day in one ward, from dawn drum to curfew"
+   ],
+   [
+    0.5709999799728394,
+    "image",
+    "ultramarine-lapis-market-photo.png",
+    "Rough lapis lazuli on a market table"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 1219,
+  "plain_wall": 1.25,
+  "kw": null,
+  "bm25": 2
+ },
+ {
+  "id": "H8",
+  "cat": "hard-image",
+  "query": "ink drawing of swirling blood behind a heart valve",
+  "sem": 2,
+  "sem_ms": 2064,
+  "sem_wall": 2.09,
+  "top": [
+   [
+    0.6800000071525574,
+    "image",
+    "leonardo-aortic-root-analysis-plate.png",
+    "Analysis plate of the aortic root after Leonardo"
+   ],
+   [
+    0.6800000071525574,
+    "image",
+    "leonardo-sinus-vortex-study-sheet.png",
+    "Study sheet of sinus vortices in pen and ink"
+   ],
+   [
+    0.6660000085830688,
+    "image",
+    "leonardo-valve-flow-diagram.png",
+    "Flow diagram of systole and diastole in the aortic root"
+   ]
+  ],
+  "plain": 1,
+  "plain_ms": 2058,
+  "plain_wall": 2.09,
+  "kw": null,
+  "bm25": 1
+ }
+]

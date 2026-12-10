@@ -398,7 +398,7 @@ impl Session {
     /// The open document a spec names (its session key, its path, its title), read in on first use.
     pub(crate) fn doc_index(&mut self, spec: &str) -> R<usize> { self.doc(spec) }
 
-    fn doc(&mut self, spec: &str) -> R<usize> {
+    pub(crate) fn doc(&mut self, spec: &str) -> R<usize> {
         // A document made in this run is known by its path until commit.
         if let Some(i) = self.docs.iter().position(|d| d.key == spec || d.path == spec.trim_matches('/')) { return Ok(i); }
         let id = self.find_entry(spec)?;
@@ -517,6 +517,8 @@ impl Session {
         match op {
             "ls" => self.ls(a),
             "find" => self.find(a),
+            "semantic_index" => self.semantic_index(a),
+            "semantic_search" => self.semantic_search(a),
             "load" => { let i = self.doc_arg(a)?; Ok(self.info(i)) }
             // `open` until 0.3: `quiet open` is now showing a document in the app.
             "open" => { eprintln!("quiet: operation \"open\" is now \"load\" (open will stop working in a later version)"); self.call("load", a) }
