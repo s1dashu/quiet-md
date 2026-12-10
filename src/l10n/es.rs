@@ -591,6 +591,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("浅色", "Claro"),
     ("深色", "Oscuro"),
     ("动画", "Animación"),
+    ("侧栏开合动画", "Animación de la barra lateral"),
+    ("系统启用减少动态效果时不播放。", "Desactivada cuando el sistema reduce el movimiento."),
     ("克制：切换即时，只有拖拽带动画。丰富：展开收起、选中和悬停也带动画。", "Mínima: los cambios son instantáneos y solo se anima el arrastre. Completa: también se animan expandir y contraer, la selección y el paso del puntero."),
     ("克制", "Mínima"),
     ("丰富", "Completa"),
