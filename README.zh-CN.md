@@ -154,12 +154,6 @@
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## 交流群
-
-微信用户可以扫描下方二维码，加入 Quiet 用户群。Discord 社区也即将上线。
-
-<img src="docs/images/wechat-group.webp" alt="微信用户群" width="200">
-
 ## 近期更新
 
 - **0.2.6**（12 月 10 日）：文件夹表格视图；属性支持标签、别名和日期选择器；HTML 块和 .mdx 文件原样保留；表格行列直接拖动；视频和图片改进；Mermaid 放大查看；JSON 格式化；默认页宽；修好一批问题。

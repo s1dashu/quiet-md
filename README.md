@@ -177,12 +177,6 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## Community
-
-WeChat users can scan the code below to join our user group. A Discord server is coming soon.
-
-<img src="docs/images/wechat-group.webp" alt="WeChat user group" width="200">
-
 ## Recent updates
 
 - **0.2.6** (Dec 10): a table view for folders; properties get tags, aliases and a date picker; HTML blocks and .mdx files kept as written; drag table rows and columns; better videos and pictures; zoomable Mermaid diagrams; JSON formatting; a default page width; many fixes.

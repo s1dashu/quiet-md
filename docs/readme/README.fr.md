@@ -154,12 +154,6 @@ Merci à toutes les personnes qui ont contribué à construire Quiet. Les issues
 
 [![Contributeurs](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## Communauté
-
-Si vous utilisez WeChat, scannez le code ci-dessous pour rejoindre notre groupe d’utilisateurs. Un serveur Discord arrive bientôt.
-
-<img src="../../docs/images/wechat-group.webp" alt="Groupe d’utilisateurs WeChat" width="200">
-
 ## Dernières mises à jour
 
 - **0.2.6** (10 déc) : une vue tableau pour les dossiers ; les propriétés gagnent étiquettes, alias et un sélecteur de date ; les blocs HTML et les fichiers .mdx restent tels quels ; lignes et colonnes de tableau à glisser ; vidéos et images améliorées ; diagrammes Mermaid agrandissables ; mise en forme JSON ; une largeur de page par défaut ; de nombreuses corrections.

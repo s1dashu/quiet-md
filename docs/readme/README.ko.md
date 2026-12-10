@@ -154,12 +154,6 @@ Quiet을 함께 만들어 주신 모든 분께 감사드립니다. 이슈를 환
 
 [![기여자](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## 커뮤니티
-
-WeChat 사용자는 아래 QR 코드를 스캔해 사용자 그룹에 참여할 수 있습니다. Discord 서버도 곧 열립니다.
-
-<img src="../../docs/images/wechat-group.webp" alt="WeChat 사용자 그룹" width="200">
-
 ## 최근 업데이트
 
 - **0.2.6**(12월 10일): 폴더 표 보기. 속성에 태그, 별칭, 날짜 선택기. HTML 블록과 .mdx 파일을 그대로 유지. 표의 행과 열을 바로 끌기. 동영상과 사진 개선, Mermaid 크게 보기, JSON 정리, 기본 페이지 너비, 여러 수정.

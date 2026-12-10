@@ -154,12 +154,6 @@ Quiet の開発に協力してくださったすべての方に感謝します�
 
 [![コントリビューター](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## コミュニティ
-
-WeChat をお使いの方は、下の QR コードからユーザーグループに参加できます。Discord サーバーも近日公開予定です。
-
-<img src="../../docs/images/wechat-group.webp" alt="WeChat ユーザーグループ" width="200">
-
 ## 最近の更新
 
 - **0.2.6**（12 月 10 日）: フォルダーの表ビュー。プロパティにタグ、エイリアス、日付ピッカー。HTML ブロックと .mdx ファイルをそのまま保持。表の行と列を直接ドラッグ。動画と画像の改善、Mermaid の拡大表示、JSON の整形、既定のページ幅、多くの修正。

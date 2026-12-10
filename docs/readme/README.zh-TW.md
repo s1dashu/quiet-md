@@ -154,12 +154,6 @@
 
 [![Contributors](https://raw.githubusercontent.com/s1dashu/quiet-md/contributors-assets/docs/images/contributors.svg?v=1)](https://github.com/s1dashu/quiet-md/graphs/contributors)
 
-## 交流群
-
-微信使用者可以掃描下方 QR Code，加入 Quiet 使用者群組。Discord 社群也即將推出。
-
-<img src="../../docs/images/wechat-group.webp" alt="微信使用者群組" width="200">
-
 ## 近期更新
 
 - **0.2.6**（12 月 10 日）：資料夾表格檢視；屬性支援標籤、別名和日期選擇器；HTML 區塊和 .mdx 檔案原樣保留；表格列欄直接拖動；影片和圖片改進；Mermaid 放大檢視；JSON 格式化；預設頁寬；修好一批問題。
