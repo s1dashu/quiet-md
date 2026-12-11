@@ -38,15 +38,14 @@ index 3a3429c8209005d480ae8311dfb5c91159e2b139..b02a27cdd1ac225aed127768ff2ad774
      }
  }
 diff --git a/crates/gpui_macos/src/window.rs b/crates/gpui_macos/src/window.rs
-index 3dccc7a58cff96c6c60179277e54cb99c518965c..e8087090a8f9173a7d72f74e444be191117dd1ab 100644
+index 3dccc7a58cff96c6c60179277e54cb99c518965c..f7d77b1a665d63428f7c662246cbba5a4be8f26c 100644
 --- a/crates/gpui_macos/src/window.rs
 +++ b/crates/gpui_macos/src/window.rs
-@@ -2770,6 +2770,8 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
+@@ -2770,6 +2770,7 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
              CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
              CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
              CursorStyle::None => blank_cursor(),
-+            // Undocumented, as the resize ones above (WebKit's CSS `move`)
-+            CursorStyle::Move => msg_send![class!(NSCursor), _moveCursor],
++            CursorStyle::Move => msg_send![class!(NSCursor), openHandCursor],
          }
      }
  }
