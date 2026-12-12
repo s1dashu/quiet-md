@@ -196,6 +196,8 @@ pub struct Layout {
     /// Where a dragged tab would land: the pane and the zone.
     pub drop: Option<(u64, Zone)>,
     save_task: Option<Task<()>>,
+    /// What the tab in front showed as last drawn (`moved`); None before the first frame.
+    shown: Option<Option<String>>,
     /// Each split's bounds as last drawn, by its path from the root (dragging its divider).
     split_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<Vec<bool>, Bounds<Pixels>>>>,
     /// The width of the pane being drawn, and after the frame the pane in front's (0: not drawn yet).
@@ -257,13 +259,15 @@ struct StripScroll {
 impl Default for Layout {
     fn default() -> Self {
         Layout { panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
-            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true),
+            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true),
             hovered: None, strips: Default::default(), edge: None, edge_task: None, doc_drop: None, places: Default::default() }
     }
 }
 
 impl Layout {
     fn id(&mut self) -> u64 { self.next += 1; self.next }
+    /// The tab in front went on to another page since the last frame; the first frame only takes note.
+    fn moved(&mut self, now: Option<String>) -> bool { let was = self.shown.replace(now); was.is_some() && was != self.shown }
     pub fn count(&self) -> usize { self.panes.iter().map(|p| p.tabs.len()).sum() }
     /// The strip shows once there is more than one tab in the window (one alone looks as it always did).
     pub fn strip(&self) -> bool { !self.compact.get() && self.count() > 1 }
@@ -696,13 +700,23 @@ impl Workspace {
         }));
     }
 
-    /// The layout into `Settings::tabs`.
+    /// Each frame: another page in the same tab is written down too (#692) — only the tabs' own changes were,
+    /// so a Quiet ended without 退出 came back on the page the tab had first shown.
+    pub(crate) fn note_shown(&mut self, cx: &mut Context<Self>) {
+        if self.starting() { return }
+        let now = self.target_now();
+        if self.tabs.moved(now) { self.tabs_changed(cx); }
+    }
+
+    /// The layout into `Settings::tabs`. Not before the last one is back (`open_start`): it would be lost.
     pub(crate) fn save_tabs(&mut self) {
-        if self.frame != crate::quick_note::Frame::Main { return }
+        if self.frame != crate::quick_note::Frame::Main || self.starting() { return }
         self.tabs.save_task = None;
         let saved = self.saved_node(&self.tabs.root);
         let mut s = self.store.settings();
-        s.tabs = serde_json::to_value(saved).ok();
+        let tabs = serde_json::to_value(saved).ok();
+        if s.tabs == tabs { return }
+        s.tabs = tabs;
         if let Err(e) = self.store.save_settings(&s) { crate::logging::write(&format!("Could not save the tabs: {e:#}")); }
     }
 
@@ -1491,4 +1505,22 @@ fn drop_bar() -> Hsla { crate::design::color::muted_foreground() }
 trait TipWhen: Sized { fn tip_label_when(self, on: bool, label: String) -> Self; }
 impl<T: crate::ui::TipExt> TipWhen for T {
     fn tip_label_when(self, on: bool, label: String) -> Self { if on { self.tip_label(label, crate::ui::TipSide::Below) } else { self } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Layout;
+
+    /// #692: pages opened one after another in the same tab are each written down, 设置 left for one too.
+    #[test]
+    fn another_page_in_the_same_tab_is_a_change() {
+        let mut l = Layout::default();
+        let page = |s: &str| Some(s.to_string());
+        assert!(!l.moved(page(super::SETTINGS)), "the first frame shows what was just read back");
+        assert!(!l.moved(page(super::SETTINGS)));
+        assert!(l.moved(page("a")));
+        assert!(!l.moved(page("a")));
+        assert!(l.moved(page("b")));
+        assert!(l.moved(None), "the default page");
+    }
 }
