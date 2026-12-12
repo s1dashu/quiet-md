@@ -24,6 +24,6 @@ Escapes: \*not emphasis\*, \_not\_, \<b>not a tag\</b>. Z
 1\. not a list Z
 \# not a heading Z
 
-Line with a hard break\ Z
+Line with a hard break Z\
 next line. Z
 Snake_case_words and 2*3*4 maths. Z

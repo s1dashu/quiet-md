@@ -597,7 +597,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// outlives updates: a new version reading every document again made its first
 /// launch after 重启以更新 the slow one (2 s for 15,000 notes on a Mac, far longer on
 /// Windows).
-const PARSED_CACHE: u32 = 10;
+const PARSED_CACHE: u32 = 11;
 
 #[derive(Serialize, Deserialize)]
 struct ParsedCache { version: String, docs: HashMap<PathBuf, CachedDoc> }
@@ -7076,7 +7076,7 @@ mod tests {
     /// `PARSED_CACHE`, then set `DIGEST` to what this test prints.
     #[test]
     fn parsed_cache_digest_follows_parsed_cache() {
-        const DIGEST: (u32, &str) = (10, "217317cc53ddf3b9fa500b0e");
+        const DIGEST: (u32, &str) = (11, "fcca8eb2f7ec79d06695ccd1");
         let lib = Lib::new("listcache-digest");
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         crate::vfs::create_dir_all(lib.0.join("vault/Folder")).unwrap();

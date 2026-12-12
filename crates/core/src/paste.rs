@@ -2050,6 +2050,10 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         }
         // Leading spaces stay literal; so do a file's tabs (a paste's runs of them are one space).
         let line = line.trim_end();
+        // A file's `\` at the end of a line, the paragraph going on under it, is the break itself, not a character
+        // (CommonMark's hard break, #676): each line is a paragraph here already.
+        let goes_on = |l: &&str| matches!(&md_blocks(&[*l], off, None)[..], [b] if b.kind == BlockKind::Text);
+        let line = if off.file && escaped(line.as_bytes(), line.len()) && lines.get(i + 1).is_some_and(goes_on) { line[..line.len() - 1].trim_end() } else { line };
         out.push(Block::new(BlockKind::Text, md_inline(&if off.file { line.to_string() } else { tabs(line) })));
         i += 1;
     }
@@ -2869,7 +2873,7 @@ fn code_span_end(b: &[u8], at: usize) -> usize {
 }
 
 /// Whether the byte at `at` follows an odd number of backslashes.
-fn escaped(b: &[u8], at: usize) -> bool {
+pub(crate) fn escaped(b: &[u8], at: usize) -> bool {
     b[..at].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1
 }
 

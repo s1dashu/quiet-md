@@ -1539,8 +1539,14 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
         });
     }
     let mut out = String::new();
+    // A paragraph's line whose `\` at its end is its break (`md_blocks`), the paragraph going on under it.
+    let breaks = |k: usize| tight_at(k + 1) && { let t = text_of(old[k].1); crate::paste::escaped(t.as_bytes(), t.len()) };
+    // What goes after the line just written if the paragraph goes on under it: the break's `\` it had, or one that
+    // keeps a `\` ending its words a character. Elsewhere a break would be a character shown, so it isn't written.
+    let mut hold_next = String::new();
     for (j, p) in pieces.iter().enumerate() {
         let m = matched[j];
+        let end = out.len();
         // A changed paragraph after a paragraph, where the file's are tight:
         // the gap it took over, the one after its neighbour, or at the end
         // the one before that neighbour.
@@ -1569,7 +1575,15 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
             }
             _ => out.push_str(sep),
         }
+        let hold = std::mem::take(&mut hold_next);
+        if p.para && &out[end..] == "\n" { out.insert_str(end, &hold); }
         match m {
+            Some(k) if breaks(k) => {
+                let t = text_of(old[k].1);
+                let words = t[..t.len() - 1].trim_end();
+                out.push_str(words);
+                hold_next = t[words.len()..].to_string();
+            }
             Some(k) => out.push_str(&text_of(old[k].1)),
             None => {
                 let was = at[j].map(|k| text_of(old[k].1)).unwrap_or_default();
@@ -1578,8 +1592,10 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
                     Some(s) => out.push_str(&s),
                     None => out.push_str(&edited(&p.text, &was)),
                 }
+                if p.para && at[j].is_some_and(breaks) { hold_next.push('\\'); }
             }
         }
+        if p.para && hold_next.is_empty() && crate::paste::escaped(out.as_bytes(), out.len()) { hold_next.push('\\'); }
     }
     // The file's own ending when its last block is still last.
     match (at.last().copied().flatten(), old.last()) {
@@ -2269,6 +2285,37 @@ mod tests {
         // Another editor's spacer lines are empty paragraphs too; a paste, a copy are as before.
         assert_eq!(texts(&parse_file("a\n\n&nbsp;\n\nb\n", "t", None)), ["a", "", "b"]);
         assert_eq!(clipboard(None, &doc(&["a", "", "b "]).blocks, Path::new("/")), "a\n\nb\n");
+    }
+    /// A backslash ending a line with more under it is a line break (#676), not shown; the file keeps it,
+    /// its line edited or not. At a paragraph's end, or escaped, it is the character.
+    #[test]
+    fn a_backslash_at_a_lines_end_is_a_break() {
+        use super::*;
+        let texts = |d: &Document| d.blocks.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>();
+        let src = "one\\\ntwo \\\nthree\n\nend\\\n\nkept\\\\\nlast\n";
+        assert_eq!(texts(&parse_file(src, "t", None)), ["one", "two", "three", "end\\", "kept\\", "last"]);
+        let save = |edit: &dyn Fn(&mut Document)| { let mut d = parse_file(src, "t", None); edit(&mut d); write_file_with(&d, "", &Options { original: Some(src), ..Default::default() }).text };
+        assert_eq!(save(&|_| {}), src);
+        assert_eq!(save(&|d| d.blocks[5].text = RichText::plain("new")), src.replace("last", "new"));
+        assert_eq!(save(&|d| d.blocks[0].text = RichText::plain("ONE")), src.replace("one", "ONE"));
+        // Where the paragraph no longer goes on, the break goes, and only it; a `\` that was a character stays one.
+        for (src, left) in [("one \\\ntwo\n", "one\n"), ("one\\\ntwo\n\n- item  \n", "one\n\n- item  \n")] {
+            let mut d = parse_file(src, "t", None);
+            d.blocks.remove(1);
+            assert_eq!(write_file_with(&d, "", &Options { original: Some(src), ..Default::default() }).text, left, "the line under it gone");
+        }
+        assert_eq!(save(&|d| { d.blocks.remove(2); }), src.replace("three\n\n", ""), "the next paragraph takes its place");
+        assert_eq!(save(&|d| { d.blocks.remove(1); }), src.replace("two \\\n", ""), "the one between gone");
+        let more = save(&|d| d.blocks.insert(4, Block::text("new")));
+        assert_eq!(texts(&parse_file(&more, "t", None)), ["one", "two", "three", "end\\", "new", "kept\\", "last"], "{more}");
+        assert!(more.starts_with("one\\\ntwo \\\nthree\n\n") && more.ends_with("kept\\\\\nlast\n"), "{more}");
+        assert_eq!(texts(&parse_file("in C:\\dir\\\n- item\n", "t", None)), ["in C:\\dir\\", "item"], "a list ends the paragraph");
+        // Typed at the end of a line, it is written so that it reads back.
+        let d = Document { blocks: vec![Block::text("C:\\dir\\"), Block::text("next")], ..Default::default() };
+        for vault in [None, Some(Attach::of(Path::new("/no-such-vault")))] {
+            let md = write_file_with(&d, "", &Options { attach: vault.as_ref(), ..Default::default() }).text;
+            assert_eq!(texts(&parse_file(&md, "t", None)), ["C:\\dir\\", "next"], "{md}");
+        }
     }
     /// In an Obsidian vault, a paragraph typed after another is the next line of the file, as
     /// Obsidian writes lines, not one after an empty line (which Obsidian shows as one, #463):
