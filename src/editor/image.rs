@@ -478,6 +478,7 @@ pub fn picture_ready(path: &Path, long: f32, cx: &App) -> Option<Instant> {
 /// Decodes `path` with its long edge at most `cap` pixels (0: as is), keeping a few pixels of
 /// it for `tiny`.
 fn decode_kept(path: &Path, cap: u32) -> Decoded {
+    if let Some(moving) = animated_webp(path, cap) { return Ok(moving) }
     let (im, w, _) = shrunk(path, cap)?;
     if cap > 0 {
         let mut t = im.thumbnail(TINY_SIDE, TINY_SIDE).into_rgba8();
@@ -489,6 +490,35 @@ fn decode_kept(path: &Path, cap: u32) -> Decoded {
         TINY.lock().unwrap().get_or_insert_with(HashMap::new).insert(Arc::from(path), (small, mean, Instant::now(), false));
     }
     finish(im, w)
+}
+
+/// An animated WebP with its frames (#674: only its first showed), each with its long edge at most `cap`,
+/// as a still one is. None for any other file, told by its first bytes, and for one whose frames don't
+/// all read: its first is shown then, as a still.
+fn animated_webp(path: &Path, cap: u32) -> Option<Arc<RenderImage>> {
+    use image::{AnimationDecoder as _, ImageDecoder as _};
+    let mut head = [0u8; 21];
+    std::io::Read::read_exact(&mut fdl_core::vfs::File::open(path).ok()?, &mut head).ok()?;
+    // The extended header's flags: 0x02 is the animation's.
+    if !(head.starts_with(b"RIFF") && &head[8..16] == b"WEBPVP8X" && head[20] & 0x02 != 0) { return None }
+    let bytes = fdl_core::vfs::read(path).ok()?;
+    let mut d = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes)).ok()?;
+    if !d.has_animation() { return None }
+    let _ = d.set_background_color(image::Rgba([0, 0, 0, 0]));
+    let (w, h) = d.dimensions();
+    let k = if cap > 0 { (cap as f64 / w.max(h).max(1) as f64).min(1.) } else { 1. };
+    let (sw, sh) = (((w as f64 * k).round() as u32).max(1), ((h as f64 * k).round() as u32).max(1));
+    let mut frames = vec![];
+    for f in d.into_frames() {
+        let f = f.ok()?;
+        let delay = f.delay();
+        let mut im = f.into_buffer();
+        if k < 1. { im = image::imageops::thumbnail(&im, sw, sh); }
+        for px in im.as_chunks_mut::<4>().0 { px.swap(0, 2); }
+        frames.push(image::Frame::from_parts(im, 0, 0, delay));
+    }
+    if frames.is_empty() { return None }
+    Some(Arc::new(RenderImage::new(frames).with_scale_factor(sw as f32 / w.max(1) as f32)))
 }
 
 /// The shrunken image keeps the file's size for layout through its scale factor.
@@ -814,7 +844,7 @@ impl ImageCache for DocImages {
             self.keep_sweeping(cx);
             self.0.borrow_mut().insert(r.clone(), Slot { path: key.as_ref().map(|k| k.0.clone()), image: None, used: now, windows: HashMap::from([(id, now)]), generation: generation.clone(), waiters: vec![window.current_view()], ready: None, whole: untracked, wanted: wanted.clone() });
             let generation = Arc::downgrade(&generation);
-            // Animated GIFs keep all their frames at full size (gpui's loader).
+            // Animated GIFs keep all their frames at full size (gpui's loader); WebPs theirs in `animated_webp`.
             let gif = key.as_ref().is_some_and(|(p, _)| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")));
             let work: Work = match key {
                 Some((p, c)) if !gif => Ok((p, c)),
@@ -3272,6 +3302,34 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
             assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "no part left");
         }
+    }
+
+    /// #674: an animated WebP keeps its frames and their times, shrunk like a still; a still one is one frame.
+    #[test]
+    fn animated_webps_keep_their_frames() {
+        let still = |c: [u8; 4]| {
+            let mut out = vec![];
+            image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(&c.repeat(40 * 20), 40, 20, image::ExtendedColorType::Rgba8).unwrap();
+            out
+        };
+        let (red, blue) = (still([255, 0, 0, 255]), still([0, 0, 255, 255]));
+        let chunk = |name: &[u8; 4], data: &[u8]| { let mut c = name.to_vec(); c.extend((data.len() as u32).to_le_bytes()); c.extend(data); if data.len() % 2 == 1 { c.push(0) } c };
+        let u24 = |n: u32| n.to_le_bytes()[..3].to_vec();
+        // The still files' own image chunk (after RIFF, size, WEBP), framed.
+        let frame = |f: &[u8], ms: u32| chunk(b"ANMF", &[u24(0), u24(0), u24(39), u24(19), u24(ms), vec![0], f[12..].to_vec()].concat());
+        let body = [b"WEBP".to_vec(), chunk(b"VP8X", &[vec![0x12, 0, 0, 0], u24(39), u24(19)].concat()), chunk(b"ANIM", &[0; 6]), frame(&red, 80), frame(&blue, 200)].concat();
+        let dir = fdl_core::vfs::TestDir::new("quiet-webp");
+        let (moving, one) = (dir.join("a.webp"), dir.join("b.webp"));
+        std::fs::write(&moving, chunk(b"RIFF", &body)).unwrap();
+        std::fs::write(&one, &red).unwrap();
+        for (cap, w) in [(0, 40), (10, 10)] {
+            let im = decode_kept(&moving, cap).unwrap();
+            assert_eq!((im.frame_count(), im.size(0).width.0), (2, w), "cap {cap}");
+            assert_eq!([0, 1].map(|i| im.delay(i).numer_denom_ms().0 / im.delay(i).numer_denom_ms().1), [80, 200]);
+            // BGRA (the decoder's blending may round a channel down by one)
+            for (i, want) in [[0u8, 0, 255, 255], [255, 0, 0, 255]].iter().enumerate() { assert!(im.as_bytes(i).unwrap()[..4].iter().zip(want).all(|(a, b)| a.abs_diff(*b) <= 1), "frame {i}"); }
+        }
+        assert_eq!(decode_kept(&one, 0).unwrap().frame_count(), 1);
     }
 
     /// #648: an SVG file, a `data:` SVG written out or in base64, and SVG code become a PNG drawn
