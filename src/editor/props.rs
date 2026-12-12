@@ -67,6 +67,13 @@ impl Editor {
         self.changed_preserving_viewport(window, cx);
     }
 
+    /// 移除属性 (the header's entry): the page's properties all go, its front matter with them; ⌘Z
+    /// brings them back.
+    pub(super) fn remove_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.props_ui.edit = None;
+        self.write_props(String::new(), window, cx);
+    }
+
     /// 添加属性 (the header's entry, the panel's last row): a name to type.
     pub(super) fn add_prop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.props_ui.folded = false;
@@ -240,7 +247,8 @@ impl Editor {
 
     /// The panel under the title (None: nothing to show).
     pub(super) fn props_el(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.has_props_panel() { return None }
+        // 外观 › 文档属性 off: no panel (the front matter stays in the file as it is)
+        if !crate::settings::doc_props() || !self.has_props_panel() { return None }
         let src = self.props_src();
         let ro = self.read_only;
         let editing = self.props_ui.edit.as_ref().map(|(w, f, _)| (w.clone(), f.clone()));
