@@ -232,6 +232,9 @@ pub fn rebuild(cx: &mut App) {
     let tops = cx.global::<crate::shared_store::SharedStore>().shown_tops();
     let conflicts = cx.global::<Cloud>().conflicts.clone();
     let (pair_seen, pairs) = cx.global::<Cloud>().pairs.clone();
+    // What a bucket keeps, read before the runtime is borrowed below.
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    let buckets: Vec<FolderSync> = cx.try_global::<crate::s3::S3>().map(|s| s.status.clone()).unwrap_or_default();
     let Some(rt) = the(cx) else { return };
     let c = rt.home.load();
     let account = match &c.user {
@@ -245,7 +248,7 @@ pub fn rebuild(cx: &mut App) {
     };
     crate::profile::set_account(match &account { AccountState::SignedIn { name, picture, .. } => Some((name.clone(), picture.clone())), _ => None });
     let signed_in = matches!(account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
-    let folders = tops.iter().map(|(key, name, path, _)| {
+    let mut folders: Vec<FolderSync> = tops.iter().map(|(key, name, path, _)| {
         let link = c.link(key);
         let linking = link.is_none() && rt.linking.contains(key);
         // added to come down from the cloud and not linked yet: its first download, from the start
@@ -262,6 +265,9 @@ pub fn rebuild(cx: &mut App) {
         };
         FolderSync { key: key.clone(), name: name.clone(), library: link.map(|l| l.library.clone()).or(joining).or_else(|| linking.then(String::new)), state, conflicts: conflicts.get(key).map_or(0, Vec::len) }
     }).collect();
+    // A bucket's folders: the page says the bucket's state and its buttons serve it.
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    crate::s3::desktop::fill_unlinked(&mut folders, &buckets);
     let free: Vec<api::Library> = if signed_in { rt.libraries.iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id) && !rt.joining.iter().any(|(_, j)| *j == l.id)).cloned().collect() } else { vec![] };
     // the folders here not syncing, and the cloud's free ones they may be (one folder, shown once)
     let unsynced: Vec<(String, PathBuf, String)> = tops.iter().filter(|(key, ..)| c.link(key).is_none() && !rt.linking.contains(key)).map(|(k, n, p, _)| (k.clone(), p.clone(), n.clone())).collect();
@@ -511,7 +517,16 @@ fn top_path(key: &str, cx: &App) -> Option<PathBuf> { cx.global::<crate::shared_
 
 pub fn set_folder(key: &str, on: bool, join: Option<String>, cx: &mut App) {
     let path = top_path(key, cx);
+    // A folder a bucket already keeps: one service at a time (sync.md D13). Read before the
+    // runtime is borrowed below.
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    let bucket = on && crate::s3::linked(key);
     let Some(rt) = the(cx) else { return };
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    if bucket {
+        rt.states.insert(key.into(), SyncState::Attention(Reason::OtherSync));
+        return changed(cx)
+    }
     if on {
         let (Some(path), Some(token)) = (path, rt.token.clone()) else { return };
         // One turn-on at a time: the switch reads on while it runs, so a second click can't make a second library.

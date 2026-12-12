@@ -13,7 +13,27 @@ use std::time::Duration;
 /// request, so a proxy found (or set, or started) after this was made is used. One agent
 /// per way to connect, each keeping its connections; the way that last worked is tried first.
 #[derive(Clone)]
-pub struct UreqHttp { fixed: Option<Route>, local: bool, agents: Arc<Mutex<HashMap<Option<String>, ureq::Agent>>>, good: Arc<Mutex<Option<Option<String>>>> }
+pub struct UreqHttp {
+    fixed: Option<Route>,
+    local: bool,
+    agents: Arc<Mutex<HashMap<Option<String>, ureq::Agent>>>,
+    good: Arc<Mutex<Option<Option<String>>>>,
+    limits: Limits,
+}
+
+/// What a third-party endpoint asks of the agent: one request's limit, plain
+/// http (a server of one's own), and whether its certificate is checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// None: this app's own (3 hours overall, 60 s of silence).
+    pub timeout: Option<Duration>,
+    pub allow_http: bool,
+    pub verify_tls: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Self { Limits { timeout: None, allow_http: false, verify_tls: true } }
+}
 
 /// The largest body read back: one object or batch is at most 32 MB, the panel's web build (`quiet`'s
 /// panel/web.rs) about 35.
@@ -24,11 +44,21 @@ impl UreqHttp {
     /// environment, Settings › Sync and the system ([`proxy::route`]).
     pub fn new(proxy: Option<&str>) -> Self {
         let fixed = proxy.map(|p| Route { proxies: vec![proxy::url_of(p)], direct: false, bypass: String::new(), from: Source::Setting });
-        UreqHttp { fixed, local: false, agents: Arc::default(), good: Arc::default() }
+        UreqHttp { fixed, local: false, agents: Arc::default(), good: Arc::default(), limits: Limits::default() }
     }
 
     /// Plain `http://` allowed too, no proxy: a local `wrangler dev`.
-    pub fn local() -> Self { UreqHttp { fixed: Some(Route::direct()), local: true, agents: Arc::default(), good: Arc::default() } }
+    pub fn local() -> Self {
+        UreqHttp { fixed: Some(Route::direct()), local: true, agents: Arc::default(), good: Arc::default(), limits: Limits { allow_http: true, ..Limits::default() } }
+    }
+
+    /// An endpoint's own settings (an S3 connection): its timeout, plain http if
+    /// it has no certificate, and whether the certificate is checked. One agent
+    /// per way, as [`new`](Self::new).
+    pub fn configured(proxy: Option<&str>, limits: Limits) -> Self {
+        let fixed = proxy.map(|p| Route { proxies: vec![proxy::url_of(p)], direct: false, bypass: String::new(), from: Source::Setting });
+        UreqHttp { fixed, local: false, agents: Arc::default(), good: Arc::default(), limits }
+    }
 
     /// The way the last request that went through used: a proxy's URL, or None directly (`quiet sync check`).
     pub fn way(&self) -> Option<Option<String>> { self.good.lock().unwrap_or_else(|e| e.into_inner()).clone() }
@@ -37,12 +67,12 @@ impl UreqHttp {
         let mut agents = self.agents.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(a) = agents.get(way) { return Ok(a.clone()) }
         let proxy = match way { Some(p) => Some(ureq::Proxy::new(p).map_err(|e| format!("{p}: {e}"))?), None => None };
-        let agent: ureq::Agent = if self.local {
-            ureq::Agent::config_builder().http_status_as_error(false).proxy(None).timeout_global(Some(Duration::from_secs(300))).build().into()
+        let mut b = if self.local {
+            ureq::Agent::config_builder().http_status_as_error(false).proxy(None).timeout_global(Some(Duration::from_secs(300)))
         } else {
             ureq::Agent::config_builder()
                 .http_status_as_error(false)
-                .https_only(true)
+                .https_only(!self.limits.allow_http)
                 .proxy(proxy)
                 // Through a local proxy that isn't there, refused at once; straight to a blocked host, this long.
                 .timeout_connect(Some(Duration::from_secs(15)))
@@ -55,8 +85,14 @@ impl UreqHttp {
                 .timeout_per_write(Some(Duration::from_secs(60)))
                 .timeout_global(Some(Duration::from_secs(3 * 3600)))
                 .user_agent(concat!("Quiet/", env!("CARGO_PKG_VERSION")))
-                .build().into()
         };
+        // An endpoint's own settings (an S3 connection): its limit over this app's.
+        if let Some(t) = self.limits.timeout {
+            b = b.timeout_global(Some(t)).timeout_per_read(Some(t)).timeout_per_write(Some(t)).timeout_connect(Some(t.min(Duration::from_secs(15))));
+        }
+        // A self-signed certificate the person accepted (the settings say so, in as many words).
+        if !self.limits.verify_tls { b = b.tls_config(ureq::tls::TlsConfig::builder().disable_verification(true).build()) }
+        let agent: ureq::Agent = b.build().into();
         agents.insert(way.clone(), agent.clone());
         Ok(agent)
     }
@@ -221,7 +257,7 @@ mod tests {
         let free = || std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
         let (a, b) = (free(), free());
         let route = Route { proxies: vec![format!("http://127.0.0.1:{a}"), format!("socks5h://127.0.0.1:{b}")], direct: false, bypass: String::new(), from: Source::Pac };
-        let http = UreqHttp { fixed: Some(route), local: false, agents: Arc::default(), good: Arc::default() };
+        let http = UreqHttp { fixed: Some(route), local: false, agents: Arc::default(), good: Arc::default(), limits: Limits::default() };
         let r = http.send(Request { method: "GET".into(), url: "https://oauth2.googleapis.com/token".into(), headers: vec![], body: None });
         let Err(Error::Offline(m)) = r else { panic!("{r:?}") };
         assert!(m.starts_with(&format!("oauth2.googleapis.com: http://127.0.0.1:{a}: ")) && m.contains(&format!("; socks5h://127.0.0.1:{b}: ")), "{m}");

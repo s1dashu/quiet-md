@@ -150,6 +150,7 @@ Whiteboard and history modules in core:
 | Undo and actions | `history` (store, delta, history), `actions.rs` and `actions/` (one function per upstream action) |
 | Output | `display` (shared backend display list), `export_svg` |
 | `remote/` | Git sync without git (docs/design/sync.md §2.1): `SyncRemote` and its GitHub REST client (`github.rs`, HTTP through curl in `curl.rs`, tarballs in `tar.rs`), an in-memory `FakeRemote`, and `engine.rs`, one pull → merge → push of a folder; not wired into the app yet |
+| `remote/s3/` | A third-party S3-compatible bucket as a remote (docs/design/s3-sync.md): SigV4 (`sig.rs`), the signed calls (`client.rs`), the layout (`store.rs`: content-addressed objects and one head per device, the deepest wins), `S3Remote`, `local.rs` (this computer's connections, links, keychain secret and one sync), a bucket in memory (`fake.rs`) |
 | `versions.rs` | Directory-indexed document snapshots, throttling, quotas and trash integration |
 | `diff.rs` / `changes.rs` | Dependency-free line LCS and block-level LCS for snapshot highlighting |
 | `provenance.rs` | Who writes: the app, the CLI (and the agent it runs in, from the environment), an MCP client, a script, a sync; an agent's last save of each file, named on the bar when a save in Quiet merges that change |
@@ -188,6 +189,7 @@ Whiteboard and history modules in core:
 | `selftest.rs` | Release self-test: fixed end-to-end scenarios that shipped builds run with `--self-test`. See tools/harness/README.md. |
 | `history.rs` | Version drawer grouped by day, in-place read-only preview, change highlighting, naming, restore, save a copy and delete |
 | `board/` view | `BoardView` replaces the document in the note area. `mod.rs` owns the scene, store and commit loop, `canvas.rs` dispatches pointers, `keys.rs` handles shortcuts, `run.rs` / `action.rs` implement actions and clipboard, `text_editor.rs` edits text and `frame_name.rs` renames frames. `fonts.rs` registers Excalidraw's fonts; `font_hint.rs` shows the CJK one downloading (`font_downloads.rs`, docs/FONTS.md). `editor/board.rs` handles thumbnails and entering/leaving the board. |
+| `s3/` | 第三方存储 (docs/design/s3-sync.md): the `S3` global the settings page and the sidebar read, a thread per synced folder (`runtime.rs`: a change, the person, or a minute's poll), the pump that turns what they report into status (`desktop.rs`), and 设置 › 同步's 另一种同步方式 row (`settings.rs`). The connections, links and keychain secret are core's (`fdl_core::remote::s3::local`); `sync_status.rs` answers which backend syncs a folder |
 | `board/tools/` | Tool state machines: `selection` (drag, handles and marquee), `shape`, `linear`, `freedraw`, `text`, `eraser`, `lasso`, `image`, `crop`, `flowchart` |
 | `board/` rendering | GPUI backend in `render.rs` and `render_geom.rs` (CPU clipping and image resampling), vello_cpu in `render_vello.rs`, overlays for selection bounds, handles and snap lines in `overlay.rs` |
 | `board/chrome/` | Toolbar, properties, palettes, context menu, zoom controls and shortcut help |

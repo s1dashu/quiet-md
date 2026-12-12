@@ -70,7 +70,11 @@ pub fn drive_note(id: &str, on: bool) -> String {
 /// the same (each one's state, ⋯ and a switch that waits for a sign-in). Signed in, the home: what needs the
 /// person, the account, the folders (the cloud's others and the recently removed folded), a row per page
 /// (登录方式, 登录的设备, 云端空间, 导出数据) and 退出登录; or one of those pages (`view.sub`).
-pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, inputs: Option<super::own::Inputs>) -> Div {
+/// The way that needs no account (a bucket of one's): its button beside the sign-ins, the
+/// panel that button opens, and the card it gets once signed in.
+pub struct OtherWay { pub button: AnyElement, pub panel: Option<AnyElement>, pub section: AnyElement }
+
+pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, inputs: Option<super::own::Inputs>, other: Option<OtherWay>) -> Div {
     let g = geo();
     let body = div().w_full().flex().flex_col().gap(px(g.section_gap)).when(super::own::shows_chooser(s), |d| d.child(super::own::chooser(s, on)));
     // A server of one's own: being set up, connected, or the connection gone.
@@ -90,10 +94,13 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
         };
     }
     match &s.account {
-        AccountState::SignedOut => body.child(signed_out(s.sign_in_error.as_deref(), on)).children(local.map(|l| folders(s, view, on, Some(l)))),
-        AccountState::SigningIn => body.child(signing_in(on)).children(local.map(|l| folders(s, view, on, Some(l)))),
+        AccountState::SignedOut => match other {
+            Some(o) => body.child(signed_out(s.sign_in_error.as_deref(), on, Some(o.button), o.panel)).children(local.map(|l| folders(s, view, on, Some(l)))),
+            None => body.child(signed_out(s.sign_in_error.as_deref(), on, None, None)).children(local.map(|l| folders(s, view, on, Some(l)))),
+        },
+        AccountState::SigningIn => body.child(signing_in(on)).children(other.map(|o| o.section)).children(local.map(|l| folders(s, view, on, Some(l)))),
         AccountState::SignedIn { email, name, picture } => match view.sub {
-            None => body.children(alerts(s, on)).child(account(name, email, picture.clone(), s, on)).child(folders(s, view, on, local)).child(links(s, on)).child(footer(on)),
+            None => body.children(alerts(s, on)).child(account(name, email, picture.clone(), s, on)).child(folders(s, view, on, local)).children(other.map(|o| o.section)).child(links(s, on)).child(footer(on)),
             Some(Sub::SignIns) => body.children((!s.sign_ins.is_empty()).then(|| sign_ins(s, on))).child(delete_account(on)),
             Some(Sub::Devices) => body.child(devices(&s.devices, on)),
             Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
@@ -101,7 +108,7 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
             Some(Sub::Conflicts) => body.child(conflicts(s, on)),
             Some(Sub::Encryption) => body.children(super::e2ee::alerts(&s.e2ee, on)).children(super::e2ee::page(&s.e2ee, on)),
         },
-        AccountState::Expired { email } => body.child(account("", email, None, s, on)).child(folders(s, view, on, local)).child(footer(on)),
+        AccountState::Expired { email } => body.child(account("", email, None, s, on)).child(folders(s, view, on, local)).children(other.map(|o| o.section)).child(footer(on)),
     }
 }
 
@@ -201,23 +208,27 @@ fn hero(icon_el: AnyElement, title: &str, text: &str, actions: Vec<AnyElement>) 
         .child(div().pt(px(8.)).flex().flex_wrap().justify_center().gap(px(8.)).children(actions))
 }
 
-/// `error`: why the last sign-in didn’t go through, under the button.
-pub fn signed_out(error: Option<&str>, on: &OnAct) -> Card {
+/// `error`: why the last sign-in didn’t go through, under the button. `extra`: another
+/// way in, a button of the same row (a bucket of one's), and the panel it opens.
+pub fn signed_out(error: Option<&str>, on: &OnAct, extra: Option<AnyElement>, panel: Option<AnyElement>) -> Card {
+    let mut way = vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element(),
+        Button::outline("sync-sign-in-apple").mark("branding/apple-logo.svg").label(tr("通过 Apple 登录", "Sign in with Apple")).on_click(send(on, Act::SignInApple)).into_any_element(),
+        Button::outline("sync-sign-in-email").icon("mail").label(tr("用邮箱登录", "Sign in with Email")).on_click(send(on, Act::SignInEmail)).relative().children(crate::devtools::anchor_probe("sync-sign-in-email")).into_any_element()];
+    way.extend(extra);
     let card = hero(icon("cloud", 22., color::foreground()).into_any_element(),
         if phone_like() { tr("在你的所有设备上使用这些文件夹", "Use these folders on all your devices") } else { tr("在你的所有电脑上使用这些文件夹", "Use these folders on all your computers") },
         if phone_like() { tr("登录后，文件夹在你的电脑、手机和平板上保持一致，换一台设备登录就能接着写。", "Sign in and your folders stay the same on your computers, phones and tablets; sign in on another device and pick up where you left off.") }
         else { tr("登录后，给想要的文件夹打开同步。文件依然是你电脑上的文件，换一台电脑登录就能接着写。", "Sign in, then turn sync on for the folders you want. Your files stay files on your computer; sign in on another one and pick up where you left off.") },
-        vec![Button::primary("sync-sign-in").label(tr("用 Google 登录", "Sign in with Google")).on_click(send(on, Act::SignIn)).into_any_element(),
-            Button::outline("sync-sign-in-apple").mark("branding/apple-logo.svg").label(tr("通过 Apple 登录", "Sign in with Apple")).on_click(send(on, Act::SignInApple)).into_any_element(),
-            Button::outline("sync-sign-in-email").icon("mail").label(tr("用邮箱登录", "Sign in with Email")).on_click(send(on, Act::SignInEmail)).relative().children(crate::devtools::anchor_probe("sync-sign-in-email")).into_any_element()]);
+        way);
     // No account at all: a server in one's own Cloudflare account (cloud-self-host.md), free, phones and the web too.
     let card = card.when(crate::cloud::selfhost_entries(), |c| c.child(div().pt(px(4.)).flex().flex_col().items_center().gap(px(2.))
         .child(div().text_size(px(geo().text_xs)).line_height(px(geo().text_xs * 1.5)).text_color(color::muted_foreground()).child(tr("不想注册账号？", "Rather not make an account?")))
         .child(Button::link("sync-own-entry").sized(ButtonSize::Sm).label(tr("用你自己的 Cloudflare 账号免费同步", "Sync free through your own Cloudflare account")).on_click(send(on, Act::UseOwn)))));
-    let Some(e) = error else { return card };
+    let Some(e) = error else { return match panel { Some(p) => card.child(p), None => card } };
     let text = if e == fdl_core::remote::cloud::api::CLOSED_BETA {
         tr("Quiet 云同步正在封闭测试，这个账号还不在测试名单里。可以换一个账号登录。", "Quiet sync is in a closed beta, and this account isn't on the list yet. You can sign in with another account.").to_string()
     } else { unreachable_text(e, !web() && !cfg!(target_os = "ios")).unwrap_or_else(|| format!("{}{e}", tr("没能登录：", "Couldn’t sign in: "))) };
+    let card = match panel { Some(p) => card.child(p), None => card };
     card.child(div().w_full().max_w(px(420.)).child(Notice::new(text)))
 }
 
@@ -529,13 +540,31 @@ impl Workspace {
             let tops = self.store.top_folders();
             for (f, t) in s.folders.iter_mut().zip(&tops) { (f.key, f.name) = (t.0.clone(), t.1.clone()); }
             if l.rows.len() > s.folders.len() { s.folders.extend(tops[s.folders.len()..].iter().map(|t| FolderSync { key: t.0.clone(), name: t.1.clone(), library: None, state: SyncState::Off, conflicts: 0 })); }
-            return page(&s, Cloud::view(cx), &on, local, None).into_any_element();
+            let other = Self::other_ways(cx);
+            return page(&s, Cloud::view(cx), &on, local, None, other).into_any_element();
         }
         // Text boxes to connect (and, in the app, deploy) with.
         let own = Cloud::status(cx);
         let wants = super::own::choosing(own) || own.server.as_ref().is_some_and(|_| !matches!(own.account, AccountState::SignedIn { .. }));
         let inputs = wants.then(|| super::own::inputs(cx));
-        page(Cloud::status(cx), Cloud::view(cx), &on, local, inputs).into_any_element()
+        let other = Self::other_ways(cx);
+        page(Cloud::status(cx), Cloud::view(cx), &on, local, inputs, other).into_any_element()
+    }
+
+    /// The way that needs no account (a bucket of one's), as the sign-in card shows it: a
+    /// button beside the sign-ins and the panel it opens, or a card of its own once signed in.
+    /// The desktop only.
+    fn other_ways(cx: &mut Context<Self>) -> Option<OtherWay> {
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+        {
+            Some(OtherWay {
+                button: crate::s3::settings::sign_in_button(cx),
+                panel: crate::s3::settings::panel(cx),
+                section: crate::s3::settings::section(cx),
+            })
+        }
+        #[cfg(any(target_family = "wasm", target_os = "ios"))]
+        { let _ = cx; None }
     }
 
     /// 网络代理 typed: kept, and used from the next request on, once empty or an address.

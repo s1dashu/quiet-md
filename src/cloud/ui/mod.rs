@@ -348,18 +348,33 @@ impl Workspace {
         Rc::new(move |act, window, cx| { let _ = me.update(cx, |w, cx| w.cloud_act(act, window, cx)); })
     }
 
+    /// Another way chosen (a sign-in): a bucket this computer syncs with stops being its way;
+    /// its folders stay linked for when the bucket is chosen again.
+    fn s3_off(cx: &mut App) {
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+        crate::s3::set_active(false, cx);
+        #[cfg(any(target_family = "wasm", target_os = "ios"))]
+        let _ = cx;
+    }
+}
+
+impl Workspace {
     pub(crate) fn cloud_act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.cloud_pop = None;
         self.row_menu = None;
         match act {
-            Act::SignIn => Cloud::sign_in(cx),
-            Act::SignInApple => Cloud::sign_in_apple(cx),
-            Act::SignInEmail => if crate::cloud::web_client() { Cloud::sign_in_with(crate::cloud::Provider::Email, cx) } else { self.open_email_login(false, window, cx) },
-            Act::SignInAgain => match Cloud::status(cx).sign_ins.first().map(|m| m.provider.clone()).as_deref() {
-                Some("apple") => Cloud::sign_in_apple(cx),
-                Some("email") => return self.cloud_act(Act::SignInEmail, window, cx),
-                _ => Cloud::sign_in(cx),
-            },
+            // Another way chosen: a bucket stops being this computer's way of syncing.
+            Act::SignIn => { Self::s3_off(cx); Cloud::sign_in(cx) }
+            Act::SignInApple => { Self::s3_off(cx); Cloud::sign_in_apple(cx) }
+            Act::SignInEmail => { Self::s3_off(cx); if crate::cloud::web_client() { Cloud::sign_in_with(crate::cloud::Provider::Email, cx) } else { self.open_email_login(false, window, cx) } }
+            Act::SignInAgain => {
+                Self::s3_off(cx);
+                match Cloud::status(cx).sign_ins.first().map(|m| m.provider.clone()).as_deref() {
+                    Some("apple") => Cloud::sign_in_apple(cx),
+                    Some("email") => return self.cloud_act(Act::SignInEmail, window, cx),
+                    _ => Cloud::sign_in(cx),
+                }
+            }
             Act::AddSignIn(p) if p == "email" && !crate::cloud::web_client() => self.open_email_login(true, window, cx),
             Act::AddSignIn(p) => if let Some(p) = crate::cloud::Provider::parse(&p) { Cloud::add_sign_in(p, cx) },
             Act::CancelAdd => Cloud::cancel_add(cx),
@@ -374,7 +389,15 @@ impl Workspace {
                 Cloud::load_space(cx);
                 self.find_unused_for_space(cx)
             }
-            Act::Ask(a) => self.confirm = Some(crate::app::Confirm::Space(a)),
+            Act::Ask(a) => {
+                // 取消同步 of a folder a bucket keeps: no cloud to ask, the bucket stops here.
+                #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+                if let space::Ask::Unsync { key, .. } = &a && crate::s3::linked(key) && crate::s3::active(cx) {
+                    crate::s3::set_folder(key, false, cx);
+                    return
+                }
+                self.confirm = Some(crate::app::Confirm::Space(a))
+            }
             Act::E2ee(a) => Cloud::e2ee(a, cx),
             Act::ScanPair => crate::cloud::scan_pair(cx),
             Act::RecoverWords => self.open_e2ee_form(e2ee::FormKind::Words, window, cx),
@@ -435,6 +458,19 @@ impl Workspace {
             Act::CheckUnused(key) => if let Some((_, dir)) = self.store.top_keys_dirs().into_iter().find(|(k, _)| *k == key) { self.check_unused(dir, cx) },
             // signed out, the menu's 同步到云端 leads to signing in first
             Act::Toggle(key, on) => {
+                // A bucket that keeps this folder, and is the way this computer syncs now: the
+                // same button, the other backend (docs/design/s3-sync.md §6).
+                #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+                {
+                    if crate::s3::linked(&key) && crate::s3::active(cx) {
+                        crate::s3::set_folder(&key, on, cx);
+                        return
+                    }
+                    if on && crate::s3::active(cx) && crate::s3::configured(cx) {
+                        crate::s3::set_folder(&key, true, cx);
+                        return
+                    }
+                }
                 let s = Cloud::status(cx);
                 if on && !matches!(s.account, AccountState::SignedIn { .. }) { self.open_settings(crate::settings::Page::Sync, cx) }
                 // one the cloud has already (local::pair): joined and put together, nothing asked
@@ -462,7 +498,11 @@ impl Workspace {
             Act::DeleteAccount => if let AccountState::SignedIn { email, .. } = &Cloud::status(cx).account { self.confirm = Some(crate::app::Confirm::DeleteAccount(email.clone())) },
             Act::RemoveFromCloud(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFromCloud(key, name)),
             Act::RemoveHere(key, name) => self.confirm = Some(crate::app::Confirm::RemoveFolder(key, name)),
-            Act::Pause(key, paused) => Cloud::pause(&key, paused, cx),
+            Act::Pause(key, paused) => {
+                #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+                if crate::s3::linked(&key) && crate::s3::active(cx) { crate::s3::pause(&key, paused, cx); return }
+                Cloud::pause(&key, paused, cx)
+            }
             Act::UseOfficial => Cloud::use_official(cx),
             Act::UseOwn => {
                 Cloud::use_own(cx);
@@ -493,8 +533,16 @@ impl Workspace {
             Act::RotateKey => self.confirm = Some(crate::app::Confirm::RotateKey),
             Act::UpgradeServer => Cloud::upgrade_server(cx),
             Act::DismissSetup => Cloud::dismiss_setup(cx),
-            Act::SyncNow(key) => Cloud::sync_now(Some(&key), cx),
-            Act::Merge(key) => Cloud::merge_first(&key, cx),
+            Act::SyncNow(key) => {
+                #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+                if crate::s3::linked(&key) && crate::s3::active(cx) { crate::s3::sync_now(Some(&key), cx); return }
+                Cloud::sync_now(Some(&key), cx)
+            }
+            Act::Merge(key) => {
+                #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+                if crate::s3::linked(&key) && crate::s3::active(cx) { crate::s3::merge_first(&key, cx); return }
+                Cloud::merge_first(&key, cx)
+            }
             Act::Go(sub) => {
                 self.pref_menu = None;
                 Cloud::set_view(cx, |v| v.sub = sub);

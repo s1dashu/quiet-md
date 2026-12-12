@@ -11,14 +11,22 @@
 //! - [`cloud`]: Quiet's own hosted sync (docs/design/cloud-sync.md): the
 //!   object format, the API's types, [`cloud::QuietCloud`] and an in-memory
 //!   server, [`cloud::FakeCloud`].
+//! - [`s3`]: a third-party S3-compatible bucket (docs/design/s3-sync.md): the
+//!   signed calls, the layout, [`s3::S3Remote`] and a bucket in memory,
+//!   [`s3::FakeBucket`]. It reuses [`cloud::object`]'s blob/tree/commit format.
 
 pub mod cloud;
-#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+#[cfg(not(target_family = "wasm"))]
 mod curl;
 pub mod engine;
 mod fake;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub mod proxy;
+/// Third-party S3-compatible storage (docs/design/s3-sync.md): a bucket as a
+/// [`SyncRemote`], with its own signed HTTP ([`s3::Client`]) and one head per
+/// device. Desktop only: a browser has no business holding a secret key.
+#[cfg(not(target_family = "wasm"))]
+pub mod s3;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod ureq_http;
 mod github;
@@ -27,7 +35,7 @@ mod tar;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub use curl::CurlHttp;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
-pub use ureq_http::UreqHttp;
+pub use ureq_http::{Limits, UreqHttp};
 pub use fake::FakeRemote;
 pub use github::GitHub;
 

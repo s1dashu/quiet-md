@@ -75,7 +75,7 @@ pub fn sync(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     }
     let view = page::View { sub: SUBS[sub].0, elsewhere: true, deleted: true };
     let live = div().flex().flex_col().gap(px(16.)).child(seg).child(subs)
-        .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), view, &on, None, None)));
+        .child(div().w(px(640.)).child(page::page(&sample(STATES[picked].0), view, &on, None, None, None)));
 
     // every sync state of a folder's row
     let states = vec![
