@@ -29,7 +29,7 @@ pub struct DocRef {
     pub opened: u64,
     /// Its 属性 aliases: @ finds it by them too.
     pub aliases: Vec<String>,
-    /// The folders it is in, as one line ("工作 / 招商", `entries::path_line`); empty for a top-level folder.
+    /// The folders it is in, as one line ("工作 › 招商", `entries::path_line`); empty for a top-level folder.
     pub path: String,
     /// A top-level folder: @ lists it after the rest, seldom what is mentioned.
     pub top: bool,

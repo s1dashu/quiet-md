@@ -648,7 +648,7 @@ fn row_tags(tags: &[String]) -> (Vec<&str>, usize) {
     (all.into_iter().take(ROW_TAGS).map(String::as_str).collect(), rest)
 }
 
-/// A result's extra line: the document's tags, the folders it is in ("工作 / 招商", `entries::path_line`)
+/// A result's extra line: the document's tags, the folders it is in ("工作 › 招商", `entries::path_line`)
 /// and, faint at the right, when it was last changed (else opened). The path, not the times, is what tells two
 /// results apart (group report, 2026-12-12: 所有者 and two times took the line).
 pub(crate) fn extra_line(e: &Entry, path: String) -> Div {

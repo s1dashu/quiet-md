@@ -87,7 +87,7 @@ thread_local! {
 }
 
 impl Entries {
-    /// The folders `id` sits in, top level first ("工作 / 招商" for a page in 招商): what the @ panel and
+    /// The folders `id` sits in, top level first ("工作 › 招商" for a page in 招商): what the @ panel and
     /// the search's rows show under a title. A folder's 正文 is the folder's row, so the folder is not on its path.
     /// With one top-level folder its name is left off every path: it tells nothing apart.
     pub fn folder_path(&self, id: &str) -> Vec<String> {
@@ -116,13 +116,13 @@ impl Entries {
     }
 }
 
-/// A folder path as one line, "工作 / 招商"; a long one keeps its first and last folders and gives
-/// way in the middle ("工作 / … / 二期 / 招商"), as much of its end as fits in about 30 Latin letters
+/// A folder path as one line, "工作 › 招商"; a long one keeps its first and last folders and gives
+/// way in the middle ("Quiet.md › … › 二期 › 项目"), as much of its end as fits in about 30 Latin letters
 /// (a CJK character counts two).
 pub fn path_line(parts: &[String]) -> String {
     const ROOM: usize = 30;
     let w = |s: &str| s.chars().map(|c| if (c as u32) >= 0x2E80 { 2 } else { 1 }).sum::<usize>();
-    let full = parts.join(" / ");
+    let full = parts.join(" › ");
     if parts.len() <= 2 || w(&full) <= ROOM { return full }
     let (first, last) = (&parts[0], &parts[parts.len() - 1]);
     let mut tail = vec![last.as_str()];
@@ -133,7 +133,7 @@ pub fn path_line(parts: &[String]) -> String {
         tail.insert(0, p);
     }
     if tail.len() == parts.len() - 1 { return full }
-    format!("{first} / … / {}", tail.join(" / "))
+    format!("{first} › … › {}", tail.join(" › "))
 }
 
 
@@ -191,9 +191,9 @@ mod tests {
         let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(super::path_line(&p(&[])), "");
         assert_eq!(super::path_line(&p(&["工作"])), "工作");
-        assert_eq!(super::path_line(&p(&["工作", "招商"])), "工作 / 招商");
-        assert_eq!(super::path_line(&p(&["工作", "招商", "二期"])), "工作 / 招商 / 二期");
-        assert_eq!(super::path_line(&p(&["工作", "二〇二六年项目资料", "合作方往来", "招商"])), "工作 / … / 合作方往来 / 招商");
-        assert_eq!(super::path_line(&p(&["Work", "a much longer folder name here", "Q4", "Leads"])), "Work / … / Q4 / Leads");
+        assert_eq!(super::path_line(&p(&["工作", "招商"])), "工作 › 招商");
+        assert_eq!(super::path_line(&p(&["工作", "招商", "二期"])), "工作 › 招商 › 二期");
+        assert_eq!(super::path_line(&p(&["工作", "二〇二六年项目资料", "合作方往来", "招商"])), "工作 › … › 合作方往来 › 招商");
+        assert_eq!(super::path_line(&p(&["Work", "a much longer folder name here", "Q4", "Leads"])), "Work › … › Q4 › Leads");
     }
 }
