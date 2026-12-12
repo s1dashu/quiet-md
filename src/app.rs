@@ -346,6 +346,14 @@ pub enum View {
     Settings,
 }
 
+/// Which of the sidebar's two lists is in front: the folders, or the tags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SidebarTab {
+    #[default]
+    Folders,
+    Tags,
+}
+
 /// A confirmation dialog and the pages it is about.
 #[derive(Clone, Debug)]
 pub enum Confirm {
@@ -612,6 +620,12 @@ pub struct Workspace {
     pub folded_tops: std::collections::HashSet<String>,
     /// Expanded pages of the 我的文档 tree.
     pub expanded: HashSet<String>,
+    /// Which of the sidebar's two lists is in front.
+    pub(crate) sidebar_tab: SidebarTab,
+    /// Tag-tree nodes folded open, by full path (`work/team`).
+    pub(crate) expanded_tags: HashSet<String>,
+    /// The tag whose pages the sidebar lists under its tree; `None`: none picked.
+    pub(crate) selected_tag: Option<String>,
     /// The folded folder the sidebar marks for an open page hidden in it (`here_row`), worked out
     /// once a frame, and what it was worked out from.
     pub(crate) sidebar_here: Option<String>,
@@ -945,6 +959,9 @@ impl Workspace {
             folded: [false; 3],
             folded_tops: Default::default(),
             expanded: HashSet::new(),
+            sidebar_tab: SidebarTab::default(),
+            expanded_tags: HashSet::new(),
+            selected_tag: None,
             sidebar_here: None,
             here_from: None,
             sidebar_drop: None,

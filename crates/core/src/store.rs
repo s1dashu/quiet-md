@@ -371,6 +371,10 @@ pub struct Settings {
     pub trash_days: Option<u32>,    /// The main window's tabs and split panes, as the app writes them (`src/tabs.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tabs: Option<serde_json::Value>,
+    /// 标签只来自属性的 `tags`: inline `#tag`s in note bodies are left out of
+    /// the sidebar's tag tree (扫描正文中的 #标签 is on by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inline_tags_off: bool,
 }
 
 impl Settings {

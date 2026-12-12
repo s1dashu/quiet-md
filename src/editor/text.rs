@@ -291,6 +291,9 @@ pub struct TextSpec {
     pub dim_marks: bool,
     /// Links are underlined while the caret is in their block.
     pub link_underline: bool,
+    /// Inline `#tag`s in the body wear the tag style (document text only, not
+    /// code; board, table and menu text leave them plain).
+    pub tags: bool,
     /// Document text: drawn in the theme's body font (fields keep the UI font).
     pub doc_font: bool,
     /// A family of its own (headings, the title), else the body's.
@@ -340,6 +343,7 @@ impl TextSpec {
             letter_spacing: 0.,
             dim_marks: false,
             link_underline: false,
+            tags: false,
             doc_font: true,
             font: None,
             italic: false,
@@ -852,6 +856,13 @@ pub fn build_runs(
     let chinese_quotes = if text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
     // `#标签` in the link colour (a click searches for it); in page text, not code or a field
     let tags: Vec<Range<usize>> = if spec.mono || !spec.doc_font { vec![] } else { fdl_core::props::tag_spans(&text.text).into_iter().map(|(r, _)| r).collect() };
+    // Inline `#tag`s to wear the tag chip: document text only, never code
+    // spans (code is literal text, as Obsidian keeps them).
+    let chips = if spec.tags {
+        fdl_core::tags::tag_ranges(&text.text).into_iter().filter(|(r, _)| !text.spans().any(|(sr, sm)| sm.code && sr.contains(&r.start))).collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
     for (range, m) in text.spans() {
         // Split by the marked (IME) range and syntax highlight boundaries.
         let mut cuts = vec![range.start, range.end];
@@ -865,6 +876,10 @@ pub fn build_runs(
                 cuts.push(r.start.clamp(range.start, range.end));
                 cuts.push(r.end.clamp(range.start, range.end));
             }
+        }
+        for (r, _) in &chips {
+            cuts.push(r.start.clamp(range.start, range.end));
+            cuts.push(r.end.clamp(range.start, range.end));
         }
         // Curly quotes render in a Latin-width face (QUOTE_FONT) rather
         // than the body face's full-width ones, but in Chinese text in the
@@ -890,6 +905,11 @@ pub fn build_runs(
             {
                 color = *hc;
                 hl_italic = *it;
+            }
+            // A tag keeps the chip look even under a highlight tint.
+            let tag = spec.tags && chips.iter().any(|(r, _)| r.start <= a && b <= r.end) && !m.code;
+            if tag {
+                color = theme::tag_ink();
             }
             let in_marked = marked.is_some_and(|mr| mr.start <= a && b <= mr.end && mr.start < mr.end);
             // `a { text-decoration: underline }`: links stay underlined, not
@@ -927,13 +947,15 @@ pub fn build_runs(
                 // iOS's Bold Text: the body a step heavier.
                 font.weight = if m.bold { bold_weight() } else if crate::phone::system().bold { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             }
-            let background_color = mark_bg(spec, m);
+            // A tag wears its own chip, not a mark's.
+            let background_color = if tag { Some(theme::tag_bg()) } else { mark_bg(spec, m) };
             let fonts = match &spec.font_runs { Some(f) => f(&text.text[a..b]), None => vec![(b - a, font)] };
             for (len, font) in fonts {
                 runs.push(TextRun {
                     len,
                     font,
-                    color: match background_color { Some(b) => crate::theme::on_mark(color, b), None => color },
+                    // A tag's ink is picked to sit on its own chip, not a mark.
+                    color: if tag { color } else { match background_color { Some(b) => crate::theme::on_mark(color, b), None => color } },
                     background_color,
                     underline,
                     // Painted by `RichTextElement::paint`, see `paint_strikes`.
@@ -2225,6 +2247,16 @@ mod tests {
         assert_eq!(hscroll(px(300.), px(150.), w, px(0.)), px(58.));
         // Shorter text clamps the old offset.
         assert_eq!(hscroll(px(120.), px(120.), w, px(208.)), px(28.));
+    }
+
+    /// A body spec with `tags` cuts `#tag` ranges out with chip ink and bg.
+    #[test]
+    fn tag_gets_chip_runs() {
+        let rt = crate::model::RichText::plain("正文 #life/test 和 #中文标签，再看");
+        let mut spec = super::TextSpec::body();
+        spec.tags = true;
+        let runs = super::build_runs(&rt, &spec, None, None);
+        assert!(runs.iter().any(|r| r.background_color.is_some()), "tag run should have a background");
     }
 }
 

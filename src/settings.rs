@@ -1800,6 +1800,18 @@ impl Workspace {
         if !themes::themes().iter().any(|t| t.id == id) { self.set_pref(|p| { p.theme = "craft".into(); p.feishu = false; }, cx); }
     }
 
+    /// Change a library setting (`.quiet/settings.json`, the same on every device) and redraw
+    /// what depends on it — the sidebar's tag tree reads one of them.
+    pub(crate) fn set_library(&mut self, f: impl FnOnce(&mut crate::store::Settings), cx: &mut Context<Self>) {
+        let mut s = self.store.settings();
+        f(&mut s);
+        if let Err(e) = self.store.save_settings(&s) {
+            self.show_toast_kind(ui::ToastKind::Error, &format!("{}: {e}", tr("设置保存失败", "Saving settings failed")), cx);
+            return;
+        }
+        cx.notify();
+    }
+
     pub(crate) fn open_settings(&mut self, page: Page, cx: &mut Context<Self>) {
         self.cancel_shortcut_recording(cx);
         // Coming into 设置 opens a phone's on its list (`show_view`); a page asked for opens on that page.
@@ -2119,6 +2131,13 @@ impl Workspace {
                         |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
             .child(group("group-history", Some(tr("版本历史", "Version history")), self.history_rows(cx)))
+            // The sidebar's 标签 list: where its tags come from.
+            .child(group("group-tags", Some(tr("标签", "Tags")), vec![
+                row(tr("扫描正文中的 #标签", "Scan #tags in note bodies"),
+                    desc(tr("关闭后侧栏的标签只来自属性的 tags，正文里的 #标签不再计入。", "When off, the sidebar's tags come only from the tags property; #tags written in a note's body are left out.")),
+                    switch("set-inline-tags", !self.store.settings().inline_tags_off)
+                        .on_click(cx.listener(|w, _, _, cx| w.set_library(|s| s.inline_tags_off = !s.inline_tags_off, cx)))).into_any_element(),
+            ]))
             .child(self.spelling_group(cx))
             .into_any_element()
     }
