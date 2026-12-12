@@ -111,6 +111,18 @@ impl Editor {
         self.changed(window, cx);
     }
 
+    /// Every column the same width (two at 50%, three at 33%, four at 25%), sliding there as a
+    /// column added does; one undo step. The first click's drag, still at the start, is dropped.
+    fn even_columns(&mut self, grid: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        self.col_drag = None;
+        let from = self.core.column_ratios(grid);
+        let even = vec![from.iter().sum::<f32>() / from.len().max(1) as f32; from.len()];
+        if from.len() < 2 || from.iter().zip(&even).all(|(a, b)| (a - b).abs() < 1e-4) { return cx.notify() }
+        self.core.set_column_ratios(grid, &even);
+        self.col_anim.insert(grid, (from, Instant::now()));
+        self.changed_preserving_viewport(window, cx);
+    }
+
     fn start_col_drag(&mut self, grid: BlockId, gap: usize, x: Pixels) {
         let width = self.block_bounds.borrow().get(&grid).map(|b| f32::from(b.size.width)).unwrap_or(0.);
         let start = self.core.column_ratios(grid);
@@ -302,8 +314,10 @@ impl R<'_> {
             .when(!last, |d| {
                 d.cursor(CursorStyle::ResizeLeftRight).on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |e, ev: &MouseDownEvent, _, cx| {
+                    cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
+                        // A double click on the divider shares the width out evenly (from the user group).
+                        if ev.click_count == 2 { return e.even_columns(gid, window, cx) }
                         e.start_col_drag(gid, i, ev.position.x);
                         cx.notify();
                     }),
@@ -323,8 +337,10 @@ impl R<'_> {
                 .on_hover(cx.listener(set_hover(true)))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |e, _, window, cx| {
+                    cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
+                        // A double click adds one column, not two (nor evens them out, as on the divider).
+                        if ev.click_count > 1 { return }
                         e.add_column(gid, i + 1, window, cx);
                     }),
                 )
