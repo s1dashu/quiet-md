@@ -249,8 +249,24 @@ fn seed(root: &Path, chinese: bool) -> anyhow::Result<()> {
         if !dest.fs_exists() { fs::rename(pending.join(&name), dest)?; }
     }
     fs::remove_dir_all(pending)?;
+    FRESH.lock().unwrap_or_else(|e| e.into_inner()).push(root.to_path_buf());
     Ok(())
 }
+
+/// Libraries the guides just went into, until a window has unfolded their folders (`fresh`).
+static FRESH: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// The libraries seeded since the last look, taken: a first launch shows the guides' folders
+/// open (the maintainer's call, 2026-12-12: more to see on the first look), once; after that they
+/// are folded and unfolded as any folder, and nothing else opens by itself.
+pub(crate) fn fresh() -> Vec<std::path::PathBuf> {
+    let mut f = FRESH.lock().unwrap_or_else(|e| e.into_inner());
+    if f.is_empty() { return vec![] }
+    std::mem::take(&mut *f)
+}
+
+/// A seeded library no window had listed yet goes back, for the next look.
+pub(crate) fn keep_fresh(root: std::path::PathBuf) { FRESH.lock().unwrap_or_else(|e| e.into_inner()).push(root) }
 
 #[cfg(test)]
 mod tests {

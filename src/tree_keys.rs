@@ -86,7 +86,6 @@ impl Workspace {
             Err(open) => {
                 let id = id_at(at.unwrap());
                 if open { crate::folder_page::release_visits(Some(&id)); self.expanded.insert(id.clone()); } else { self.expanded.remove(&id); }
-                self.fold_kept([&id], open);
                 self.tree_cursor = Some(id);
             }
         }

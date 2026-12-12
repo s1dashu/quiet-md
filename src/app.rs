@@ -612,12 +612,6 @@ pub struct Workspace {
     pub folded_tops: std::collections::HashSet<String>,
     /// Expanded pages of the 我的文档 tree.
     pub expanded: HashSet<String>,
-    /// The tree opens all the way down: each row with something under it opens the first time this
-    /// window sees it (`open_new_parents`), unless folded by hand before (`Settings::sidebar_folded`,
-    /// kept across launches by `fold_kept`); seen once, a fold made now stays.
-    pub(crate) parents_seen: HashSet<String>,
-    pub(crate) parents_seen_at: u64,
-    pub(crate) sidebar_folded: HashSet<String>,
     /// The folded folder the sidebar marks for an open page hidden in it (`here_row`), worked out
     /// once a frame, and what it was worked out from.
     pub(crate) sidebar_here: Option<String>,
@@ -966,9 +960,6 @@ impl Workspace {
             folded: [false; 3],
             folded_tops: Default::default(),
             expanded: HashSet::new(),
-            parents_seen: HashSet::new(),
-            parents_seen_at: u64::MAX,
-            sidebar_folded: settings.sidebar_folded.iter().cloned().collect(),
             sidebar_here: None,
             here_from: None,
             sidebar_drop: None,
@@ -1145,38 +1136,23 @@ impl Workspace {
             }
         }
         self.sync_note_rows();
-        self.open_new_parents();
+        self.open_fresh_guides();
     }
 
-    /// Open what has something under it and was not seen before (`parents_seen`): the tree starts
-    /// unfolded, top-level folders too, and so does a folder made or synced here, or one that gets
-    /// its first page; what was folded by hand stays folded. One with more than `OPEN_AT_MOST`
-    /// right under it stays folded too: a folder of 3,000 notes opened buried every folder below
-    /// it (the 15k test library's Inbox).
-    pub(crate) fn open_new_parents(&mut self) {
-        let at = self.entries.generation();
-        if at == self.parents_seen_at { return }
-        self.parents_seen_at = at;
-        let mut new: HashMap<&str, usize> = HashMap::new();
-        for p in self.entries.iter().filter_map(|e| e.meta.parent.as_deref()) {
-            if !self.parents_seen.contains(p) { *new.entry(p).or_default() += 1; }
+    /// The guides just put into a new library (`guides::fresh`): their folders, and the library's
+    /// own row, open the first time they are listed.
+    fn open_fresh_guides(&mut self) {
+        // the same folder however written (/var and /private/var); a browser's paths are only ever its own
+        #[cfg(not(target_family = "wasm"))]
+        let same = |a: &std::path::Path, b: &std::path::Path| a == b || std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b);
+        #[cfg(target_family = "wasm")]
+        let same = |a: &std::path::Path, b: &std::path::Path| a == b;
+        for root in crate::guides::fresh() {
+            let key = self.store.shown_tops().into_iter().find(|t| same(&t.2, &root)).map(|t| t.0);
+            let parents: Vec<String> = key.map(|k| self.entries.iter().filter(|e| e.top == k).filter_map(|e| e.meta.parent.clone()).collect()).unwrap_or_default();
+            if parents.is_empty() { crate::guides::keep_fresh(root); continue }
+            self.expanded.extend(parents);
         }
-        for (p, n) in new {
-            self.parents_seen.insert(p.to_string());
-            // a top-level folder's heading opens whatever it holds: folded, the library would look empty
-            if (n <= OPEN_AT_MOST || crate::shared_store::top_of_row(p).is_some()) && !self.sidebar_folded.contains(p) { self.expanded.insert(p.to_string()); }
-        }
-    }
-
-    /// The rows just folded or unfolded by hand: a fold kept for the next launch, an unfold forgotten.
-    pub(crate) fn fold_kept<'a>(&mut self, rows: impl IntoIterator<Item = &'a String>, open: bool) {
-        let mut changed = false;
-        for r in rows { changed |= if open { self.sidebar_folded.remove(r) } else { self.sidebar_folded.insert(r.clone()) }; }
-        if !changed { return }
-        let mut s = self.store.settings();
-        s.sidebar_folded = self.sidebar_folded.iter().cloned().collect();
-        s.sidebar_folded.sort();
-        let _ = self.store.save_settings(&s);
     }
 
     pub fn query(&self, cx: &App) -> String {
@@ -2596,9 +2572,6 @@ pub(crate) const HEADER_INSET_L: f32 = 18.;
 /// Between the icon buttons of a header row: a folder page's (搜索 … "+") and the sidebar's
 /// (添加文件夹, the toggle). 2, the folder header's spacing since #421.
 pub(crate) const HEADER_ACTIONS_GAP: f32 = 2.;
-
-/// The most a row may have right under it and still open by itself (`open_new_parents`).
-pub(crate) const OPEN_AT_MOST: usize = 200;
 
 impl Workspace {
     /// No page picked: the default folder's page (iOS: the top-level folder read in last, `start_top`);

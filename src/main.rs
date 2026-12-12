@@ -381,7 +381,8 @@ fn main() {
     // start-up, which takes longer; `start` waits for them.
     // iOS holds only the account's cloud folders (`cloud::sync_first`): no library of its own, no guides.
     let local = !cloud::sync_first() || fixed;
-    let seed = local && (fixed || !existed) && (!scripted || selftest::active());
+    // FDL_SEED: a script on an empty library starts as a first launch does (tools/harness/sidebar_open.py)
+    let seed = local && (fixed || !existed) && (!scripted || selftest::active() || (cfg!(feature = "devtools") && std::env::var_os("FDL_SEED").is_some()));
     let first = local && !existed && !scripted && !fixed;
     let chinese = seed && settings::prefs().lang() == settings::Lang::Zh;
     let opening = std::thread::spawn(move || {

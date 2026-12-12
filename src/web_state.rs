@@ -129,8 +129,6 @@ pub fn tick(cx: &mut App) {
                 // as they were left, folded ones too: the first page shown (the default folder's)
                 // unfolded its folder before this came back
                 w.expanded = saved.expanded.into_iter().collect();
-                // what is listed now was seen on that visit: it stays as left, only what comes after opens
-                w.parents_seen.extend(w.entries.iter().filter_map(|e| e.meta.parent.clone()));
                 w.folded_tops = saved.folded_tops.into_iter().collect();
                 w.folded = saved.folded;
                 // a phone's browser opens on the page, its drawer shut (as app.rs starts a window)

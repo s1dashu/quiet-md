@@ -312,11 +312,6 @@ pub struct Settings {
     /// Dragged sidebar width; `None` is the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<f32>,
-    /// What was folded by hand in the sidebar's tree (folders, pages with pages under them, top-level
-    /// folders' rows), by id: everything else opens the first time it is shown (2026-12-12, the
-    /// maintainer's call), so a fold is what is kept, and a folder new here opens.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sidebar_folded: Vec<String>,
     /// 隐藏引用列表's 不再提示.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refs_hide_no_ask: bool,
