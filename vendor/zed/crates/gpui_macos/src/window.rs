@@ -2733,8 +2733,14 @@ fn add_mouse_tracking_area(native_view: &NSView) {
 ///
 /// Must be called on the AppKit main thread.
 pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
-    // SAFETY: Each selector is an `NSCursor` class method returning a cursor.
-    unsafe {
+    // quiet.md: never nil and no private cursor that may throw. AppKit calls this from
+    // `resetCursorRects` in its display cycle, where an Objective-C exception can't pass the Rust
+    // frames and aborts the app: #688, from 0.2.8 a board opened under the pointer showed
+    // `+[NSCursor _moveCursor]` over a shape, which answers `respondsToSelector:` and then throws
+    // "unrecognized selector" on macOS 26 and 27. The arrow stands in for what can't be had.
+    // SAFETY: Each selector is an `NSCursor` class method returning a cursor; the private
+    // resize ones only before macOS 15, and only when `NSCursor` answers them.
+    let cursor: *mut AnyObject = unsafe {
         match style {
             CursorStyle::Arrow => msg_send![class!(NSCursor), arrowCursor],
             CursorStyle::IBeam => msg_send![class!(NSCursor), IBeamCursor],
@@ -2753,12 +2759,12 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
 
             // Undocumented, private class methods:
             // https://stackoverflow.com/questions/27242353/cocoa-predefined-resize-mouse-cursor
-            CursorStyle::ResizeUpLeftDownRight => {
-                msg_send![class!(NSCursor), _windowResizeNorthWestSouthEastCursor]
-            }
-            CursorStyle::ResizeUpRightDownLeft => {
-                msg_send![class!(NSCursor), _windowResizeNorthEastSouthWestCursor]
-            }
+            // quiet.md: the public frame-resize cursors (macOS 15) first, top-left 3 and
+            // top-right 9 both ways; the private ones only where those aren't
+            CursorStyle::ResizeUpLeftDownRight => frame_resize_cursor(3)
+                .unwrap_or_else(|| private_cursor(sel!(_windowResizeNorthWestSouthEastCursor))),
+            CursorStyle::ResizeUpRightDownLeft => frame_resize_cursor(9)
+                .unwrap_or_else(|| private_cursor(sel!(_windowResizeNorthEastSouthWestCursor))),
 
             CursorStyle::IBeamCursorForVerticalLayout => {
                 msg_send![class!(NSCursor), IBeamCursorForVerticalLayout]
@@ -2770,24 +2776,113 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
             CursorStyle::DragCopy => msg_send![class!(NSCursor), dragCopyCursor],
             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
             CursorStyle::None => blank_cursor(),
-            // Undocumented, as the resize ones above (WebKit's CSS `move`)
-            CursorStyle::Move => msg_send![class!(NSCursor), _moveCursor],
+            // quiet.md: our own, for WebKit's private `_moveCursor` throws (above)
+            CursorStyle::Move => move_cursor(),
         }
+    };
+    if cursor.is_null() {
+        // SAFETY: `+[NSCursor arrowCursor]` is public and always there.
+        unsafe { msg_send![class!(NSCursor), arrowCursor] }
+    } else {
+        cursor
     }
 }
 
-/// A cursor with nothing to show (`CursorStyle::None`): an empty 1×1 image, made once. Hiding
-/// with `+[NSCursor hide]` would be the whole app's and counted, and outlast the window.
+/// The four-way move pointer (CSS `move`): `cursors/move.svg` at 24 points, drawn at 3×, the
+/// hotspot in the middle; made once. Nil when it can't be made (`native_cursor` shows the arrow).
+///
+/// # Safety
+///
+/// Must be called on the AppKit main thread.
+unsafe fn move_cursor() -> *mut AnyObject {
+    static MOVE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    const POINTS: f64 = 24.;
+    const PIXELS: u32 = 72;
+    // SAFETY: as `blank_cursor`; the bitmap holds PIXELS² premultiplied RGBA pixels, as tiny-skia's.
+    *MOVE.get_or_init(|| unsafe {
+        let Ok(tree) = resvg::usvg::Tree::from_data(include_bytes!("cursors/move.svg"), &resvg::usvg::Options::default()) else { return 0 };
+        let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(PIXELS, PIXELS) else { return 0 };
+        let k = PIXELS as f32 / tree.size().width();
+        resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(k, k), &mut pixmap.as_mut());
+        let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
+        let planes: *mut *mut u8 = std::ptr::null_mut();
+        let color_space: *const AnyObject = (objc2_app_kit::NSDeviceRGBColorSpace as *const objc2_foundation::NSString).cast();
+        let rep: *mut AnyObject = msg_send![rep, initWithBitmapDataPlanes: planes, pixelsWide: PIXELS as isize, pixelsHigh: PIXELS as isize,
+            bitsPerSample: 8isize, samplesPerPixel: 4isize, hasAlpha: Bool::YES, isPlanar: Bool::NO,
+            colorSpaceName: color_space, bytesPerRow: (PIXELS * 4) as isize, bitsPerPixel: 32isize];
+        if rep.is_null() { return 0 }
+        let data: *mut u8 = msg_send![rep, bitmapData];
+        if data.is_null() { return 0 }
+        std::ptr::copy_nonoverlapping(pixmap.data().as_ptr(), data, (PIXELS * PIXELS * 4) as usize);
+        let _: () = msg_send![rep, setSize: NSSize::new(POINTS, POINTS)];
+        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        let image: *mut AnyObject = msg_send![image, initWithSize: NSSize::new(POINTS, POINTS)];
+        if image.is_null() { return 0 }
+        let _: () = msg_send![image, addRepresentation: rep];
+        let cursor: *mut AnyObject = msg_send![class!(NSCursor), alloc];
+        let cursor: *mut AnyObject = msg_send![cursor, initWithImage: image, hotSpot: NSPoint::new(POINTS / 2., POINTS / 2.)];
+        cursor as usize
+    }) as *mut AnyObject
+}
+
+/// `+[NSCursor frameResizeCursorFromPosition:inDirections:]` (macOS 15) for a corner, resizing
+/// both ways; `None` before macOS 15.
+///
+/// # Safety
+///
+/// Must be called on the AppKit main thread.
+unsafe fn frame_resize_cursor(position: usize) -> Option<*mut AnyObject> {
+    // SAFETY: a public class method, sent only when `NSCursor` answers it.
+    unsafe {
+        let answers: Bool = msg_send![class!(NSCursor), respondsToSelector: sel!(frameResizeCursorFromPosition:inDirections:)];
+        if !answers.as_bool() { return None }
+        let cursor: *mut AnyObject = msg_send![class!(NSCursor), frameResizeCursorFromPosition: position, inDirections: 3usize];
+        Some(cursor)
+    }
+}
+
+/// An undocumented `NSCursor` class method, or nil when this macOS doesn't have it.
+///
+/// # Safety
+///
+/// Must be called on the AppKit main thread; `selector` takes no arguments and returns an object.
+unsafe fn private_cursor(selector: Sel) -> *mut AnyObject {
+    // SAFETY: `respondsToSelector:` is NSObject's; the selector is sent only when answered.
+    unsafe {
+        let answers: Bool = msg_send![class!(NSCursor), respondsToSelector: selector];
+        if !answers.as_bool() { return std::ptr::null_mut() }
+        let cursor: *mut AnyObject = msg_send![class!(NSCursor), performSelector: selector];
+        cursor
+    }
+}
+
+/// A cursor with nothing to show (`CursorStyle::None`): a 1×1 image of one clear pixel, made
+/// once. Hiding with `+[NSCursor hide]` would be the whole app's and counted, and outlast the
+/// window. quiet.md: the image has a real bitmap (an image with no representation is no cursor
+/// to every macOS); nil when one can't be made, and `native_cursor` shows the arrow.
 ///
 /// # Safety
 ///
 /// Must be called on the AppKit main thread.
 unsafe fn blank_cursor() -> *mut AnyObject {
     static BLANK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    // SAFETY: NSImage and NSCursor are created on the main thread and kept for the process.
+    // SAFETY: NSBitmapImageRep, NSImage and NSCursor are created on the main thread and kept
+    // for the process; the bitmap's one pixel (4 bytes, `bytesPerRow: 4`) is written before use.
     *BLANK.get_or_init(|| unsafe {
+        let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
+        let planes: *mut *mut u8 = std::ptr::null_mut();
+        let color_space: *const AnyObject = (objc2_app_kit::NSDeviceRGBColorSpace as *const objc2_foundation::NSString).cast();
+        let rep: *mut AnyObject = msg_send![rep, initWithBitmapDataPlanes: planes, pixelsWide: 1isize, pixelsHigh: 1isize,
+            bitsPerSample: 8isize, samplesPerPixel: 4isize, hasAlpha: Bool::YES, isPlanar: Bool::NO,
+            colorSpaceName: color_space, bytesPerRow: 4isize, bitsPerPixel: 32isize];
+        if rep.is_null() { return 0 }
+        let data: *mut u8 = msg_send![rep, bitmapData];
+        if data.is_null() { return 0 }
+        std::ptr::write_bytes(data, 0, 4);
         let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
         let image: *mut AnyObject = msg_send![image, initWithSize: NSSize::new(1., 1.)];
+        if image.is_null() { return 0 }
+        let _: () = msg_send![image, addRepresentation: rep];
         let cursor: *mut AnyObject = msg_send![class!(NSCursor), alloc];
         let cursor: *mut AnyObject = msg_send![cursor, initWithImage: image, hotSpot: NSPoint::new(0., 0.)];
         cursor as usize

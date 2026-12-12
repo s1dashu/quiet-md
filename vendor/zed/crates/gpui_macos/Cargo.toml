@@ -97,6 +97,12 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 ] }
 parking_lot = "0.12.1"
 raw-window-handle = "0.6"
+resvg = { version = "0.46.0", default-features = false, features = [
+    "text",
+    "system-fonts",
+    "memmap-fonts",
+    "raster-images",
+] }
 scheduler = { path = "../scheduler" }
 semver = { version = "1.0", features = ["serde"] }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }

@@ -1,0 +1,5 @@
+<!-- Project artwork (Quiet): the four-way move pointer (CSS `move`) for macOS, whose only one is private and throws on recent systems (#688). Black under a white edge, as the system pointers; 32 units, hotspot 16,16. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <path id="m" d="M16 3 L20.5 8 H17.2 V14.8 H24 V11.5 L29 16 L24 20.5 V17.2 H17.2 V24 H20.5 L16 29 L11.5 24 H14.8 V17.2 H8 V20.5 L3 16 L8 11.5 V14.8 H14.8 V8 H11.5 Z" fill="#fff" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/>
+  <path d="M16 3 L20.5 8 H17.2 V14.8 H24 V11.5 L29 16 L24 20.5 V17.2 H17.2 V24 H20.5 L16 29 L11.5 24 H14.8 V17.2 H8 V20.5 L3 16 L8 11.5 V14.8 H14.8 V8 H11.5 Z" fill="#000"/>
+</svg>

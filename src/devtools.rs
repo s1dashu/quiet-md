@@ -390,6 +390,14 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     eprintln!("devtools: sel {} {}", rest.trim(), at.unwrap_or_else(|| "none".into()));
                     continue
                 }
+                // `native-cursors`: has the platform make its cursor for every style (GPUI's debug state
+                // matches each against the current one) and logs `native-cursors ok`; a cursor the
+                // system throws on ends the run instead (#688, tools/harness/board_open_hover.py).
+                "native-cursors" => {
+                    let s = cx.update(|cx| cx.debug_state());
+                    eprintln!("devtools: native-cursors ok {}", s["platform"]["current_cursor_style"]);
+                    continue
+                }
                 // `pointer <x> <y>`: logs the pointer the window asks for there (`pointer <x> <y> <style>`).
                 // `pointers <name> [step]`: the pointer at every `step` points (default 4) as a grid in
                 // `<FDL_SHOTS>/<name>.pointers`, a letter a point (`.` arrow, `h` hand, `i` I-beam, `g` grab,
