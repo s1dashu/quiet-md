@@ -1581,13 +1581,11 @@ impl Editor {
         // above the first line box (below the last one when there is no room).
         let viewport = self.list.viewport_bounds();
         let view_top = viewport.top();
-        let pane_left = self.rel(point(viewport.left() + px(8.), px(0.))).x;
-        let pane_right = self.rel(point(viewport.right() - px(8.), px(0.))).x;
         // Keep the bar inside the pane on both sides: a selection near the right
         // edge used to push it, and its dropdowns, past the window (#95).
         let agent = self.agent_buttons();
         let (at_x, tw) = toolbar_layout(&toolbar_widths(self.markdown, agent));
-        let x = (hp.x - px(tw / 2.)).max(pane_left).min((pane_right - px(tw)).max(pane_left));
+        let x = bar_left(hp.x, px(tw), viewport, px(8.));
         let above = sp.y - px(45.) >= view_top;
         let pos = if above { point(x, sp.y - px(45.)) } else { point(x, ep.y + elh + px(5.)) };
 
@@ -1881,10 +1879,8 @@ impl Editor {
         let md = self.markdown;
         let (at_x, w) = toolbar_layout(&table_toolbar_widths(md, whole));
         let viewport = self.list.viewport_bounds();
-        let pane_left = viewport.left() + px(12.);
-        let pane_right = viewport.right() - px(12.);
         // Same two-sided clamp as the text toolbar (#95).
-        let x = (rect.center().x - px(w / 2.)).max(pane_left).min((pane_right - px(w)).max(pane_left));
+        let x = bar_left(rect.center().x, px(w), viewport, px(12.));
         let bottom = if range_top == 0 { table_top - px(22.) } else { rect.top() - px(15.) };
         let y = if bottom - px(TOOLBAR_H) >= viewport.top() { bottom - px(TOOLBAR_H) } else { rect.bottom() + px(15.) };
 
@@ -2228,5 +2224,32 @@ impl Editor {
             .child(m)
             .children(sub_el);
         Some(at(self.rel(origin), Anchor::TopLeft, el))
+    }
+}
+
+/// Where a bar `w` wide centred on `at` starts, kept `margin` inside its pane on both sides (the left one
+/// when it is wider than the pane). All in window coordinates, as the pane's bounds are: the text toolbar's
+/// limits were the page's own, so in a pane to the right it sat over the one on the left (#673).
+fn bar_left(at: Pixels, w: Pixels, pane: Bounds<Pixels>, margin: Pixels) -> Pixels {
+    let left = pane.left() + margin;
+    (at - w / 2.).max(left).min((pane.right() - margin - w).max(left))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bar_left;
+    use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn a_bar_stays_in_its_own_pane() {
+        let pane = |x: f32, w: f32| Bounds::new(point(px(x), px(40.)), size(px(w), px(600.)));
+        let left = |at: f32, w: f32, p| f32::from(bar_left(px(at), px(w), p, px(8.)));
+        // the pane to the right of a split: over the words, not over the pane on the left
+        assert_eq!(left(1100., 500., pane(700., 700.)), 850.);
+        assert_eq!(left(720., 500., pane(700., 700.)), 708., "the pane's left edge");
+        assert_eq!(left(1390., 500., pane(700., 700.)), 892., "and its right one");
+        assert_eq!(left(1000., 900., pane(700., 700.)), 708., "wider than the pane: from its left");
+        // one pane from the window's edge, as before
+        assert_eq!(left(10., 500., pane(0., 700.)), 8.);
     }
 }
