@@ -1989,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "fdl_core"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -5976,7 +5976,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_cli"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "anyhow",
  "brotli-decompressor",
@@ -6001,7 +6001,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_md"
-version = "0.2.10"
+version = "0.2.11"
 dependencies = [
  "android-native-keyring-store",
  "anyhow",
