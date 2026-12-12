@@ -410,8 +410,9 @@ pub struct Prepared {
     eqs: Vec<Rc<EqGeom>>,
 }
 
-/// The equation box is `vertical-align: middle`: its centre sits this
-/// far (in em of the paragraph font) above the baseline.
+/// A display equation's box is `vertical-align: middle`: its centre sits this
+/// far (in em of the paragraph font) above the baseline. An inline one's
+/// own baseline is the text's (`inline_box`).
 const EQ_MIDDLE: f32 = 0.375;
 
 /// An equation's box inside its line. Coordinates are relative to the
@@ -422,8 +423,8 @@ pub struct EqGeom {
     display: bool,
     /// Advance in the line (`.editor-kit-equation-block`, padding 0 1px).
     adv: f32,
-    /// Layout height (a `transform: scale` shrink keeps it).
-    box_h: f32,
+    /// What the row makes room for, top and bottom (a `transform: scale` shrink keeps it).
+    box_y: [f32; 2],
     /// The view: x, y, w, h (radius 4, hover / selected backgrounds).
     view: [f32; 4],
     /// Empty or invalid: `.placeholder` background.
@@ -504,7 +505,7 @@ fn doc_geom(ix: usize, l: &crate::model::InlineDocLink, spec: &TextSpec, row_w: 
         ix,
         display: false,
         adv: w,
-        box_h: lh,
+        box_y: [0., lh],
         view: [0., 0., w, lh],
         placeholder: false,
         ext: Some([0., lh]),
@@ -522,7 +523,7 @@ fn note_geom(ix: usize, id: &str, spec: &TextSpec, window: &mut Window) -> EqGeo
     let line = window.text_system().shape_line(id.into(), px(0.75 * fs), &[run], None);
     let w = f32::from(line.width) + 2.;
     let (top, h) = (lh / 2. - 0.69 * fs, 0.9 * fs);
-    EqGeom { ix, display: false, adv: w, box_h: lh, view: [0., top.max(0.), w, h], placeholder: false, ext: Some([0., lh]), body: EqBody::Note { line, font, at: [1., top, h] } }
+    EqGeom { ix, display: false, adv: w, box_y: [0., lh], view: [0., top.max(0.), w, h], placeholder: false, ext: Some([0., lh]), body: EqBody::Note { line, font, at: [1., top, h] } }
 }
 
 /// `.docx-reminder-inline-component`: margin-left .25em, padding
@@ -553,7 +554,7 @@ fn reminder_geom(ix: usize, r: &crate::model::InlineReminder, spec: &TextSpec, w
         ix,
         display: false,
         adv: w,
-        box_h: lh,
+        box_y: [0., lh],
         view: [m, top, w - m, bh],
         placeholder: false,
         ext: Some([0., lh]),
@@ -582,7 +583,7 @@ fn file_geom(ix: usize, f: &crate::model::FileBlock, spec: &TextSpec, row_w: f32
         ix,
         display: false,
         adv: w,
-        box_h: lh,
+        box_y: [0., lh],
         view: [0., 0., w, lh],
         placeholder: false,
         ext: Some([0., lh]),
@@ -614,7 +615,7 @@ fn button_geom(ix: usize, b: &crate::model::InlineButton, editing: bool, spec: &
         ix,
         display: false,
         adv: w + 8.,
-        box_h: wrap_h + 4.,
+        box_y: [0., wrap_h + 4.],
         view: [4., box_top, w, bh],
         placeholder: false,
         ext: Some([(box_top - 2.).min(0.), (box_top + wrap_h + 2.).max(lh)]),
@@ -659,7 +660,7 @@ fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla
             ix,
             display,
             adv: (view_w + 2.).min(row_w),
-            box_h: 26.,
+            box_y: [-13., 13.],
             view: [1., top, view_w, 26.],
             placeholder: true,
             ext: None,
@@ -681,7 +682,7 @@ fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla
                 ix,
                 display,
                 adv: row_w,
-                box_h: view_h,
+                box_y: [-view_h / 2., view_h / 2.],
                 view: [1., top, row_w - 2., view_h],
                 placeholder: false,
                 ext: None,
@@ -701,21 +702,16 @@ fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla
             ix,
             display,
             adv: row_w,
-            box_h: view_h,
+            box_y: [-view_h / 2., view_h / 2.],
             view: [1., top * d, view_w * d, view_h * d],
             placeholder: false,
             ext: None,
             body: EqBody::Math { at: [1. + 2. * d, base], tag_at: sm.tag.as_ref().map(|_| [1. + 2. * d + sm.width, base]), math: sm },
         };
     }
-    // Inline: `.editor-kit-equation-view { padding: 0 2px; min-width: 16px }`;
-    // the katex strut is at least 16.48 / 6.59 around the baseline, plus
-    // the content's 3px bottom padding.
-    let asc = m.ascent.max(16.48 * k);
-    let desc = m.depth.max(6.59 * k);
+    // Inline: `.editor-kit-equation-view { padding: 0 2px; min-width: 16px }`.
     let view_w = (m.width + 4.).max(16.);
-    let view_h = asc + desc + 3.;
-    let top = -view_h / 2.;
+    let (base, [top, bottom]) = inline_box(m.ascent, m.depth, fs, k);
     let d = ((row_w - 4.) / (m.width + 1.)).min(1.);
     let (math, d) = if d < 1. {
         (math::layout(src, false, mpx * d, color, eqno, window).unwrap_or(m), d)
@@ -726,12 +722,20 @@ fn eq_geom(ix: usize, src: &str, fs: f32, caption: bool, row_w: f32, color: Hsla
         ix,
         display,
         adv: (view_w + 2.).min(row_w),
-        box_h: if caption { 0. } else { view_h },
-        view: [1., top * d, view_w * d, view_h * d],
+        box_y: if caption { [0., 0.] } else { [top, bottom] },
+        view: [1., base + (top - base) * d, view_w * d, (bottom - top) * d],
         placeholder: false,
         ext: None,
-        body: EqBody::Math { at: [1. + 2. * d, (top + asc) * d], tag_at: None, math },
+        body: EqBody::Math { at: [1. + 2. * d, base], tag_at: None, math },
     }
+}
+
+/// An inline formula's baseline and its box's top and bottom, from the point `EQ_MIDDLE` places: the
+/// baseline is the text's, as KaTeX sets it (#703; a box centred on that point held the formula 2.5px
+/// above the words). The katex strut is at least 16.48 / 6.59 around it.
+fn inline_box(ascent: f32, depth: f32, fs: f32, k: f32) -> (f32, [f32; 2]) {
+    let base = EQ_MIDDLE * fs;
+    (base, [base - ascent.max(16.48 * k), base + depth.max(6.59 * k)])
 }
 
 fn font_for(spec: &TextSpec, m: &Marks) -> Font {
@@ -1130,8 +1134,8 @@ impl Element for RichTextElement {
                             continue;
                         }
                         let mid = base - px(EQ_MIDDLE * fs);
-                        top = top.min(mid - px(e.box_h / 2.));
-                        bottom = bottom.max(mid + px(e.box_h / 2.));
+                        top = top.min(mid + px(e.box_y[0]));
+                        bottom = bottom.max(mid + px(e.box_y[1]));
                     }
                     rows.push((bottom - top, -top));
                     h += bottom - top;
@@ -1979,6 +1983,27 @@ mod wrap_tests {
         assert_eq!(breaks("你好世界"), [1, 2, 3]);
         assert_eq!(breaks("中文。한국어"), [1, 3], "Chinese still breaks, but not before closing punctuation");
         assert_eq!(breaks("Hello world"), [6]);
+    }
+}
+
+#[cfg(test)]
+mod equation_tests {
+    use super::{inline_box, EQ_MIDDLE};
+
+    /// #703: a formula's baseline is the line's whatever its shape and the text's size, and one no
+    /// taller than the strut leaves a 26px line of 16px text as high as it is.
+    #[test]
+    fn inline_formulas_sit_on_the_texts_baseline() {
+        for fs in [12., 16., 20., 30.] {
+            for (asc, depth) in [(12.5, 0.), (8., 3.), (24., 14.), (0., 0.)] {
+                let (base, [top, bottom]) = inline_box(asc, depth, fs, 1.);
+                assert_eq!(base - EQ_MIDDLE * fs, 0.);
+                assert!(base - top >= asc && bottom - base >= depth, "the formula is inside its box");
+            }
+        }
+        let (base, [top, bottom]) = inline_box(12.5, 0., 16., 1.);
+        let line = (26. - 15.2 - 4.) / 2. + 15.2;
+        assert!(line + (top - base) >= 0. && line + (bottom - base) <= 26.);
     }
 }
 
