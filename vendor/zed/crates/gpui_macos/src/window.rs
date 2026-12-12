@@ -2889,21 +2889,38 @@ unsafe fn blank_cursor() -> *mut AnyObject {
     }) as *mut AnyObject
 }
 
-extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
-    // SAFETY: AppKit invokes cursor-rect updates on the main thread for GPUIView instances,
-    // whose WINDOW_STATE_IVAR is initialized when the view is created. The cursor registered
-    // below is a valid NSCursor.
-    unsafe {
-        let _: () = msg_send![super(this, class!(NSView)), resetCursorRects];
-
-        let window_state = get_window_state(this);
-        let cursor_style = window_state.lock().cursor_style;
-
-        let cursor = native_cursor(cursor_style);
-
-        let bounds: NSRect = msg_send![this, bounds];
-        let _: () = msg_send![this, addCursorRect: bounds, cursor: cursor];
+/// quiet.md: an AppKit callback's body, kept from unwinding into AppKit. An Objective-C exception
+/// (a private selector AppKit no longer answers, #688) or a Rust panic meeting the `extern "C"`
+/// frame aborts the app; caught here, it is logged (a panic by the panic hook as well) and the
+/// event or frame dropped.
+fn guarded(what: &str, f: impl FnOnce()) {
+    // The Objective-C catch innermost: a foreign exception reaching `catch_unwind` aborts. A
+    // panic passes through it unchanged and stops at `catch_unwind`.
+    let body = std::panic::AssertUnwindSafe(f);
+    match std::panic::catch_unwind(|| objc2::exception::catch(body)) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => log::error!("{what}: Objective-C exception, dropped: {e:?}"),
+        Err(_) => log::error!("{what}: panicked, dropped"),
     }
+}
+
+extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
+    guarded("resetCursorRects", || {
+        // SAFETY: AppKit invokes cursor-rect updates on the main thread for GPUIView instances,
+        // whose WINDOW_STATE_IVAR is initialized when the view is created. The cursor registered
+        // below is a valid NSCursor.
+        unsafe {
+            let _: () = msg_send![super(this, class!(NSView)), resetCursorRects];
+
+            let window_state = get_window_state(this);
+            let cursor_style = window_state.lock().cursor_style;
+
+            let cursor = native_cursor(cursor_style);
+
+            let bounds: NSRect = msg_send![this, bounds];
+            let _: () = msg_send![this, addCursorRect: bounds, cursor: cursor];
+        }
+    });
 }
 
 extern "C" fn handle_key_equivalent(
@@ -3143,162 +3160,164 @@ extern "C" fn handle_key_event(
 }
 
 extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
-    let window_state = unsafe { get_window_state(this) };
-    let weak_window_state = Rc::downgrade(&window_state);
-    let mut lock = window_state.as_ref().lock();
-    let window_height = lock.content_size().height;
-    let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
-    match native_event_type {
-        NSEventType::LeftMouseDown => {
-            // AppKit owns `native_event` for the callback; retain it so the drag session can still
-            // be started later, once the pointer leaves the window.
-            lock.last_left_mouse_down_event = unsafe { Retained::retain(native_event) };
-        }
-        NSEventType::LeftMouseUp => {
-            lock.last_left_mouse_down_event = None;
-        }
-        _ => {}
-    }
-    let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
-
-    if let Some(mut event) = event {
-        // AppKit unhides the cursor on the next mouse movement; mirror that here.
-        if matches!(
-            event,
-            PlatformInput::MouseMove(_)
-                | PlatformInput::MouseDown(_)
-                | PlatformInput::MouseUp(_)
-                | PlatformInput::MousePressure(_)
-                | PlatformInput::MouseExited(_)
-                | PlatformInput::Scroll(_)
-                | PlatformInput::Pinch(_)
-        ) {
-            lock.cursor_visible.store(true, Ordering::Relaxed);
-        }
-
-        match &mut event {
-            PlatformInput::MouseDown(
-                event @ MouseDownEvent {
-                    button: MouseButton::Left,
-                    modifiers: Modifiers { control: true, .. },
-                    ..
-                },
-            ) => {
-                // On mac, a ctrl-left click should be handled as a right click.
-                *event = MouseDownEvent {
-                    button: MouseButton::Right,
-                    modifiers: Modifiers {
-                        control: false,
-                        ..event.modifiers
-                    },
-                    click_count: 1,
-                    ..*event
-                };
+    guarded("view event", || {
+        let window_state = unsafe { get_window_state(this) };
+        let weak_window_state = Rc::downgrade(&window_state);
+        let mut lock = window_state.as_ref().lock();
+        let window_height = lock.content_size().height;
+        let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
+        match native_event_type {
+            NSEventType::LeftMouseDown => {
+                // AppKit owns `native_event` for the callback; retain it so the drag session can still
+                // be started later, once the pointer leaves the window.
+                lock.last_left_mouse_down_event = unsafe { Retained::retain(native_event) };
             }
-
-            // Handles focusing click.
-            PlatformInput::MouseDown(
-                event @ MouseDownEvent {
-                    button: MouseButton::Left,
-                    ..
-                },
-            ) if (lock.first_mouse) => {
-                *event = MouseDownEvent {
-                    first_mouse: true,
-                    ..*event
-                };
-                lock.first_mouse = false;
+            NSEventType::LeftMouseUp => {
+                lock.last_left_mouse_down_event = None;
             }
-
-            // Because we map a ctrl-left_down to a right_down -> right_up let's ignore
-            // the ctrl-left_up to avoid having a mismatch in button down/up events if the
-            // user is still holding ctrl when releasing the left mouse button
-            PlatformInput::MouseUp(
-                event @ MouseUpEvent {
-                    button: MouseButton::Left,
-                    modifiers: Modifiers { control: true, .. },
-                    ..
-                },
-            ) => {
-                *event = MouseUpEvent {
-                    button: MouseButton::Right,
-                    modifiers: Modifiers {
-                        control: false,
-                        ..event.modifiers
-                    },
-                    click_count: 1,
-                    ..*event
-                };
-            }
-
             _ => {}
-        };
+        }
+        let event = unsafe { platform_input_from_native(native_event, Some(window_height)) };
 
-        match &event {
-            PlatformInput::MouseDown(_) => {
-                drop(lock);
-                unsafe {
-                    let input_context: *mut AnyObject = msg_send![this, inputContext];
-                    if !input_context.is_null() {
-                        let _: Bool = msg_send![input_context, handleEvent: native_event];
+        if let Some(mut event) = event {
+            // AppKit unhides the cursor on the next mouse movement; mirror that here.
+            if matches!(
+                event,
+                PlatformInput::MouseMove(_)
+                    | PlatformInput::MouseDown(_)
+                    | PlatformInput::MouseUp(_)
+                    | PlatformInput::MousePressure(_)
+                    | PlatformInput::MouseExited(_)
+                    | PlatformInput::Scroll(_)
+                    | PlatformInput::Pinch(_)
+            ) {
+                lock.cursor_visible.store(true, Ordering::Relaxed);
+            }
+
+            match &mut event {
+                PlatformInput::MouseDown(
+                    event @ MouseDownEvent {
+                        button: MouseButton::Left,
+                        modifiers: Modifiers { control: true, .. },
+                        ..
+                    },
+                ) => {
+                    // On mac, a ctrl-left click should be handled as a right click.
+                    *event = MouseDownEvent {
+                        button: MouseButton::Right,
+                        modifiers: Modifiers {
+                            control: false,
+                            ..event.modifiers
+                        },
+                        click_count: 1,
+                        ..*event
+                    };
+                }
+
+                // Handles focusing click.
+                PlatformInput::MouseDown(
+                    event @ MouseDownEvent {
+                        button: MouseButton::Left,
+                        ..
+                    },
+                ) if (lock.first_mouse) => {
+                    *event = MouseDownEvent {
+                        first_mouse: true,
+                        ..*event
+                    };
+                    lock.first_mouse = false;
+                }
+
+                // Because we map a ctrl-left_down to a right_down -> right_up let's ignore
+                // the ctrl-left_up to avoid having a mismatch in button down/up events if the
+                // user is still holding ctrl when releasing the left mouse button
+                PlatformInput::MouseUp(
+                    event @ MouseUpEvent {
+                        button: MouseButton::Left,
+                        modifiers: Modifiers { control: true, .. },
+                        ..
+                    },
+                ) => {
+                    *event = MouseUpEvent {
+                        button: MouseButton::Right,
+                        modifiers: Modifiers {
+                            control: false,
+                            ..event.modifiers
+                        },
+                        click_count: 1,
+                        ..*event
+                    };
+                }
+
+                _ => {}
+            };
+
+            match &event {
+                PlatformInput::MouseDown(_) => {
+                    drop(lock);
+                    unsafe {
+                        let input_context: *mut AnyObject = msg_send![this, inputContext];
+                        if !input_context.is_null() {
+                            let _: Bool = msg_send![input_context, handleEvent: native_event];
+                        }
+                    }
+                    lock = window_state.as_ref().lock();
+                }
+                PlatformInput::MouseMove(
+                    event @ MouseMoveEvent {
+                        pressed_button: Some(_),
+                        ..
+                    },
+                ) => {
+                    // Synthetic drag is used for selecting long buffer contents while buffer is being scrolled.
+                    // External file drag and drop is able to emit its own synthetic mouse events which will conflict
+                    // with these ones.
+                    if !lock.external_files_dragged {
+                        lock.synthetic_drag_counter += 1;
+                        let executor = lock.foreground_executor.clone();
+                        executor
+                            .spawn(synthetic_drag(
+                                weak_window_state,
+                                lock.synthetic_drag_counter,
+                                event.clone(),
+                                lock.background_executor.clone(),
+                            ))
+                            .detach();
                     }
                 }
-                lock = window_state.as_ref().lock();
-            }
-            PlatformInput::MouseMove(
-                event @ MouseMoveEvent {
-                    pressed_button: Some(_),
-                    ..
-                },
-            ) => {
-                // Synthetic drag is used for selecting long buffer contents while buffer is being scrolled.
-                // External file drag and drop is able to emit its own synthetic mouse events which will conflict
-                // with these ones.
-                if !lock.external_files_dragged {
+
+                PlatformInput::MouseUp(MouseUpEvent { .. }) => {
                     lock.synthetic_drag_counter += 1;
-                    let executor = lock.foreground_executor.clone();
-                    executor
-                        .spawn(synthetic_drag(
-                            weak_window_state,
-                            lock.synthetic_drag_counter,
-                            event.clone(),
-                            lock.background_executor.clone(),
-                        ))
-                        .detach();
-                }
-            }
-
-            PlatformInput::MouseUp(MouseUpEvent { .. }) => {
-                lock.synthetic_drag_counter += 1;
-            }
-
-            PlatformInput::ModifiersChanged(ModifiersChangedEvent {
-                modifiers,
-                capslock,
-            }) => {
-                // Only raise modifiers changed event when they have actually changed
-                if let Some(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
-                    modifiers: prev_modifiers,
-                    capslock: prev_capslock,
-                })) = &lock.previous_modifiers_changed_event
-                    && prev_modifiers == modifiers
-                    && prev_capslock == capslock
-                {
-                    return;
                 }
 
-                lock.previous_modifiers_changed_event = Some(event.clone());
+                PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                    modifiers,
+                    capslock,
+                }) => {
+                    // Only raise modifiers changed event when they have actually changed
+                    if let Some(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers: prev_modifiers,
+                        capslock: prev_capslock,
+                    })) = &lock.previous_modifiers_changed_event
+                        && prev_modifiers == modifiers
+                        && prev_capslock == capslock
+                    {
+                        return;
+                    }
+
+                    lock.previous_modifiers_changed_event = Some(event.clone());
+                }
+
+                _ => {}
             }
 
-            _ => {}
+            if let Some(mut callback) = lock.event_callback.take() {
+                drop(lock);
+                callback(event);
+                window_state.lock().event_callback = Some(callback);
+            }
         }
-
-        if let Some(mut callback) = lock.event_callback.take() {
-            drop(lock);
-            callback(event);
-            window_state.lock().event_callback = Some(callback);
-        }
-    }
+    });
 }
 
 fn visibility(state: &MacWindowState) -> WindowVisibility {
@@ -3669,48 +3688,52 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
 }
 
 extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-    let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.lock();
-    if let Some(mut callback) = lock.request_frame_callback.take() {
-        lock.renderer.set_presents_with_transaction(true);
-        lock.stop_display_link();
-        drop(lock);
-        callback(RequestFrameOptions {
-            signal_at,
-            signal_source: FrameRequestSource::NativeCallback,
-            ..Default::default()
-        });
-
+    guarded("displayLayer", || {
+        let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+        let window_state = unsafe { get_window_state(this) };
         let mut lock = window_state.lock();
-        lock.request_frame_callback = Some(callback);
-        lock.renderer.set_presents_with_transaction(false);
-        lock.start_display_link(&window_state);
-    }
+        if let Some(mut callback) = lock.request_frame_callback.take() {
+            lock.renderer.set_presents_with_transaction(true);
+            lock.stop_display_link();
+            drop(lock);
+            callback(RequestFrameOptions {
+                signal_at,
+                signal_source: FrameRequestSource::NativeCallback,
+                ..Default::default()
+            });
+
+            let mut lock = window_state.lock();
+            lock.request_frame_callback = Some(callback);
+            lock.renderer.set_presents_with_transaction(false);
+            lock.start_display_link(&window_state);
+        }
+    });
 }
 
 extern "C" fn step(view: *mut c_void) {
-    let view = view as *mut AnyObject;
-    let window_state = unsafe { get_window_state(&*view) };
-    let mut lock = window_state.lock();
+    guarded("display link step", || {
+        let view = view as *mut AnyObject;
+        let window_state = unsafe { get_window_state(&*view) };
+        let mut lock = window_state.lock();
 
-    if let Some(mut callback) = lock.request_frame_callback.take() {
-        let signal = match &lock.frame_source {
-            FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
-            _ => None,
-        };
-        let (signal_at, signal_source) = signal.map_or(
-            (None, FrameRequestSource::NativeCallback),
-            |(at, source)| (Some(at), source),
-        );
-        drop(lock);
-        callback(RequestFrameOptions {
-            signal_at,
-            signal_source,
-            ..Default::default()
-        });
-        window_state.lock().request_frame_callback = Some(callback);
-    }
+        if let Some(mut callback) = lock.request_frame_callback.take() {
+            let signal = match &lock.frame_source {
+                FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
+                _ => None,
+            };
+            let (signal_at, signal_source) = signal.map_or(
+                (None, FrameRequestSource::NativeCallback),
+                |(at, source)| (Some(at), source),
+            );
+            drop(lock);
+            callback(RequestFrameOptions {
+                signal_at,
+                signal_source,
+                ..Default::default()
+            });
+            window_state.lock().request_frame_callback = Some(callback);
+        }
+    });
 }
 
 fn metal_frame(
