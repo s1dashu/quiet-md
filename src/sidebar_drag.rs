@@ -595,6 +595,8 @@ impl Workspace {
     fn sidebar_pick(&self) -> Option<String> { self.sidebar_here.clone() }
 
     pub(crate) fn render_folder_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // a listing shared from another window (`entries::share_with_all`) skips this window's `sort`
+        self.open_new_parents();
         let now = Instant::now();
         let dt = self.folder_drag.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
         // Touch: a row carried near the list's top or bottom scrolls it, as a carried card does its page.
@@ -1010,7 +1012,9 @@ impl Workspace {
         // A document with children opens; its chevron folds it.
         if let Some(note) = self.entries.iter().find(|e| e.id == id).and_then(|e| e.note.clone()) {
             if on_icon {
-                if !self.expanded.remove(id) { self.expanded.insert(id.to_string()); }
+                let open = !self.expanded.remove(id);
+                if open { self.expanded.insert(id.to_string()); }
+                self.fold_kept([&id.to_string()], open);
                 cx.notify();
             } else { self.open(&note, window, cx); }
             return;
@@ -1024,6 +1028,7 @@ impl Workspace {
                     .filter(|k| self.entries.iter().any(|e| &e.id == k && e.meta.folder.is_some())).collect()
             } else { vec![id.to_string()] };
             // Unfolded again: what was opened in it moves to its latest visit (`HELD`).
+            self.fold_kept(&folders, opening);
             for f in folders { if opening { crate::folder_page::release_visits(Some(&f)); self.expanded.insert(f); } else { self.expanded.remove(&f); } }
             self.folder_drag.kick(id, 3.5);
             cx.notify();
