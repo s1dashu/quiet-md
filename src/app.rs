@@ -350,7 +350,7 @@ pub enum View {
 #[derive(Clone, Debug)]
 pub enum Confirm {
     /// 删除 (to the 回收站); `batch` for the 批量操作 selection.
-    Delete { ids: Vec<String>, batch: bool },
+    Delete { ids: Vec<String>, batch: bool, embeds: usize },
     /// 回收站 → 恢复.
     Restore(String),
     /// 回收站 → 彻底删除.
@@ -1347,6 +1347,10 @@ impl Workspace {
             EditorEvent::OpenPath(path) => this.open_local_path(path, "", window, cx),
             EditorEvent::FolderOps(dir, state, ops) => this.base_table_ops(dir, state, ops.clone(), window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
+            EditorEvent::RestoreTable(id) => {
+                let id = id.clone();
+                cx.defer_in(window, move |w, _, cx| w.restore_doc(&id, cx));
+            }
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
             EditorEvent::HideRefs => this.ask_refs(false, cx),
             // from inside the editor's own update: leave once that finishes
@@ -1479,7 +1483,16 @@ impl Workspace {
         self.doc_menu = false;
         self.doc_sub = None;
         // A document with children goes with them, folder and all.
-        self.confirm = Some(Confirm::Delete { ids: vec![self.row_of(id)], batch: false });
+        self.confirm_delete(vec![self.row_of(id)], false, cx);
+    }
+
+    pub(crate) fn confirm_delete(&mut self, ids: Vec<String>, batch: bool, cx: &mut Context<Self>) {
+        let tree = crate::tree::Tree::new(&self.entries);
+        let tables: Vec<String> = tree.outermost(&ids).iter().flat_map(|id| tree.subtree(id))
+            .filter(|id| self.store.kind(id) == crate::store::DocKind::Table).collect();
+        let mut pages = std::collections::HashSet::new();
+        if !tables.is_empty() { self.store.each(|s| pages.extend(s.table_embed_pages(&tables))); }
+        self.confirm = Some(Confirm::Delete { ids, batch, embeds: pages.len() });
         cx.notify();
     }
 
@@ -2187,7 +2200,8 @@ impl Workspace {
     pub(crate) fn sync_links(&mut self, cx: &mut Context<Self>) {
         let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) else { return };
         // A file in two nested top-level folders is offered once, as the open document's top-level folder has it.
-        let twins = self.store.twins(&self.entries, &self.store.top_of(&id).unwrap_or_default());
+        let top = self.store.top_of(&id).unwrap_or_default();
+        let twins = self.store.twins(&self.entries, &top);
         let docs = self
             .entries
             .iter()
@@ -2195,7 +2209,7 @@ impl Workspace {
             // A folder with a 正文 is mentioned as that document (#357).
             .filter(|(e, twin)| e.note.is_none() && !**twin)
             .map(|(e, _)| e)
-            .map(|e| crate::editor::links::DocRef { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), folder: e.meta.folder.is_some(), glyph: e.meta.named_by_file().then(|| crate::search::file_glyph(&e.meta)), modified: e.meta.modified, opened: e.meta.opened, aliases: e.aliases.clone() })
+            .map(|e| crate::editor::links::DocRef { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), folder: e.meta.folder.is_some(), glyph: e.meta.named_by_file().then(|| crate::search::file_glyph(&e.meta)), modified: e.meta.modified, opened: e.meta.opened, aliases: e.aliases.clone(), table: e.top == top && !e.meta.local() && e.meta.kind == crate::store::DocKind::Table })
             .collect();
         let backlinks = self
             .entries
