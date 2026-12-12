@@ -50,13 +50,17 @@ fn hex(s: &str) -> Hsla {
     u32::from_str_radix(s.trim_start_matches('#'), 16).map(theme::c).unwrap_or(theme::c(craft::old::O500))
 }
 
-/// The fill behind the white figures: the colour as drawn in the light look; in the dark not
-/// mirrored light (white on the mirrored blue read 2.1:1) but that same vivid colour, lowered until
-/// the white reads 4.5:1 under the 15% white wash too (about 6.6:1 bare).
-fn tile(s: &str) -> Hsla {
-    if !crate::theme::dark() { return hex(s) }
-    crate::theme::under_white(crate::theme::light(|| hex(s)), 6.)
-}
+/// The fill behind the white figures: the colour as the light look draws it, lowered in OKLab
+/// lightness (hue and chroma kept) until the white reads. In the dark not mirrored light (white on
+/// the mirrored blue read 2.1:1) but that vivid colour, until the white reads 4.5:1 under the 15%
+/// white wash too (about 6.6:1 bare). In the light look the large figures (26pt bold) need 3:1 under
+/// the wash (about 3.6:1 bare): the Feishu look's pastel swatches and Craft's yellow and grey carried
+/// white at 1.1–2.5:1 (a user's report, 12-12).
+fn tile(s: &str) -> Hsla { tile_of(crate::theme::light(|| hex(s))) }
+fn tile_of(fill: Hsla) -> Hsla { crate::theme::under_white(fill, if crate::theme::dark() { 6. } else { 3.6 }) }
+/// The units under the tiles and the colons between them, in the tile's colour on the page: 4.5:1
+/// (lifted in the dark, lowered in the light, where a pastel unit all but vanished on white).
+fn unit_of(tile: Hsla) -> Hsla { if crate::theme::dark() { crate::theme::lift(tile, 4.5) } else { crate::theme::under_white(tile, 4.5) } }
 
 /// Selection and focus: the accent.
 fn accent() -> Hsla {
@@ -241,7 +245,7 @@ impl R<'_> {
         let left = c.remaining(now);
         let parts = [left / 86_400, left / 3600 % 24, left / 60 % 60, left % 60];
         let color = tile(&c.color);
-        let unit = crate::theme::lift(color, 4.5);
+        let unit = unit_of(color);
         let progress = if c.duration > 0. { (left as f32 / c.duration as f32).clamp(0., 1.) } else { 0. };
         let menu_on = matches!(&ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
         let selected = !menu_on && self.selected.contains(&id);
@@ -877,4 +881,35 @@ impl Editor {
 /// The dropdown shell (`ud__select-dropdown`): a popover.
 pub(super) fn list_box(id: impl Into<ElementId>) -> Popover {
     Popover::new(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{tile_of, unit_of, HUES};
+    use gpui::{Hsla, Rgba};
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let l = |c: Hsla| { let Rgba { r, g, b, .. } = Rgba::from(c); let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }; 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b) };
+        let (x, y) = (l(a), l(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+    /// Every preset in both looks, light and dark: the white figures read 3:1 under the 15% wash
+    /// (large text, WCAG), the units 4.5:1 on the page (12-12: yellow and grey were unreadable).
+    #[test]
+    fn presets_read_in_either_look() {
+        for dark in [false, true] {
+            crate::theme::with_dark(dark, || {
+                let page = crate::theme::adapt(gpui::white());
+                for h in HUES {
+                    for (look, fill) in [("feishu", crate::theme::light(|| crate::feishu_theme::callout_border_swatch(h))), ("craft", crate::theme::light(|| crate::theme::callout_border_swatch(h)))] {
+                        let t = tile_of(fill.unwrap());
+                        let Rgba { r, g, b, .. } = Rgba::from(t);
+                        let washed: Hsla = Rgba { r: r + (1. - r) * 0.15, g: g + (1. - g) * 0.15, b: b + (1. - b) * 0.15, a: 1. }.into();
+                        assert!(contrast(gpui::white(), washed) >= 3., "{look} {h} dark={dark}: figures {:.2}", contrast(gpui::white(), washed));
+                        let u = unit_of(t);
+                        assert!(contrast(u, page) >= 4.5, "{look} {h} dark={dark}: units {:.2}", contrast(u, page));
+                    }
+                }
+            });
+        }
+    }
 }
