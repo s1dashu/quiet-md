@@ -491,7 +491,7 @@ impl Editor {
     }
 }
 
-/// 填充柄: the small square on the selected range's bottom right corner (the crosshair over it),
+/// 填充柄: the small square on the selected range's (or the caret's cell's) bottom right corner (the crosshair over it),
 /// over the cells round it; after a drop, its options button beside it and, open, its menu.
 fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -> AnyElement {
     use fdl_core::table::fill::Fill;
@@ -501,6 +501,11 @@ fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -
         .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
             cx.stop_propagation();
             window.prevent_default();
+            // from the caret's cell: that cell becomes the selection the drag goes on from
+            if let Some(s) = e.core.caret_cell().filter(|s| s.table == table) {
+                (e.menu, e.slash, e.marked) = (None, None, None);
+                e.core.select_cells(s);
+            }
             e.tables.filled = None;
             e.tables.drag = Some(Drag::Fill { table, to: None });
             cx.notify();
@@ -646,6 +651,9 @@ impl R<'_> {
         let corner = range.filter(|_| !ed.read_only && self.focused && !danger && moving.is_none() && sel.is_some_and(|s| s.kind == CellSelKind::Range))
             .filter(|_| ed.tables.drag.as_ref().is_none_or(|d| matches!(d, Drag::Fill { .. })))
             .map(|g| (g.bottom, g.right));
+        // one cell needs no selecting first: the caret's has the 填充柄 too (#707; not on a touch screen, where the text's own handles are)
+        let own = ed.core.caret_cell().filter(|s| s.table == id && self.focused && !ed.read_only && !ed.touch.on && !ed.dragging && ed.tables.drag.is_none());
+        let corner = corner.or_else(|| own.map(|s| t.expand(s.raw(t))).map(|g| (g.bottom, g.right)));
         let filled = ed.tables.filled.filter(|f| f.before.table == id && f.generation == ed.core.generation && ed.tables.drag.is_none());
         let caret_in = !ed.core.in_block_mode() && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|c| c.0 == id);
         // The whole table selected as a block (or inside a text range).
