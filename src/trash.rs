@@ -486,11 +486,7 @@ impl Workspace {
             }
             Confirm::SaveFailed => self.resolve_save_failed(true, window, cx),
             Confirm::Migrate(_) => self.migrate_library(window, cx),
-            Confirm::RemoveFolder(key, _) => {
-                // a phone's folder removed from the cloud elsewhere: its link goes too, so nothing waits on it
-                if crate::cloud::sync_first() && crate::cloud::Cloud::folder(&key, cx).is_some() { crate::cloud::Cloud::set_folder(&key, false, cx) }
-                self.remove_folder(&key, window, cx)
-            }
+            Confirm::RemoveFolder(key, _) => self.remove_folder(&key, window, cx),
             Confirm::RemoveFromCloud(key, _) => self.remove_from_cloud(&key, cx),
             Confirm::ClearBrowser(_) => crate::cloud::Cloud::sign_in(cx),
             Confirm::DeleteAccount(_) => crate::cloud::Cloud::delete_account(cx),
