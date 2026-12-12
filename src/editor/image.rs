@@ -2829,7 +2829,7 @@ impl Editor {
             let dest = self.img.remote_path(&url);
             let u = url.clone();
             let refs = referers(&u);
-            let task = cx.background_executor().spawn(async move { refs.iter().any(|r| download(&u, &dest, r.as_deref())) });
+            let task = cx.background_executor().spawn(async move { fetch(&u, &dest, &refs, FETCH_FOR) });
             cx.spawn(async move |this, cx| {
                 let ok = task.await;
                 let _ = this.update(cx, |e, cx| {
@@ -2984,7 +2984,29 @@ const MAX_DOWNLOADS: usize = 4;
 
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-fn download(url: &str, dest: &Path, referer: Option<&str>) -> bool {
+/// The longest one picture takes, every Referer and retry together (#683): each try had a minute of its own, and
+/// curl waits as long as a busy host's Retry-After says, so a few pictures spun on and the rest waited behind them.
+/// Past it a picture is 加载失败, with its 重试.
+const FETCH_FOR: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// `url` into `dest`, with each of `refs` in turn until one works or `within` is over.
+fn fetch(url: &str, dest: &Path, refs: &[Option<String>], within: std::time::Duration) -> bool {
+    let until = Instant::now() + within;
+    refs.iter().any(|r| Instant::now() < until && download(url, dest, r.as_deref(), until))
+}
+
+/// Waits for `child`, ended once `until` is past; whether it did its work.
+fn finished(mut child: std::process::Child, until: Instant) -> bool {
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return s.success(),
+            Ok(None) if Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(40)),
+            _ => { let _ = child.kill(); let _ = child.wait(); return false }
+        }
+    }
+}
+
+fn download(url: &str, dest: &Path, referer: Option<&str>, until: Instant) -> bool {
     let Some(dir) = dest.parent() else { return false };
     let Some(assets) = dir.parent() else { return false };
     if !assets.fs_symlink_metadata().is_ok_and(|m| m.is_dir())
@@ -2992,7 +3014,7 @@ fn download(url: &str, dest: &Path, referer: Option<&str>) -> bool {
     let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else { return false };
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--connect-timeout", "15", "--max-time", "60", "--retry", "2", "--retry-delay", "1", "-A", BROWSER_UA])
+    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--connect-timeout", "15", "--max-time", "60", "--speed-time", "20", "--speed-limit", "1", "--retry", "2", "--retry-delay", "1", "-A", BROWSER_UA])
         .args(referer.map(|r| ["-e", r]).into_iter().flatten())
         .arg("--")
         .arg(url)
@@ -3002,7 +3024,7 @@ fn download(url: &str, dest: &Path, referer: Option<&str>) -> bool {
     // No console window flashing up on Windows (#415).
     #[cfg(target_os = "windows")]
     { use std::os::windows::process::CommandExt; curl.creation_flags(0x0800_0000); }
-    let fetched = curl.status().is_ok_and(|s| s.success());
+    let fetched = curl.spawn().is_ok_and(|c| finished(c, until));
     drop(curl);
     let ok = fetched
         && (image::ImageReader::open(&tmp).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).is_some()
@@ -3227,6 +3249,31 @@ mod tests {
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
 
+    /// #683: a host that never answers, or says to come back in ten minutes, fails in time; nothing is left behind.
+    #[test]
+    fn a_picture_that_never_comes_fails_in_time() {
+        use std::io::{Read, Write};
+        for reply in ["", "HTTP/1.1 503 Busy\r\nRetry-After: 600\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"] {
+            let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/a.png", host.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let mut held = vec![];
+                for c in host.incoming().flatten() {
+                    let mut c = c;
+                    let _ = c.read(&mut [0; 1024]);
+                    let _ = c.write_all(reply.as_bytes());
+                    if reply.is_empty() { held.push(c) }
+                }
+            });
+            let dir = fdl_core::vfs::TestDir::new("quiet-fetch");
+            let cache = dir.join("cache");
+            let start = std::time::Instant::now();
+            assert!(!super::fetch(&url, &cache.join("a.png"), &[Some("http://a.b/".into()), None], std::time::Duration::from_secs(2)));
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+            assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "no part left");
+        }
+    }
+
     /// #648: an SVG file, a `data:` SVG written out or in base64, and SVG code become a PNG drawn
     /// sharp from it, shown at the SVG's own width; an empty one is refused.
     #[test]
@@ -3359,7 +3406,7 @@ mod tests {
             let _ = s.write_all(&body);
         });
         let dest = dir.join("out");
-        assert!(super::download(&format!("http://127.0.0.1:{port}/x"), &dest, None));
+        assert!(super::download(&format!("http://127.0.0.1:{port}/x"), &dest, None, std::time::Instant::now() + super::FETCH_FOR));
         let ua = rx.recv().unwrap();
         assert!(ua.starts_with("user-agent: mozilla/5.0"), "got: {ua:?}");
         assert!(dest.fs_is_file());
