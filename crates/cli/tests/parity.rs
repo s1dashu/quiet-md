@@ -77,6 +77,28 @@ fn tops_ok(file: &Path, args: &[&str]) -> String {
 
 /// A folder is renamed, copied, pinned, moved and trashed as a document is; a trailing `/`
 /// says it is the folder; several at once are one commit.
+/// A folder pins as a page does (置顶, its row opening the folder's page), and the pin is the
+/// folder's, not its path's: renamed and moved, it stays pinned (用户群「晚茶与夏」, 2026-12-12).
+#[test]
+fn a_pinned_folder_stays_pinned_through_rename_and_move() {
+    let lib = library(&[("Plan", "Ship it.")]);
+    ok(&lib, &["mkdir", "Work"]);
+    ok(&lib, &["mkdir", "Archive"]);
+    ok(&lib, &["mv", "Plan", "Work"]);
+    ok(&lib, &["pin", "Work/"]);
+    let pinned = |lib: &Path| -> Vec<String> { json(lib, &["ls", "-r"]).as_array().unwrap().iter().filter(|e| e["pinned"] == true).map(|e| e["path"].as_str().unwrap().to_string()).collect() };
+    assert_eq!(pinned(&lib), ["Work"]);
+    ok(&lib, &["rename", "Work/", "Projects"]);
+    assert_eq!(pinned(&lib), ["Projects"]);
+    ok(&lib, &["mv", "Projects/", "Archive"]);
+    assert_eq!(pinned(&lib), ["Archive/Projects"]);
+    // and 置顶 as the app reads it (`fdl_core::pins`) has the folder
+    let mut store = Store::open_at(lib.to_path_buf()).unwrap();
+    let list = store.list();
+    let pins = fdl_core::pins::sorted(list.iter());
+    assert_eq!(pins.iter().map(|e| (e.title.as_str(), e.meta.folder.is_some())).collect::<Vec<_>>(), [("Projects", true)]);
+}
+
 /// `ls --sort title` lists as a folder page sorted by 标题 does: folders first (文件夹优先), then
 /// names as the Finder orders them in Quiet's language, 拼音 in 简体中文 (X 用户反馈 2026-12-12).
 #[test]

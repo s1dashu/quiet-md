@@ -116,11 +116,10 @@ fn settle((t0, from, to): (Instant, f32, f32)) -> (f32, bool) {
 impl Workspace {
     pub(crate) fn phone(&self, window: &Window) -> bool { theme::compact(f32::from(window.viewport_size().width)) }
 
-    /// The swipe actions a row has, leftmost first. A top-level folder's row and a
-    /// file outside the library keep to their own menus.
+    /// The swipe actions a row has, leftmost first (a folder pins as a page does). A top-level
+    /// folder's row and a file outside the library keep to their own menus.
     fn phone_actions(&self, e: &Entry) -> &'static [Action] {
         if crate::shared_store::top_of_row(&e.id).is_some() || e.meta.local() { &[] }
-        else if e.meta.folder.is_some() && e.note.is_none() { &[Action::Delete] }
         else { &[Action::Pin, Action::Delete] }
     }
 
@@ -682,10 +681,10 @@ impl Workspace {
             cx.listener(move |w: &mut Workspace, _: &ClickEvent, window, cx| { w.phone.held = None; f(w, &id, window, cx); cx.notify(); })
         };
         let mut rows: Vec<AnyElement> = vec![];
+        rows.push(item("ph-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::settings::text("从“置顶”移除") } else { crate::settings::text("添加到“置顶”") })
+            .on_click(done(|w, id, _, cx| w.toggle_pin(id, cx), &doc)).into_any_element());
+        rows.push(MenuSeparator::new().into_any_element());
         if !folder {
-            rows.push(item("ph-pin", if pinned { "pin-off" } else { "pin" }, if pinned { crate::settings::text("从“置顶”移除") } else { crate::settings::text("添加到“置顶”") })
-                .on_click(done(|w, id, _, cx| w.toggle_pin(id, cx), &doc)).into_any_element());
-            rows.push(MenuSeparator::new().into_any_element());
             rows.push(item("ph-copy", "copy", crate::settings::text("创建副本")).on_click(done(|w, id, window, cx| w.duplicate_doc(id, window, cx), &doc)).into_any_element());
         }
         if self.can_save_as_template(&e.id) {
