@@ -1463,10 +1463,10 @@ impl Editor {
         }
         for (k, d) in docs.into_iter().take(8).enumerate() {
             let pick = d.clone();
-            p = p.child(MenuItem::new(("cm-at", k)).selected(k == a.selected).leading(super::links::doc_avatar(&d, 24.))
+            p = p.child(MenuItem::new(("cm-at", k)).selected(k == a.selected).leading(super::links::doc_avatar(&d, 16.))
                 .label(crate::settings::display_title(&d.title))
-                // 飞书: each document with when it last changed
-                .when(!d.folder && d.modified > 0, |m| m.description(format!("{}{}", tr("最近修改：", "Modified "), crate::ui::format_visit(d.modified))))
+                // as the page's @ panel: the folders it is in, not when it last changed (group report, 2026-12-12)
+                .when(!d.path.is_empty(), |m| m.description(d.path.clone()))
                 .on_mouse_move(cx.listener(move |e, _: &MouseMoveEvent, _, cx| { if let Some(a) = &mut e.cm.at && a.selected != k { a.selected = k; cx.notify() } }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |e, _: &MouseDownEvent, window, cx| { cx.stop_propagation(); e.pick_at(pick.clone(), window, cx); cx.notify() })));
         }

@@ -1,7 +1,7 @@
 //! 搜索 dialog: a 540-wide white dialog with the input row, 最近浏览 / hit
-//! rows and a gray footer. Locally there is one owner and no sessions or
-//! spaces, so each row's extra line is just 所有者 + the opened / modified
-//! times. The design's `Dialog` shell, quiet row fills, monochrome page glyphs.
+//! rows and a gray footer. Each row's extra line is its tags, the folders it is
+//! in and, faint at the right, when it changed. The design's `Dialog` shell,
+//! quiet row fills, monochrome page glyphs.
 
 use crate::app::Workspace;
 use crate::settings::display_title;
@@ -648,21 +648,13 @@ fn row_tags(tags: &[String]) -> (Vec<&str>, usize) {
     (all.into_iter().take(ROW_TAGS).map(String::as_str).collect(), rest)
 }
 
-/// A result's extra line: the document's tags, 所有者 and the opened / modified times.
-pub(crate) fn extra_line(e: &Entry) -> Div {
-    let mut extra = vec![extra_segment(None, crate::settings::tr("所有者：我", "Owner: me").into())];
-    if e.meta.opened > 0 {
-        extra.push(extra_segment(Some("eye"), crate::localized_format!("你在 {}打开过", "Opened {}", format_visit(e.meta.opened))));
-    }
-    // a row with no modified time (a folder never written) says nothing rather than 1970
-    if e.meta.modified > 0 {
-        extra.push(extra_segment(Some("pen-line"), crate::localized_format!("我在 {}修改过", "Modified {}", format_visit(e.meta.modified))));
-    }
-    let last = extra.len() - 1;
-    let extra = extra.into_iter().enumerate().flat_map(|(i, seg)| {
-        let seg = if i == last { seg.flex_shrink_1().min_w_0().overflow_hidden() } else { seg };
-        [(i > 0).then(|| div().flex_none().child(" · ")), Some(seg)].into_iter().flatten()
-    });
+/// A result's extra line: the document's tags, the folders it is in ("工作 / 招商", `entries::path_line`)
+/// and, faint at the right, when it was last changed (else opened). The path, not the times, is what tells two
+/// results apart (group report, 2026-12-12: 所有者 and two times took the line).
+pub(crate) fn extra_line(e: &Entry, path: String) -> Div {
+    // a row with no modified time (a folder never written) says when it was opened, never 1970 (#624)
+    let when = if e.meta.modified > 0 { Some(e.meta.modified) } else if e.meta.opened > 0 { Some(e.meta.opened) } else { None };
+    let extra = (!path.is_empty()).then(|| extra_segment(Some("folder"), path).flex_shrink_1().min_w_0().overflow_hidden());
     div()
         .mt(px(2.))
         .h(px(20.))
@@ -683,10 +675,12 @@ pub(crate) fn extra_line(e: &Entry) -> Div {
                 .children((rest > 0).then(|| div().flex_none().child(format!("+{rest}"))))
         }))
         .children(extra)
+        .child(div().flex_1().min_w(px(8.)))
+        .children(when.map(|t| div().flex_none().text_color(Theme::text_placeholder()).child(ui_text(format_visit(t)))))
 }
 
 /// A result's title (13pt semibold, hits in the link colour), summary and extra line.
-pub(crate) fn result_info(e: &Entry, q: &str, o: SearchOptions, summary: Option<(String, Vec<Range<usize>>)>, width: f32, window: &Window) -> Div {
+pub(crate) fn result_info(e: &Entry, path: String, q: &str, o: SearchOptions, summary: Option<(String, Vec<Range<usize>>)>, width: f32, window: &Window) -> Div {
     let title = display_title(&e.title);
     let title_hits = find_all(&title, q, o);
     div()
@@ -707,7 +701,7 @@ pub(crate) fn result_info(e: &Entry, q: &str, o: SearchOptions, summary: Option<
                 .child(ui_text(title).hits(title_hits, crate::design::color::foreground())),
         )
         .children(summary.map(|(text, hits)| div().text_size(px(12.)).line_height(px(20.)).child(summary_text(text, hits, width, window))))
-        .child(extra_line(e))
+        .child(extra_line(e, path))
 }
 
 impl Workspace {
@@ -891,7 +885,7 @@ impl Workspace {
             }))
             .on_click(cx.listener(move |w, _, window, cx| w.pick_search(row, window, cx)))
             .child(entry_icon(e))
-            .child(result_info(e, q, o, summary, INFO_W, window))
+            .child(result_info(e, crate::entries::path_line(&self.entries.folder_path(&e.id)), q, o, summary, INFO_W, window))
     }
 
     /// Item `ix`, a further hit of the entry at `i`, at `at` in its body (#467):
@@ -1238,10 +1232,8 @@ impl Workspace {
             let title = display_title(&e.title);
             let title_hit = find_ci(&title, &q);
             let line = (!q.is_empty()).then(|| snippet(&e.body, &q, o)).flatten().map(|(t, _)| t)
-                // As `extra_line`: no modified time (a top-level folder, a folder never written) says when it was
-                // opened, else nothing, never 1970 (#624).
-                .unwrap_or_else(|| if e.meta.modified > 0 { crate::localized_format!("我在 {}修改过", "Modified {}", format_visit(e.meta.modified)) }
-                    else if e.meta.opened > 0 { crate::localized_format!("你在 {}打开过", "Opened {}", format_visit(e.meta.opened)) } else { String::new() });
+                // As `extra_line`: the folders it is in (a top-level folder: nothing).
+                .unwrap_or_else(|| crate::entries::path_line(&self.entries.folder_path(&e.id)));
             list = list.child(div().id(("search-hit", ix)).flex_none().h(px(PHONE_ROW_H)).pl(px(16.)).flex().items_center().gap(px(12.)).cursor_pointer()
                 .on_click(cx.listener(move |w, _, window, cx| w.pick_search(ix, window, cx)))
                 .child(entry_icon(e))

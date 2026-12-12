@@ -81,6 +81,62 @@ impl<'a> IntoIterator for &'a Entries {
     fn into_iter(self) -> Self::IntoIter { self.list.iter() }
 }
 
+thread_local! {
+    /// Each page's folder path (`folder_path`), worked out once per `generation`.
+    static TRAILS: std::cell::RefCell<(u64, std::collections::HashMap<String, Vec<String>>)> = Default::default();
+}
+
+impl Entries {
+    /// The folders `id` sits in, top level first ("工作 / 招商" for a page in 招商): what the @ panel and
+    /// the search's rows show under a title. A folder's 正文 is the folder's row, so the folder is not on its path.
+    /// With one top-level folder its name is left off every path: it tells nothing apart.
+    pub fn folder_path(&self, id: &str) -> Vec<String> {
+        TRAILS.with(|t| {
+            let mut t = t.borrow_mut();
+            if t.0 != self.generation {
+                let by: std::collections::HashMap<&str, &Entry> = self.list.iter().map(|e| (e.id.as_str(), e)).collect();
+                let mut all = std::collections::HashMap::with_capacity(self.list.len());
+                for e in self.list.iter() {
+                    let mut up: Vec<&Entry> = vec![];
+                    let mut cur = e;
+                    while let Some(p) = cur.meta.parent.as_deref().and_then(|p| by.get(p)) {
+                        if p.id == e.id || up.iter().any(|u| u.id == p.id) { break }
+                        up.push(p);
+                        cur = p;
+                    }
+                    if up.first().is_some_and(|f| f.note.as_deref() == Some(e.id.as_str())) { up.remove(0); }
+                    all.insert(e.id.clone(), up.iter().rev().map(|f| crate::settings::display_title(&f.title).to_string()).collect());
+                }
+                let tops = all.values().filter_map(|p: &Vec<String>| p.first()).collect::<std::collections::HashSet<_>>().len();
+                if tops == 1 { for p in all.values_mut() { if !p.is_empty() { p.remove(0); } } }
+                *t = (self.generation, all);
+            }
+            t.1.get(id).cloned().unwrap_or_default()
+        })
+    }
+}
+
+/// A folder path as one line, "工作 / 招商"; a long one keeps its first and last folders and gives
+/// way in the middle ("工作 / … / 二期 / 招商"), as much of its end as fits in about 30 Latin letters
+/// (a CJK character counts two).
+pub fn path_line(parts: &[String]) -> String {
+    const ROOM: usize = 30;
+    let w = |s: &str| s.chars().map(|c| if (c as u32) >= 0x2E80 { 2 } else { 1 }).sum::<usize>();
+    let full = parts.join(" / ");
+    if parts.len() <= 2 || w(&full) <= ROOM { return full }
+    let (first, last) = (&parts[0], &parts[parts.len() - 1]);
+    let mut tail = vec![last.as_str()];
+    let mut used = w(first) + w(last) + 6;
+    for p in parts[1..parts.len() - 1].iter().rev() {
+        if used + w(p) + 3 > ROOM { break }
+        used += w(p) + 3;
+        tail.insert(0, p);
+    }
+    if tail.len() == parts.len() - 1 { return full }
+    format!("{first} / … / {}", tail.join(" / "))
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +184,16 @@ mod tests {
         let mut three: Entries = rows.clone().into();
         assert_eq!(three.take().len(), 3);
         assert_eq!(ids(&two), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_long_path_gives_way_in_the_middle() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::path_line(&p(&[])), "");
+        assert_eq!(super::path_line(&p(&["工作"])), "工作");
+        assert_eq!(super::path_line(&p(&["工作", "招商"])), "工作 / 招商");
+        assert_eq!(super::path_line(&p(&["工作", "招商", "二期"])), "工作 / 招商 / 二期");
+        assert_eq!(super::path_line(&p(&["工作", "二〇二六年项目资料", "合作方往来", "招商"])), "工作 / … / 合作方往来 / 招商");
+        assert_eq!(super::path_line(&p(&["Work", "a much longer folder name here", "Q4", "Leads"])), "Work / … / Q4 / Leads");
     }
 }
