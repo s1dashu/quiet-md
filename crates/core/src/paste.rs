@@ -1950,9 +1950,24 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                     }
                 },
             };
+            // `- ![alt](src)` or `1. ![alt](src)`: a single image as the item's whole
+            // content becomes a bullet + Image child (how Obsidian writes it); paste
+            // mode skips images anyway, so this only applies when reading files.
+            let sole_image = off.file.then(|| image_line(text.trim())).flatten();
             let mut kids: Vec<Block> = lazy.iter().map(|l| Block::new(BlockKind::Text, md_inline(&tabs(l)))).collect();
+            if let Some((alt, src)) = sole_image {
+                let (_a, w) = alt_width(alt);
+                let mut img = Block::new(
+                    BlockKind::Image { src_kind: "src".into(), src: src.to_string(), width: w, height: None, caption: None, crop: None, share: None },
+                    RichText::default(),
+                );
+                img.align = crate::model::Align::Center;
+                kids.insert(0, img);
+            }
             kids.extend(md_blocks(&sub, off, None));
-            out.push(Block::new(kind, md_inline(text.trim())).with_children(kids));
+            // The image is the item's content, not words: the bullet keeps no text of its own.
+            let words = if sole_image.is_some() { "" } else { text.trim() };
+            out.push(Block::new(kind, md_inline(words)).with_children(kids));
             last_list = true;
             i = j;
             continue;
@@ -3106,6 +3121,48 @@ mod tests {
         let x = docxml::serialize(&Document { blocks: super::markdown_to_blocks("> [!NOTE]+\n> x\n", off), ..Default::default() });
         assert!(x.contains("md-type=\"NOTE+\""), "{x}");
     }
+
+    /// `- ![alt](src)` becomes a bullet + Image child (file mode only).
+    #[test]
+    fn list_item_with_a_single_image() {
+        use crate::model::BlockKind;
+        let off = crate::paste::Off { file: true, ..Default::default() };
+        let blocks = super::markdown_to_blocks("- ![宝宝湖边](assets/[微信]小考拉/宝宝湖边_20261206_2.jpg)\n", off);
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        match &blocks[0].kind {
+            BlockKind::Bullet => {
+                assert!(blocks[0].text.text.is_empty(), "bullet's text should be empty: {:?}", blocks[0].text);
+                assert_eq!(blocks[0].children.len(), 1, "one image child: {:?}", blocks[0].children);
+                match &blocks[0].children[0].kind {
+                    BlockKind::Image { src, .. } => assert_eq!(src, "assets/[微信]小考拉/宝宝湖边_20261206_2.jpg", "{:?}", blocks[0].children[0]),
+                    other => panic!("expected an image child: {other:?}"),
+                }
+            },
+            _ => panic!("expected a bullet block: {:?}", blocks[0]),
+        }
+        // With text before the image: stays words in the bullet.
+        let blocks = super::markdown_to_blocks("- 小考拉：![宝宝湖边](assets/x.jpg)\n", off);
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        match &blocks[0].kind {
+            BlockKind::Bullet => {
+                assert!(!blocks[0].text.text.is_empty(), "bullet should have text: {:?}", blocks[0].text);
+                assert!(blocks[0].children.is_empty(), "no children when text precedes image: {:?}", blocks[0].children);
+            },
+            _ => panic!("expected a bullet block: {:?}", blocks[0]),
+        }
+        // Paste mode (file: false): no images at all.
+        let off = crate::paste::Off { file: false, ..Default::default() };
+        let blocks = super::markdown_to_blocks("- ![alt](src.jpg)\n", off);
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        match &blocks[0].kind {
+            BlockKind::Bullet => {
+                assert!(!blocks[0].text.text.is_empty(), "paste keeps the syntax as words: {:?}", blocks[0].text);
+                assert!(blocks[0].children.is_empty(), "no children in paste mode: {:?}", blocks[0].children);
+            },
+            _ => panic!("expected a bullet block: {:?}", blocks[0]),
+        }
+    }
+
 
     #[test]
     fn markdown() {
