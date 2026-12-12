@@ -3609,8 +3609,8 @@ impl Editor {
     }
 
     pub fn block_menu_action(&mut self, block: BlockId, act: BlockAct, window: &mut Window, cx: &mut Context<Self>) {
-        // The 标题行 / 标题列 switches flip in place; the menu stays open.
-        if !matches!(act, BlockAct::HeaderRow | BlockAct::HeaderCol) {
+        // The switches (标题行 / 标题列, 显示行号) flip in place; the menu stays open.
+        if !matches!(act, BlockAct::HeaderRow | BlockAct::HeaderCol | BlockAct::LineNumbers) {
             self.menu = None;
         }
         match act {
@@ -3630,6 +3630,12 @@ impl Editor {
             BlockAct::Delete => {
                 self.core.menu_targets(block);
                 self.core.delete_selected_blocks();
+            }
+            BlockAct::LineNumbers => {
+                // One undo step, like 自动换行 in the block's toolbar.
+                self.core.checkpoint(core::EditKind::Other);
+                if let Some(BlockKind::Code { lines, .. }) = self.core.block_mut(block).map(|b| &mut b.kind) { *lines = !*lines; }
+                return self.changed_preserving_viewport(window, cx);
             }
             BlockAct::Json(f) => {
                 self.core.block_sel = None;
@@ -3814,6 +3820,8 @@ pub enum BlockAct {
     Turn(BlockKind),
     /// A code block's 格式化 JSON / 压缩 JSON: the whole block.
     Json(JsonFormat),
+    /// A code block's 显示行号 switch.
+    LineNumbers,
     /// Tables: 设置为标题行 / 标题列, 均分列宽.
     HeaderRow,
     HeaderCol,

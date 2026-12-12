@@ -2824,6 +2824,7 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "保存" => "Save",
         "关闭" => "Close",
         "缩进和对齐" => "Indent and align",
+        "显示行号" => "Line numbers",
         "缩进" => "Indent",
         "颜色" => "Color",
         "在下方添加" => "Add below",

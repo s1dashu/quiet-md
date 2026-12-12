@@ -139,6 +139,15 @@ pub fn kind_color(k: &BlockKind) -> Hsla {
 
 /// A menu row: the editor's glyph (most aren't in the shell's set), the
 /// label, a chevron when it opens a submenu (lit while that is open).
+/// The block menu's 显示行号 switch and its state: code blocks (a Mermaid one only while its
+/// source shows), not in a Markdown file.
+fn menu_line_numbers(kind: &BlockKind, markdown: bool) -> Option<bool> {
+    match kind {
+        BlockKind::Code { lang, show_code, lines, .. } if !markdown && (lang != crate::mermaid::LANG || *show_code) => Some(*lines),
+        _ => None,
+    }
+}
+
 pub(super) fn row(id: impl Into<ElementId>, icon_name: &str, label: impl Into<SharedString>, sub: bool, open: bool) -> MenuItem {
     MenuItem::new(id).editor_icon(icon_name.to_string()).label(crate::settings::label(label.into())).submenu(sub).open(open)
 }
@@ -927,6 +936,10 @@ impl Editor {
                 .on_mouse_move(set_sub(Some(BlockSub::Indent)))
                 .on_mouse_down(MouseButton::Left, super::touch::tap_sub(cx, BlockSub::Indent)),
         );
+        // 显示行号: a code block's own (not in a Markdown file, which has nowhere to keep it).
+        if let Some(on) = menu_line_numbers(&kind, self.markdown) {
+            m = m.child(row("bm-lines", "list-ordered", crate::settings::text("显示行号"), false, false).switch(on).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::LineNumbers)));
+        }
         let colorable = shape == menus::MenuShape::Text && !self.markdown;
         if colorable {
             m = m.child(row("bm-color", "palette", crate::settings::text("颜色"), true, sub == Some(BlockSub::Color)).on_mouse_move(set_sub(Some(BlockSub::Color))).on_mouse_down(MouseButton::Left, super::touch::tap_sub(cx, BlockSub::Color)));
@@ -1026,7 +1039,8 @@ impl Editor {
         let shape = menus::MenuShape::of(&b.kind);
         let grid = if shape.turn_items().is_empty() { 0. } else { 4. + 24. * 2. + 12. + 4. + SEP_H };
         let color = if shape == menus::MenuShape::Text { ROW_H } else { 0. };
-        PAD + grid + ROW_H + color + tail
+        let lines = if menu_line_numbers(&b.kind, self.markdown).is_some() { ROW_H } else { 0. };
+        PAD + grid + ROW_H + color + lines + tail
     }
 
     // ---- color panels

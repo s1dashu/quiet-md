@@ -419,6 +419,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("保存", "Lưu"),
     ("关闭", "Đóng"),
     ("缩进和对齐", "Thụt lề và căn lề"),
+    ("显示行号", "Hiện số dòng"),
     ("缩进", "Thụt lề"),
     ("在下方添加", "Thêm bên dưới"),
     ("分隔线", "Đường phân cách"),

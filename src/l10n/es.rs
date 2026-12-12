@@ -218,6 +218,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("保存", "Guardar"),
     ("关闭", "Cerrar"),
     ("缩进和对齐", "Sangría y alineación"),
+    ("显示行号", "Números de línea"),
     ("缩进", "Sangría"),
     ("颜色", "Color"),
     ("在下方添加", "Añadir debajo"),

@@ -793,7 +793,8 @@ pub enum BlockKind {
     /// `raw`: an HTML block of a Markdown file (`<div>`, `<details>`, a JSX `<Note>`,
     /// MDX's `import` / `export` lines), its source shown here and written back as it
     /// is, without a fence (DocxXML `md-raw="true"`).
-    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool, raw: bool },
+    /// `lines`: the line-number gutter shows (the default; off is `line-numbers="false"`).
+    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool, raw: bool, lines: bool },
     Quote,
     Callout {
         emoji: String,
@@ -862,7 +863,7 @@ pub fn code_wrap() -> bool { CODE_WRAP_HERE.with(|c| c.get()) }
 impl BlockKind {
     /// A new code block in `lang`, wrapping as 设置 says (`code_wrap`).
     pub fn code(lang: impl Into<String>) -> BlockKind {
-        BlockKind::Code { lang: lang.into(), caption: None, wrap: code_wrap(), show_code: false, raw: false }
+        BlockKind::Code { lang: lang.into(), caption: None, wrap: code_wrap(), show_code: false, raw: false, lines: true }
     }
 
     /// Blocks that own a rich-text line that the caret can enter.

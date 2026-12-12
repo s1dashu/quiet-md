@@ -230,6 +230,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("保存", "Kaydet"),
     ("关闭", "Kapat"),
     ("缩进和对齐", "Girinti ve Hizalama"),
+    ("显示行号", "Satır numaraları"),
     ("缩进", "Girinti"),
     ("颜色", "Renk"),
     ("在下方添加", "Altına Ekle"),

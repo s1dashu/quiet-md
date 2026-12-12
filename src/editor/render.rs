@@ -128,7 +128,7 @@ fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mu
     b.folded.hash(h);
     match &b.kind {
         BlockKind::Heading { level, .. } => (level, orders.get(&b.id)).hash(h),
-        BlockKind::Code { wrap, show_code, .. } => (wrap, show_code).hash(h),
+        BlockKind::Code { wrap, show_code, lines, .. } => (wrap, show_code, lines).hash(h),
         BlockKind::Image { src, width, height, caption, crop, .. } => {
             (src, width.map(f32::to_bits), height.map(f32::to_bits), caption.as_ref().map(String::len), crop.map(|c| c.map(f32::to_bits))).hash(h)
         }
@@ -796,7 +796,8 @@ impl R<'_> {
         let g = SharedString::from(format!("code-{}", id.0));
         let st = theme::style();
         let (code_size, code_line, radius) = (theme::doc_len(st.num("pre.size")), theme::doc_len(st.num("pre.line")), st.num("pre.radius"));
-        let gutter_w = if st.flag("pre.numbers") { GUTTER_W } else { 0. };
+        // 显示行号 off on this block: no gutter, the code at the plain padding.
+        let gutter_w = if st.flag("pre.numbers") && code_lines(b) { GUTTER_W } else { 0. };
         // SF Mono 13 on a 20pt line.
         let spec = TextSpec {
             size: code_size,
@@ -1080,7 +1081,8 @@ impl R<'_> {
                         .when(!menu_on && gutter_w > 0. && diagram.is_some(), |d| {
                             d.child(div().absolute().top_0().bottom_0().left_0().w(px(gutter_w)).rounded_tl(px(radius)).bg(Theme::code_gutter()).border_r_1().border_color(Theme::code_gutter_line()))
                         })
-                        .when(gutter_w == 0., |d| d.pl(px(16.)))
+                        // Numbers turned off on this block: the code lines up with the caption.
+                        .when(gutter_w == 0., |d| d.pl(px(if code_lines(b) { 16. } else { 34. })))
                         .when(gutter_w > 0., |d| d.child(
                             // Numbers right-aligned in the gutter, code 10pt past its hairline.
                             div()
@@ -1112,6 +1114,11 @@ impl R<'_> {
 
 /// Code blocks: SF Mono 13 / 20, a 36pt line-number gutter.
 const GUTTER_W: f32 = 36.;
+
+/// A code block's 显示行号 (on unless turned off in its menu).
+fn code_lines(b: &Block) -> bool {
+    !matches!(b.kind, BlockKind::Code { lines: false, .. })
+}
 
 impl R<'_> {
     /// A Mermaid block's diagram (mermaid.rs) with its state: below the code
@@ -2881,9 +2888,10 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                         .pb(px(26.))
                         .pr(px(20.))
                         .flex()
-                        // Without line numbers the text keeps the right edge's 20px inset.
-                        .when(!st.flag("pre.numbers"), |d| d.pl(px(20.)))
-                        .when(st.flag("pre.numbers"), |d| d.child(
+                        // Without line numbers the text keeps the right edge's 20px inset; turned
+                        // off on this block, it lines up with the caption (ml 28) instead.
+                        .when(!(st.flag("pre.numbers") && code_lines(b)), |d| d.pl(px(if code_lines(b) { 20. } else { 28. })))
+                        .when(st.flag("pre.numbers") && code_lines(b), |d| d.child(
                             // Number box spans x 0..36 of the outer block, text starts at 60.
                             div()
                                 .flex_none()
