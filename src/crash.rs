@@ -166,7 +166,7 @@ fn frames() -> Vec<(String, u64)> {
         #[link(name = "kernel32")]
         unsafe extern "system" { fn RtlCaptureStackBackTrace(skip: u32, n: u32, buf: *mut *mut c_void, hash: *mut u32) -> u16; }
         let n = unsafe { RtlCaptureStackBackTrace(0, 64, ips.as_mut_ptr(), std::ptr::null_mut()) } as usize;
-        ips[..n].iter().map(|&ip| { let mut name = [0u8; 64]; let (len, base) = unsafe { win::module_of(ip, &mut name) }; (String::from_utf8_lossy(&name[..len]).into_owned(), (ip as u64).wrapping_sub(base as u64)) }).collect()
+        ips[..n].iter().map(|&ip| { let mut name = [0u8; 64]; let (len, base) = unsafe { win::module_of(ip, &mut name) }; (clean_module(&String::from_utf8_lossy(&name[..len])), (ip as u64).wrapping_sub(base as u64)) }).collect()
     }
 }
 
