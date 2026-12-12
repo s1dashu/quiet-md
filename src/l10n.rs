@@ -34,10 +34,11 @@ mod tr;
 mod zh_tw;
 #[cfg(not(target_family = "wasm"))]
 mod vi;
+mod ru;
 
 #[cfg(not(target_family = "wasm"))]
 fn strings(lang: Lang) -> &'static [(&'static str, &'static str)] {
-    match lang { Lang::ZhTw => zh_tw::STRINGS, Lang::Ja => ja::STRINGS, Lang::Ko => ko::STRINGS, Lang::Fr => fr::STRINGS, Lang::Es => es::STRINGS, Lang::Ar => ar::STRINGS, Lang::Tr => tr::STRINGS, Lang::Vi => vi::STRINGS, Lang::Zh | Lang::En => &[] }
+    match lang { Lang::ZhTw => zh_tw::STRINGS, Lang::Ja => ja::STRINGS, Lang::Ko => ko::STRINGS, Lang::Fr => fr::STRINGS, Lang::Es => es::STRINGS, Lang::Ar => ar::STRINGS, Lang::Tr => tr::STRINGS, Lang::Vi => vi::STRINGS, Lang::Ru => ru::STRINGS, Lang::Zh | Lang::En => &[] }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -51,7 +52,8 @@ pub fn get(lang: Lang, zh: &str) -> Option<&'static str> {
     static FR: Table = LazyLock::new(|| fr::STRINGS.iter().copied().collect());
     static TR: Table = LazyLock::new(|| tr::STRINGS.iter().copied().collect());
     static VI: Table = LazyLock::new(|| vi::STRINGS.iter().copied().collect());
-    match lang { Lang::ZhTw => &ZH_TW, Lang::Ja => &JA, Lang::Ko => &KO, Lang::Fr => &FR, Lang::Es => &ES, Lang::Ar => &AR, Lang::Tr => &TR, Lang::Vi => &VI, Lang::Zh | Lang::En => return None }.get(zh).copied()
+    static RU: Table = LazyLock::new(|| ru::STRINGS.iter().copied().collect());
+    match lang { Lang::ZhTw => &ZH_TW, Lang::Ja => &JA, Lang::Ko => &KO, Lang::Fr => &FR, Lang::Es => &ES, Lang::Ar => &AR, Lang::Tr => &TR, Lang::Vi => &VI, Lang::Ru => &RU, Lang::Zh | Lang::En => return None }.get(zh).copied()
 }
 
 /// Whether `lang`'s strings are here: always, but on the web, once its file came (`load`).
