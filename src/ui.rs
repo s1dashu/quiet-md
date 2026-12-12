@@ -280,6 +280,50 @@ pub(crate) fn window_controls(window: &Window) -> Option<Div> {
             .child(icon("x", 18., ink))))
 }
 
+/// How far in from a window's edge a press resizes it, and how far along from its corner both ways.
+const RESIZE_EDGE: f32 = 6.;
+const RESIZE_CORNER: f32 = 14.;
+
+/// Linux: Quiet draws its own window frame (`WindowDecorations::Client`), so nothing round the window
+/// resized it (#704, GNOME on Wayland). Its edges do, unseen, over all the page has; not where the
+/// window is held by the screen's edge, nor maximized, nor framed by the system.
+pub(crate) fn resize_edges(window: &Window) -> Vec<Deferred> {
+    if !cfg!(target_os = "linux") || window.is_maximized() || window.is_fullscreen() || !window.is_resizable() { return vec![]; }
+    let Decorations::Client { tiling } = window.window_decorations() else { return vec![] };
+    resize_zones(window.viewport_size(), tiling).into_iter().enumerate().map(|(i, (edge, b))| {
+        let cursor = match edge {
+            ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+            ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+            ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+            ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        };
+        deferred(div().id(("window-resize", i)).absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).occlude().cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); window.start_window_resize(edge); })).with_priority(30)
+    }).collect()
+}
+
+/// The strips along a window's free edges, the corners' over the sides'.
+fn resize_zones(s: Size<Pixels>, held: Tiling) -> Vec<(ResizeEdge, Bounds<Pixels>)> {
+    let (e, c, w, h) = (px(RESIZE_EDGE), px(RESIZE_CORNER), s.width, s.height);
+    let at = |x, y, w, h| Bounds::new(point(x, y), size(w, h));
+    let (top, left, right, bottom) = (!held.top, !held.left, !held.right, !held.bottom);
+    let mut v = vec![];
+    if top { v.push((ResizeEdge::Top, at(px(0.), px(0.), w, e))); }
+    if bottom { v.push((ResizeEdge::Bottom, at(px(0.), h - e, w, e))); }
+    if left { v.push((ResizeEdge::Left, at(px(0.), px(0.), e, h))); }
+    if right { v.push((ResizeEdge::Right, at(w - e, px(0.), e, h))); }
+    // A corner is an L along both its sides: a square would take the presses of what is in the corner.
+    for (on, edge, right, bottom) in [(top && left, ResizeEdge::TopLeft, false, false), (top && right, ResizeEdge::TopRight, true, false),
+        (bottom && left, ResizeEdge::BottomLeft, false, true), (bottom && right, ResizeEdge::BottomRight, true, true)] {
+        if !on { continue }
+        let x = |len: Pixels| if right { w - len } else { px(0.) };
+        let y = |len: Pixels| if bottom { h - len } else { px(0.) };
+        v.push((edge, at(x(c), y(e), c, e)));
+        v.push((edge, at(x(e), y(c), e, c)));
+    }
+    v
+}
+
 /// "名称 (键 + 键)" plus an optional "Markdown: …" line.
 pub fn doc_tip(text: &str, keys: Option<&str>, md: Option<&str>) -> String {
     let text = crate::settings::text(text);
@@ -846,5 +890,32 @@ mod cap_tests {
         // ... and a font without one (DejaVu Sans: 0): no lift, the font's box centred as it is
         assert_eq!(pick_cap(Some(size(px(10.53), px(16.30))), px(10.53), px(0.), px(13.0)), None);
         assert_eq!(pick_cap(None, px(10.), px(10.03), px(12.67)), Some(px(10.03)));
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::resize_zones;
+    use gpui::{ResizeEdge::{self, *}, Tiling, point, px, size};
+
+    /// The zone a press at `p` lands in: the last drawn there.
+    fn edge_at(p: (f32, f32), held: Tiling) -> Option<ResizeEdge> {
+        resize_zones(size(px(1000.), px(700.)), held).into_iter().rev().find(|z| z.1.contains(&point(px(p.0), px(p.1)))).map(|z| z.0)
+    }
+
+    #[test]
+    fn a_windows_edges_resize_it() {
+        let free = Tiling::default();
+        for (p, e) in [((500., 2.), Top), ((500., 697.), Bottom), ((2., 300.), Left), ((997., 300.), Right),
+            ((1., 1.), TopLeft), ((12., 3.), TopLeft), ((3., 12.), TopLeft), ((998., 1.), TopRight), ((1., 698.), BottomLeft), ((998., 690.), BottomRight)] {
+            assert_eq!(edge_at(p, free), Some(e), "{p:?}");
+        }
+        // the page, and what is in its corners, keeps its presses
+        for p in [(500., 350.), (7., 300.), (500., 7.), (10., 10.), (988., 10.)] { assert_eq!(edge_at(p, free), None, "{p:?}"); }
+        // snapped to the screen's left half: only its right edge is free
+        let half = Tiling { top: true, left: true, bottom: true, right: false };
+        assert_eq!(edge_at((998., 1.), half), Some(Right));
+        for p in [(1., 1.), (500., 2.), (2., 300.), (500., 697.)] { assert_eq!(edge_at(p, half), None, "{p:?}"); }
+        assert!(resize_zones(size(px(1000.), px(700.)), Tiling::tiled()).is_empty());
     }
 }

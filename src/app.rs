@@ -3097,6 +3097,7 @@ impl Render for Workspace {
             .children(crumb_menu)
             .children(forced_update)
             .children(toast)
+            .children(crate::ui::resize_edges(window))
             .children(crate::devtools::frame_probe())
             .into_any_element()
     }
