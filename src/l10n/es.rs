@@ -2377,6 +2377,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("文件保存在这个文件夹的 .assets 里，跟着文件夹走。", "Los archivos se guardan en la carpeta .assets de esta carpeta y van con ella."),
     ("移出 {} 个未被引用的文件", "Retirar {} archivos sin usar"),
     ("文档里没有直接引用", "Ningún documento lo menciona"),
+    ("历史、回收站等处在用", "En historial, papelera…"),
     ("插入图片的对齐方式", "Alineación de las imágenes nuevas"),
     ("拖入、粘贴或选取的图片插入时的位置。之后仍可在图片工具条上改。", "Dónde queda una imagen arrastrada, pegada o elegida. Puedes cambiarlo después desde la barra de la imagen."),
     ("靠左", "Izquierda"),

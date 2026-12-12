@@ -2374,6 +2374,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("文件保存在这个文件夹的 .assets 里，跟着文件夹走。", "Tệp được lưu trong .assets của thư mục này và đi cùng thư mục."),
     ("移出 {} 个未被引用的文件", "Chuyển {} tệp chưa dùng ra ngoài"),
     ("文档里没有直接引用", "Không tài liệu nào nhắc trực tiếp"),
+    ("历史、回收站等处在用", "Có trong lịch sử, thùng rác…"),
     ("插入图片的对齐方式", "Căn chỉnh ảnh mới"),
     ("拖入、粘贴或选取的图片插入时的位置。之后仍可在图片工具条上改。", "Vị trí của ảnh được kéo vào, dán hoặc chọn. Bạn vẫn có thể đổi sau trên thanh công cụ của ảnh."),
     ("靠左", "Trái"),
