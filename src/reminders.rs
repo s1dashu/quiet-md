@@ -1,7 +1,10 @@
 //! 日期提醒 as system notifications: one look for the whole app over every window's pages (a
 //! window's open document read live, unsaved edits too), each reminder posted once however many
 //! windows show it. Until the next one falls due, looked at least every minute (#497), and only
-//! what fell due since the last look: not what was missed while the app was closed.
+//! what fell due since the last look: not what was missed while the app was closed. With every
+//! window closed, what the windows last showed still comes due. Posted as the system's
+//! notification (`app::notify_system`): Notification Center on macOS, a toast on Windows, the
+//! desktop's notifications on Linux.
 use crate::app::Workspace;
 use gpui::{App, AsyncApp, Entity};
 use std::time::Duration;
@@ -15,15 +18,28 @@ pub fn start(cx: &mut App) {
     cx.set_global(Started);
     cx.spawn(async |cx: &mut AsyncApp| {
         let mut last = crate::time::now_ms() as i64;
+        // What is still to come, as the windows last showed it: with every window closed (Quiet
+        // left in the tray, or after ⌘W on a Mac) nothing else says what falls due.
+        let mut ahead: Vec<Due> = vec![];
         loop {
-            let next = cx.update(|cx| workspaces(cx).iter().filter_map(|w| w.read(cx).next_reminder(last, cx)).min());
+            let next = cx.update(|cx| {
+                let ws = workspaces(cx);
+                if ws.is_empty() { return ahead.iter().map(|d| d.2).filter(|t| *t > last).min() }
+                ws.iter().filter_map(|w| w.read(cx).next_reminder(last, cx)).min()
+            });
             let wait = next.map_or(60_000, |t| (t - last).clamp(250, 60_000)) as u64;
             cx.background_executor().timer(Duration::from_millis(wait)).await;
             let now = crate::time::now_ms() as i64;
             cx.update(|cx| {
                 let _s = crate::devtools::span("reminders");
-                let due: Vec<Vec<Due>> = workspaces(cx).iter().map(|w| w.read(cx).due_reminders(last, now, cx)).collect();
-                for (title, text) in once(due) { crate::app::notify_system(&title, &text); }
+                let ws = workspaces(cx);
+                let due: Vec<Vec<Due>> = if ws.is_empty() {
+                    vec![ahead.iter().filter(|d| last < d.2 && d.2 <= now).cloned().collect()]
+                } else {
+                    ahead = once_due(ws.iter().map(|w| w.read(cx).due_reminders(now, i64::MAX, cx)).collect());
+                    ws.iter().map(|w| w.read(cx).due_reminders(last, now, cx)).collect()
+                };
+                for (title, text) in once(due) { crate::app::notify_system(&title, &text, cx); }
             });
             last = now;
         }
@@ -45,6 +61,13 @@ fn once(windows: Vec<Vec<Due>>) -> Vec<(String, String)> {
         seen.push(key);
     }
     post
+}
+
+/// Each page's reminder once, as `once` posts them.
+fn once_due(windows: Vec<Vec<Due>>) -> Vec<Due> {
+    let mut out: Vec<Due> = vec![];
+    for d in windows.into_iter().flatten() { if !out.iter().any(|o| (&o.0, o.2, &o.3) == (&d.0, d.2, &d.3)) { out.push(d) } }
+    out
 }
 
 fn workspaces(cx: &App) -> Vec<Entity<Workspace>> {

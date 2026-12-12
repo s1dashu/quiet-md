@@ -651,14 +651,28 @@ pub struct Workspace {
 }
 
 
-/// A macOS notification (only logged when scripted).
-pub(crate) fn notify_system(title: &str, body: &str) {
-    if crate::devtools::scripted() || cfg!(target_family = "wasm") {
+/// The system's notification (only logged when scripted): macOS's through osascript, a toast on
+/// Windows (toast.rs), the desktop's on Linux (GPUI's, over D-Bus). Until 0.2.11 only macOS had one:
+/// elsewhere 日期提醒 came due without a word.
+pub(crate) fn notify_system(title: &str, body: &str, cx: &mut App) {
+    if crate::devtools::scripted() || cfg!(any(target_family = "wasm", target_os = "ios", target_os = "android")) {
         return eprintln!("notification: {title} / {body}");
     }
-    let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let script = format!("display notification \"{}\" with title \"{}\"", q(body), q(title));
-    std::thread::spawn(move || std::process::Command::new("osascript").arg("-e").arg(script).status());
+    crate::logging::write(&format!("notification: {title}"));
+    #[cfg(target_os = "macos")]
+    {
+        let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let script = format!("display notification \"{}\" with title \"{}\"", q(body), q(title));
+        std::thread::spawn(move || std::process::Command::new("osascript").arg("-e").arg(script).status());
+    }
+    #[cfg(windows)]
+    if let Err(e) = crate::toast::show(title, body) {
+        crate::logging::write(&format!("toast: {e}"));
+        crate::tray::notify(title, body, cx);
+    }
+    #[cfg(target_os = "linux")]
+    cx.show_system_notification(gpui::SystemNotification { tag: format!("reminder-{title}-{body}").into(), title: title.to_string().into(), body: body.to_string().into(), actions: vec![] });
+    let _ = cx;
 }
 
 impl Workspace {

@@ -106,6 +106,8 @@ mod external_link;
 #[cfg(any(windows, target_os = "linux", test))]
 mod single_instance;
 mod tray;
+#[cfg(windows)]
+mod toast;
 mod autostart;
 mod sidebar_drag;
 mod sidebar_drop;
