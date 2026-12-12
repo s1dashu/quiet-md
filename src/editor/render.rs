@@ -120,7 +120,7 @@ pub(super) fn flattens(b: &Block) -> bool {
 /// leave an off-screen row's cached height stale until it scrolls into view.
 /// Hashing the text itself costs ~3ms per keystroke on a 1M-character page
 /// (73k blocks), measured with harness/perf/b1m.txt.
-fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mut FxHasher) {
+pub(super) fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, String>, h: &mut impl Hasher) {
     b.id.hash(h);
     std::mem::discriminant(&b.kind).hash(h);
     b.text.text.len().hash(h);
@@ -1347,6 +1347,7 @@ impl Editor {
 
     fn render_item(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix).cloned() else { return div().into_any_element() };
+        self.tables.row_at(ix);
         if let Item::Block { path, .. } = &item {
             let mut list = self.core.doc.blocks.as_slice();
             let mut b = None;
@@ -1501,7 +1502,10 @@ impl Editor {
         // the paragraphs this row asked to have checked
         self.spell_kick(cx);
         let a = self.item_opacity(ix);
-        let padded = div().w_full().pl(px(self.layout.ml)).pr(px(self.layout.mr)).when(a < 1., |d| d.opacity(a)).child(content);
+        let top = self.tables.row_top.clone();
+        let padded = div().w_full().pl(px(self.layout.ml)).pr(px(self.layout.mr)).when(a < 1., |d| d.opacity(a))
+            .when(matches!(self.items.get(ix), Some(Item::Block { .. })), |d| d.child(canvas(move |b, _, _| top.set(Some(b.top())), |_, _, _, _| {}).absolute().top_0().left_0()))
+            .child(content);
         match cover {
             // The cover spans the whole pane, above the padded header.
             Some(c) => div().w_full().child(c).child(padded).into_any_element(),
@@ -1680,6 +1684,20 @@ impl Editor {
         if crate::settings::typewriter() && !self.read_only { 200f32.max((half / 8.).ceil() * 8.) } else { 200. }
     }
 
+    /// The block being scrolled to: drawn even where a long table leaves its row out.
+    pub(super) fn reveal_block(&self) -> Option<BlockId> {
+        match self.reveal?.0 {
+            Reveal::Caret | Reveal::At(_) => Some(self.core.block_sel.map_or(self.core.sel.head.block, |b| b.head)),
+            Reveal::Find(p) => Some(p.block),
+            Reveal::Block(id) | Reveal::Keep(id, ..) => Some(id),
+        }
+    }
+
+    /// What a block's height depends on besides itself and its width (`sync_items`).
+    pub(super) fn height_seed(&self) -> impl Hash {
+        (self.img.generation, crate::themes::generation(), self.links.generation, crate::mermaid::generation(), crate::editor::math::generation())
+    }
+
     /// Applies the pending scroll request against this frame's layout. A
     /// target outside the rendered items is first brought on screen by its
     /// item and refined on the next frame.
@@ -1851,6 +1869,8 @@ impl Editor {
         self.block_bounds.borrow_mut().clear();
         self.rendered_top.set(None);
         self.tables.geo.borrow_mut().clear();
+        self.tables.page = (self.list.logical_scroll_top(), f32::from(self.list.viewport_bounds().size.height).max(f32::from(window.viewport_size().height)));
+        self.tables.row_top.set(None);
         self.tables.stuck.borrow_mut().clear();
         self.img.boxes.borrow_mut().clear();
 

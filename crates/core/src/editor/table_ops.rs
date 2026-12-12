@@ -94,6 +94,15 @@ impl Core {
         Some((block_at(&self.doc.blocks, &p[..i])?.id, r, c))
     }
 
+    /// The cell of `table` holding `id`, in a table or block inside it too.
+    pub fn cell_in(&self, table: BlockId, id: BlockId) -> Option<(usize, usize)> {
+        let p = self.path(id)?;
+        p.iter().enumerate().find_map(|(i, s)| match s {
+            Seg::Cell(r, c, _) if block_at(&self.doc.blocks, &p[..i]).is_some_and(|b| b.id == table) => Some((*r, *c)),
+            _ => None,
+        })
+    }
+
     /// The selected cells' table and rectangle (merged cells included whole).
     pub fn cell_range(&self) -> Option<(BlockId, CellRange)> {
         let s = self.cell_sel?;
