@@ -477,6 +477,7 @@ Also shows where 快速笔记 go (the app's preference; set it in the app), and
   code_indent 4 | 2 | tab           paste formatting | text
   image_width original | 25 | 50 | 75 | 100
   image_align center | left         comments_pane always | when_needed
+and 设置 › 网络与隐私 › 发送崩溃报告 (Send crash reports): crash_reports on | off
 e.g. quiet settings --set code_wrap=on --set code_indent=2"),
     (&["assets"], "quiet assets | quiet assets clean [NAME…]
 

@@ -420,6 +420,7 @@ impl BoardView {
     pub fn pick_tool(&mut self, t: Tool, window: &mut Window, cx: &mut Context<Self>) {
         self.finish_pending(window, cx);
         let ty = tool_type(t);
+        crate::crash::crumb("board.tool", ty.as_str());
         let toggle = matches!(ty, ToolType::Hand | ToolType::Eraser);
         let mut next = actions::update_active_tool(&self.app, ty);
         if toggle && self.app.active_tool.ty != ty { next.last_active_tool = Some(self.app.active_tool.ty); }

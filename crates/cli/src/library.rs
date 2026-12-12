@@ -129,18 +129,22 @@ impl Session {
         let mut set = vec![];
         for kv in a.get("set").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
             let (k, val) = kv.split_once('=').ok_or_else(|| fail("bad_args", format!("--set {kv}: KEY=VALUE")).hint(editing_keys()))?;
-            let pref = EDITING.iter().find(|p| p.key == k.trim()).ok_or_else(|| fail("bad_args", format!("no editing setting {:?}", k.trim())).hint(editing_keys()))?;
+            let pref = EDITING.iter().chain(PRIVACY).find(|p| p.key == k.trim()).ok_or_else(|| fail("bad_args", format!("no setting {:?}", k.trim())).hint(editing_keys()))?;
             let to = pref.values.iter().find(|(name, _)| *name == val.trim()).ok_or_else(|| fail("bad_args", format!("{}: {}", pref.key, pref.values.iter().map(|v| v.0).collect::<Vec<_>>().join(" | "))))?;
             set.push((pref.field, serde_json::from_str::<Value>(to.1).unwrap()));
         }
-        let mut editing = serde_json::Map::new();
-        for p in EDITING {
-            let now = set.iter().rev().find(|(f, _)| *f == p.field).map(|(_, v)| v.clone()).or_else(|| prefs.get(p.field).cloned()).unwrap_or_else(|| serde_json::from_str(p.default).unwrap());
-            let name = p.values.iter().find(|(_, j)| serde_json::from_str::<Value>(j).ok().as_ref() == Some(&now)).map(|v| json!(v.0)).unwrap_or(now);
-            editing.insert(p.key.into(), name);
-        }
+        let shown = |list: &[EditPref]| {
+            let mut m = serde_json::Map::new();
+            for p in list {
+                let now = set.iter().rev().find(|(f, _)| *f == p.field).map(|(_, v)| v.clone()).or_else(|| prefs.get(p.field).cloned()).unwrap_or_else(|| serde_json::from_str(p.default).unwrap());
+                let name = p.values.iter().find(|(_, j)| serde_json::from_str::<Value>(j).ok().as_ref() == Some(&now)).map(|v| json!(v.0)).unwrap_or(now);
+                m.insert(p.key.into(), name);
+            }
+            m
+        };
+        let (editing, privacy) = (shown(EDITING), shown(PRIVACY));
         if !set.is_empty() { self.pending.push(Pending::Prefs(set)); }
-        Ok(json!({ "folders": list, "quick_note_folder": quick, "editing": editing }))
+        Ok(json!({ "folders": list, "quick_note_folder": quick, "editing": editing, "privacy": privacy }))
     }
 
     /// 版本历史's buttons: 保存当前版本 (`label`: named), 重命名版本, 删除版本, 另存副本.
@@ -448,8 +452,14 @@ pub(crate) const EDITING: &[EditPref] = &[
     switch("grammar_check", "grammar_check", "false"),
 ];
 
+/// 设置 › 网络与隐私's switches that are the app's alone (匿名使用统计 is `quiet telemetry`'s):
+/// 发送崩溃报告 (`src/crash.rs`).
+pub(crate) const PRIVACY: &[EditPref] = &[
+    switch("crash_reports", "crash_reports", "true"),
+];
+
 fn editing_keys() -> String {
-    format!("settings: {}", EDITING.iter().map(|p| format!("{}={}", p.key, p.values.iter().map(|v| v.0).collect::<Vec<_>>().join("|"))).collect::<Vec<_>>().join(", "))
+    format!("settings: {}", EDITING.iter().chain(PRIVACY).map(|p| format!("{}={}", p.key, p.values.iter().map(|v| v.0).collect::<Vec<_>>().join("|"))).collect::<Vec<_>>().join(", "))
 }
 
 fn prefs_path() -> std::path::PathBuf { fdl_core::store::Store::settings_dir().join("preferences.json") }

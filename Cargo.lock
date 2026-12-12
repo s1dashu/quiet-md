@@ -6022,6 +6022,7 @@ dependencies = [
  "katex-rs",
  "keyring-core",
  "ksni",
+ "libc",
  "libloading",
  "log",
  "markup5ever_rcdom",

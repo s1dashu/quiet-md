@@ -51,12 +51,26 @@ npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT * FROM downl
 npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT * FROM runs ORDER BY id DESC LIMIT 10"
 ```
 
+## Crash reports
+
+`POST telemetry.quiet.md/v1/crash` takes one crash record from the app (`src/crash.rs`, sent on the launch after the crash unless Settings › Network & privacy › Send crash reports is off) into `crash_reports`: one row per install and record id (`rid`), with the version, os and its major version, arch, kind (`panic`, `signal`, `exception`, `ips`), a signature `sig` and a one-line title. The route checks the shape strictly (`crashRow` in src/index.js: known fields, lengths, frames as module + hex offset) and stores no IP. `sig` groups reports of one fault: a panic's location and message with numbers made `#`, otherwise the exception and the top five offsets in Quiet's own module. stats.quiet.md's 崩溃 page lists them.
+
+Stacks arrive as module + offset. A release's debug files go to the private R2 bucket `quiet-md-symbols` (never the public downloads) with `scripts/upload-symbols.sh <version> <os>-<arch> <files>` (scripts/release.sh does it for macOS); then
+
+```sh
+node symbolicate.mjs              # every signature not yet resolved, against prod (--env staging for the staging database, --all to redo)
+```
+
+fetches the symbols into `~/Library/Caches/quiet-md-symbols`, resolves the frames with `atos` (macOS) or `llvm-symbolizer` (Windows, Linux; `brew install llvm`), demangles with `rustfilt` (`cargo install rustfilt`) and stores the result in `crash_symbols`, which the dashboard shows in place of the offsets.
+
+`--env staging` is a copy of this worker on workers.dev (`quiet-md-stats-staging`, D1 `quiet-md-stats-staging`, no cron) for trying the routes; a test build reports there with `QUIET_CRASH_URL=https://quiet-md-stats-staging.sidashu233.workers.dev/v1/crash`.
+
 ## Setup
 
 From this directory:
 
 ```sh
-npx wrangler@4 d1 migrations apply quiet-md-stats --remote   # schema changes: add a file to migrations/ (0002: cli_reports, 0003: app_reports)
+npx wrangler@4 d1 migrations apply quiet-md-stats --remote   # schema changes: add a file to migrations/ (0002: cli_reports, 0003: app_reports, 0004: crash reports)
 npx wrangler@4 secret put CF_API_TOKEN                       # API token: Zone › Analytics › Read on quiet.md
 npx wrangler@4 secret put GITHUB_TOKEN                       # optional: any token, for GitHub's higher rate limit
 npx wrangler@4 deploy                                        # also attaches telemetry.quiet.md

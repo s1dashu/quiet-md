@@ -404,6 +404,7 @@ impl Workspace {
             self.new_tab(Some(id.to_string()), true, window, cx);
             return true;
         }
+        crate::crash::crumb("open", match self.store.kind(id) { crate::store::DocKind::Board => "board", crate::store::DocKind::Table => "table", crate::store::DocKind::Doc => "doc" });
         self.try_open(id, window, cx)
     }
 

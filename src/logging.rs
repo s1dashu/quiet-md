@@ -62,6 +62,8 @@ pub fn init() {
         write(&format!("PANIC {info}\n{}\n{}", std::backtrace::Backtrace::force_capture(), frames()));
         default(info);
     }));
+    // A structured record of the same panic (and the handlers for crashes that are not panics).
+    crate::crash::install();
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     write(&format!("start Quiet {} ({exe})", env!("CARGO_PKG_VERSION")));
 }
@@ -96,7 +98,7 @@ fn frames() -> String {
 
 /// libc's `backtrace` (macOS, glibc).
 #[cfg(all(unix, not(target_os = "android")))]
-fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
+pub(crate) fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
     unsafe extern "C" { fn backtrace(buf: *mut *mut std::ffi::c_void, size: i32) -> i32; }
     unsafe { backtrace(ips.as_mut_ptr(), 64) }.max(0) as usize
 }
@@ -104,7 +106,7 @@ fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
 /// Android's bionic has `backtrace` only from API 33: a library that names it doesn't load on
 /// older phones at all (#663: 0.2.6 closed at once on Android 10). The unwinder the NDK links in.
 #[cfg(target_os = "android")]
-fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
+pub(crate) fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
     use std::ffi::c_void;
     unsafe extern "C" {
         fn _Unwind_Backtrace(cb: extern "C" fn(*mut c_void, *mut c_void) -> i32, arg: *mut c_void) -> i32;

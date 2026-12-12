@@ -1517,6 +1517,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("网络与隐私", "Mạng và quyền riêng tư"),
     ("匿名使用统计", "Thống kê sử dụng ẩn danh"),
     ("Quiet 和命令行工具 quiet 每天发送一次匿名的使用次数，例如应用打开了几次、各命令运行了几次。只有计数，不含任何个人信息、文档内容或文件名。", "Quiet và công cụ dòng lệnh quiet gửi số liệu sử dụng ẩn danh mỗi ngày một lần, như số lần mở ứng dụng và số lần chạy mỗi lệnh. Chỉ là số đếm: không chứa thông tin cá nhân, nội dung tài liệu hay tên tệp."),
+    ("发送崩溃报告", "Gửi báo cáo sự cố"),
+    ("Quiet 出错退出后，下次打开时发送一份报告，只包含出错位置和版本，不含文档内容。", "Khi Quiet thoát do lỗi, lần mở tiếp theo nó sẽ gửi một báo cáo: chỉ gồm vị trí lỗi và phiên bản, không bao giờ có nội dung tài liệu."),
     ("界面", "Giao diện"),
     ("文档大纲", "Mục lục tài liệu"),
     ("添加…", "Thêm…"),

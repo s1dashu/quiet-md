@@ -165,8 +165,9 @@ pub fn text(op: &str, v: &Value) -> String {
         "settings" => {
             for f in list(v, "folders") { o += &format!("{}  trash kept {} days, {} versions kept per document\n", s(f, "folder"), s(f, "trash_days"), s(f, "history_limit")); }
             if v["quick_note_folder"].is_string() { o += &format!("quick notes go to {}\n", s(v, "quick_note_folder")); }
-            if let Some(e) = v["editing"].as_object() {
-                o += "editing\n";
+            for part in ["editing", "privacy"] {
+                let Some(e) = v[part].as_object() else { continue };
+                o += &format!("{part}\n");
                 for (k, x) in e { o += &format!("  {k:<20} {}\n", x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())); }
             }
         }

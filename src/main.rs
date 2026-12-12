@@ -66,6 +66,7 @@ mod masonry;
 mod html;
 mod input;
 mod logging;
+mod crash;
 mod modes;
 mod spelling;
 mod typewriter;
@@ -261,6 +262,7 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     update::init(cx);
     cloud::init(cx);
     usage::init(cx);
+    crash::init(cx);
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if !scripted { agent_connect::prefetch_panel_web(); }
     devtools::before_windows();

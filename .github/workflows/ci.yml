@@ -342,6 +342,8 @@ jobs:
     # The AppImage shipped with a release comes from this job: build Google sign-in's desktop secret in (signin.rs).
     env:
       QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
+      # The commit a crash report names (src/crash.rs).
+      QUIET_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -415,6 +417,19 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # The AppImage's binary with its symbol files, for scripts/upload-symbols.sh <version> linux-x86_64
+      # at a release (crash reports' stacks, src/crash.rs); never published.
+      - name: Upload Linux debug symbols
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-x86_64-symbols
+          path: |
+            target/dist/quiet_md
+            target/dist/quiet_md.dwp
+          if-no-files-found: warn
+          retention-days: 30
+
       # The .deb (#651): the same build, installed and run once here; after the AppImage's upload, so a
       # failure here never holds a release's AppImage back.
       - name: Build and install .deb
@@ -478,6 +493,8 @@ jobs:
     # Google sign-in's browser fallback (signin.rs), as the Linux job builds it in.
     env:
       QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
+      # The commit a crash report names (src/crash.rs).
+      QUIET_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

@@ -34,6 +34,8 @@ case "$target" in
   x86_64-apple-darwin) arch=x86_64 ;;
   *) echo "Unsupported macOS target: $target" >&2; exit 1 ;;
 esac
+# The commit a crash report names (src/crash.rs), so its stack can be read against this source.
+export QUIET_COMMIT=$(git rev-parse HEAD)
 # The dist profile (Cargo.toml): LTO, no symbols, line tables in a dSYM.
 binary="${CARGO_TARGET_DIR:-target}/dist/quiet_md"
 if [ -n "${MACOS_TARGET:-}" ]; then
@@ -181,4 +183,9 @@ codesign --verify --deep --strict "$mount/Quiet.app" && [ -L "$mount/Application
 hdiutil detach -quiet "$mount"; rmdir "$mount"
 [ $check = 0 ] || { echo "$dmg: the app inside does not verify" >&2; exit 1; }
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+# The dSYM to the private symbols bucket, where services/stats/symbolicate.mjs reads the crash reports'
+# stacks against it (macos-aarch64 / macos-x86_64, as the reports name the arch). SKIP_SYMBOLS=1 leaves it.
+if [ "$SIGNING_IDENTITY" != - ] && [ "${SKIP_SYMBOLS:-0}" != 1 ]; then
+  scripts/upload-symbols.sh "$version" "macos-$(case $arch in arm64) echo aarch64 ;; *) echo $arch ;; esac)" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
+fi
 printf 'Release artifacts: %s (download), %s (in-app update)\nDebug symbols (keep, do not publish): %s\n' "$dmg" "$archive" "$out/dSYM-quiet-md-$version-macos-$arch.zip"

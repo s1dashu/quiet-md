@@ -5,7 +5,7 @@
   "main": "src/index.js",
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
-  // quiet's daily usage counts come in here (POST /v1/cli); nothing else is served.
+  // The app's and quiet's daily usage counts (POST /v1/app, /v1/cli) and crash reports (POST /v1/crash).
   "routes": [{ "pattern": "telemetry.quiet.md", "custom_domain": true }],
   // 00:30 UTC: yesterday's analytics are complete by then.
   "triggers": { "crons": ["30 0 * * *"] },
@@ -17,6 +17,19 @@
     "GITHUB_REPO": "s1dashu/quiet-md",
     // Days of Cloudflare analytics one run may fill in (a missed run catches up next time).
     "MAX_DAYS": "3"
+  },
+  // Staging (npx wrangler@4 deploy --env staging): quiet-md-stats-staging.<account>.workers.dev on a
+  // database of its own, for trying the routes (crash reports first) before production. No cron.
+  "env": {
+    "staging": {
+      "workers_dev": true,
+      "routes": [],
+      "triggers": { "crons": [] },
+      "d1_databases": [
+        { "binding": "DB", "database_name": "quiet-md-stats-staging", "database_id": "838bf3e5-b3d7-4e9e-a12c-47b7554651e7", "migrations_dir": "migrations" }
+      ],
+      "vars": { "ZONE_ID": "411c824a5a3ea80fcfd2d5551529366b", "GITHUB_REPO": "s1dashu/quiet-md", "MAX_DAYS": "3" }
+    }
   }
   // Secrets (npx wrangler@4 secret put <NAME>): CF_API_TOKEN, an API token with
   // Zone › Analytics › Read on quiet.md; GITHUB_TOKEN, optional, for a higher rate limit.
