@@ -272,8 +272,11 @@ pub struct Preferences {
     /// Vim 编辑模式 › 自动切换输入法: outside Insert the system input method steps aside
     /// (macOS, Windows). On by default (the struct's `serde(default)`).
     pub vim_ime: bool,
-    /// 拼写和语法 › 输入时检查拼写 (src/spelling/): misspelled words get a red wavy line. On by
-    /// default, as in TextEdit, Notes and Pages.
+    /// 拼写和语法 › 输入时检查拼写 (src/spelling/): misspelled words get a red wavy line. Off until
+    /// turned on (the user's call, 2026-12-12: pages full of red lines). Kept under a key of its own,
+    /// `check_spelling`: 0.2.4 to 0.2.10 wrote `spell_check: true` on every save without anyone
+    /// choosing it, so that key is no longer read.
+    #[serde(rename = "check_spelling")]
     pub spell_check: bool,
     /// 拼写和语法 › 检查语法 (macOS): grammar issues get a green one. Off by default, as TextEdit's
     /// 同时检查语法 is.
@@ -363,7 +366,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: true, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, paste_plain: false, custom_colors: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, paste_plain: false, custom_colors: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -3594,6 +3597,19 @@ mod tests {
 
     fn fonts(list: &[Choice]) -> Vec<String> { list.iter().filter_map(|c| match c { Choice::Font { .. } => c.key(), _ => None }).collect() }
     fn headers(list: &[Choice]) -> Vec<String> { list.iter().filter_map(|c| if let Choice::Header(h) = c { Some(h.to_string()) } else { None }).collect() }
+
+    /// Spell checking is off until turned on, also for settings from 0.2.4–0.2.10, which wrote
+    /// `spell_check: true` on every save; turned on, it stays on.
+    #[test]
+    fn spell_checking_is_off_until_turned_on() {
+        assert!(!Preferences::default().spell_check);
+        let old: Preferences = serde_json::from_str(r#"{"spell_check":true,"grammar_check":false}"#).unwrap();
+        assert!(!old.spell_check);
+        let on = Preferences { spell_check: true, ..Preferences::default() };
+        let saved = serde_json::to_string(&on).unwrap();
+        assert!(saved.contains(r#""check_spelling":true"#) && !saved.contains(r#""spell_check""#), "{saved}");
+        assert!(serde_json::from_str::<Preferences>(&saved).unwrap().spell_check);
+    }
 
     /// Sections by class in the interface language's order, the downloads in
     /// theirs (not listed twice), symbols folded, 收藏 / 最近使用 on top, and

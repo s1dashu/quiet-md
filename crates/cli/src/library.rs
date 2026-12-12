@@ -444,7 +444,7 @@ pub(crate) const EDITING: &[EditPref] = &[
     EditPref { key: "image_width", field: "image_width", values: &[("original", "\"\""), ("25", "\"25\""), ("50", "\"half\""), ("75", "\"75\""), ("100", "\"fit\"")], default: "\"\"" },
     EditPref { key: "image_align", field: "image_align", values: &[("center", "\"\""), ("left", "\"left\"")], default: "\"\"" },
     EditPref { key: "comments_pane", field: "comment_pane", values: &[("always", "\"\""), ("when_needed", "\"demand\"")], default: "\"\"" },
-    switch("spell_check", "spell_check", "true"),
+    switch("spell_check", "check_spelling", "false"),
     switch("grammar_check", "grammar_check", "false"),
 ];
 
