@@ -1424,7 +1424,7 @@ fn mouse_step(view: usize, cmd: &str, n: &[f32]) -> bool {
 
 fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
     match cmd {
-        "move" | "dragto" | "dragby" if BENCHING.load(std::sync::atomic::Ordering::Relaxed) => {
+        "move" | "dragto" | "dragby" if cfg!(windows) || BENCHING.load(std::sync::atomic::Ordering::Relaxed) => {
             let n = nums(rest);
             if n.len() >= 2 {
                 let (x, y) = match cmd {
@@ -1434,6 +1434,23 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                 };
                 let pressed_button = (cmd != "move").then_some(MouseButton::Left);
                 window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button, modifiers: Modifiers::default() }), cx);
+            }
+        }
+        #[cfg(windows)]
+        "click" | "down" | "up" => {
+            let n = nums(rest);
+            if n.len() >= 2 {
+                let position = point(px(n[0]), px(n[1]));
+                let modifiers = held();
+                let button = MouseButton::Left;
+                if cmd != "up" {
+                    *DRAG_AT.lock().unwrap() = (n[0], n[1]);
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
+                }
+                if cmd != "down" {
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+                }
             }
         }
         // A finger: `tdown x y`, `tmove x y`, `tup x y`, raw touches through
@@ -1768,8 +1785,9 @@ fn capture(_: &mut Window, _: &mut App, path: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-fn capture(_: &mut Window, _: &mut App, _: &str) -> anyhow::Result<()> {
-    anyhow::bail!("capture is only implemented on macOS")
+fn capture(window: &mut Window, cx: &mut App, path: &str) -> anyhow::Result<()> {
+    window.render_offscreen(cx)?.save(path)?;
+    Ok(())
 }
 
 #[cfg(not(target_os = "macos"))]
