@@ -1,6 +1,16 @@
 //! Français. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing fr` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
+    ("引用已有数据库…", "Référencer une base de données existante…"),
+    ("搜索数据库", "Rechercher des bases de données"),
+    ("更换数据源…", "Changer la source de données…"),
+    ("打开数据表", "Ouvrir la table de données"),
+    ("转为行内视图", "Convertir en vue intégrée"),
+    ("转为链接", "Convertir en lien"),
+    ("数据库在回收站", "La base de données est dans la corbeille"),
+    ("找不到数据库", "Base de données introuvable"),
+    ("还有 {} 个页面引用要删除的数据表。", "{} page(s) référencent les tables à supprimer."),
+    ("无法在侧栏中显示数据库：{}", "Impossible d’afficher la base de données dans la barre latérale : {}"),
     ("关于 Quiet", "À propos de Quiet"),
     ("检查更新…", "Rechercher des mises à jour…"),
     ("设置…", "Réglages…"),
