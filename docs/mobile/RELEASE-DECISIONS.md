@@ -7,7 +7,7 @@
 - 2026-12-04 环境按编译配置区分：Release（App Store）连 `https://api.quiet.md`；Debug、device.sh 和 simulator.sh 也默认连正式环境（用户 2026-12-04 定：手测一律用正式环境），只有自动化端到端（`test:` 测试登录）和服务端改动的先行冒烟显式设 `QUIET_CLOUD_API=https://staging.api.quiet.md`；地址在编译时写进二进制（`QUIET_CLOUD_API`），正式包里没有切环境的入口。
 - 2026-12-04 版本号用工作区的版本（三个 Cargo.toml），build 号用 HEAD 的提交数：同一条分支上只增不减，不用手维护；`BUILD=<n>` 可以覆盖。
 - 2026-12-04 隐私清单只声明真用到的：邮箱、名字、用户 ID、用户内容（都只为功能、都关联账户、都不追踪）；Required Reason API 只有文件时间戳（C617.1，容器内）和开机时间（35F9.1，Rust `Instant` 的 mach_absolute_time）。没有磁盘空间、UserDefaults 的调用，不声明。
-- 2026-12-04 `ITSAppUsesNonExemptEncryption = false`：只用系统 TLS 和 HTTPS，属于豁免，免得每次上传都问出口合规。
+- 出口合规（2026-12-13 改，12-04 那条 `false` 已作废）：Quiet 自己实现了端到端加密，申报为 `true`（标准算法，5D992.c），结论和每次上传怎么回答见 [cloud-e2ee.md「出口合规」](../design/cloud-e2ee.md)。任何 build 都不报 `false`，Info.plist 不写 `ITSAppUsesNonExemptEncryption=false`；由发版会话在 App Store Connect 上按实情填。TestFlight 1996、1998 曾被误报为 `false`（API 不让改已填的值），不再给它们加测试员、不再分发。
 - 2026-12-04 不需要任何权限说明文案：App 不用相机、相册（插图走系统文件选择器，不需要授权）、定位、通讯录、麦克风；剪贴板用 UIPasteboard 读写不需要声明。以后加了再补。
 - 2026-12-04 启动画面用 `UILaunchScreen` + 资源目录里的页面底色（浅色白、深色近黑），不放 Logo：GPUI 首帧很快，Logo 一闪而过反而像卡顿；视觉明天用户可以改。
 - 2026-12-04 Google 登录改用 iOS 类型的 OAuth 客户端：PKCE + state + nonce，Google 把结果回调到客户端 ID 反过来的 URL scheme，ASWebAuthenticationSession 直接接住，用 code 换 id token 不带密钥（`signin::Mobile`）。客户端 ID 写在 `packaging/ios/Config/Base.xcconfig` 的 `GOOGLE_IOS_CLIENT_ID`，经 Info.plist 的 `QuietGoogleIOSClientID` 运行时读取；它不是密钥，可以进仓库。
