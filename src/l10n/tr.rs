@@ -2370,6 +2370,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("插入图片的对齐方式", "Yeni resimlerin hizası"),
     ("拖入、粘贴或选取的图片插入时的位置。之后仍可在图片工具条上改。", "Sürüklenen, yapıştırılan veya seçilen resmin yeri. Sonra resmin araç çubuğundan değiştirebilirsiniz."),
     ("靠左", "Sol"),
+    ("复制图片路径", "Resim yolunu kopyala"),
+    ("已复制链接", "Bağlantı kopyalandı"),
     ("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "Sürüklenen, yapıştırılan veya seçilen bir resmin eklenirken genişliği. Sonra kenarlarını sürükleyerek değiştirebilirsiniz; bir resmi başka bir resmin soluna veya sağına sürükleyerek yan yana koyun."),
     ("原始大小", "Özgün boyut"),
     ("页宽的 25%", "Sayfanın %25'i"),

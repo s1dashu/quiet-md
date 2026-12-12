@@ -2364,6 +2364,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("插入图片的对齐方式", "Căn chỉnh ảnh mới"),
     ("拖入、粘贴或选取的图片插入时的位置。之后仍可在图片工具条上改。", "Vị trí của ảnh được kéo vào, dán hoặc chọn. Bạn vẫn có thể đổi sau trên thanh công cụ của ảnh."),
     ("靠左", "Trái"),
+    ("复制图片路径", "Sao chép đường dẫn ảnh"),
+    ("已复制链接", "Đã sao chép liên kết"),
     ("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "Chiều rộng của ảnh được kéo vào, dán hoặc chọn khi chèn. Sau đó vẫn có thể kéo mép ảnh để chỉnh; kéo một ảnh sang trái hoặc phải ảnh khác để đặt cạnh nhau."),
     ("原始大小", "Kích thước gốc"),
     ("页宽的 25%", "25% chiều rộng trang"),

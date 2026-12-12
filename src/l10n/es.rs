@@ -2367,6 +2367,8 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("插入图片的对齐方式", "Alineación de las imágenes nuevas"),
     ("拖入、粘贴或选取的图片插入时的位置。之后仍可在图片工具条上改。", "Dónde queda una imagen arrastrada, pegada o elegida. Puedes cambiarlo después desde la barra de la imagen."),
     ("靠左", "Izquierda"),
+    ("复制图片路径", "Copiar ruta de la imagen"),
+    ("已复制链接", "Enlace copiado"),
     ("拖入、粘贴或选取的图片插入时的宽度。之后仍可拖动图片边缘调整；把图片拖到另一张图片的左右两侧，可以并排放在一行。", "El ancho con que entra una imagen arrastrada, pegada o elegida. Luego puedes arrastrar sus bordes; arrastra una imagen a la izquierda o derecha de otra para ponerlas lado a lado."),
     ("原始大小", "Tamaño original"),
     ("页宽的 25%", "25 % de la página"),

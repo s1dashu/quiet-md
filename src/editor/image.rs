@@ -13,7 +13,7 @@ use crate::model::*;
 use crate::store::Store;
 use crate::editor_theme::{self as theme, Theme, craft};
 use crate::editor_ui::{ROW_RADIUS, TipExt, ToastKind, icon};
-use crate::design::toolbar::{TOOLBAR_GAP, TOOLBAR_H, toolbar_layout, w as tw};
+use crate::design::toolbar::{TOOLBAR_H, toolbar_layout, w as tw};
 use crate::design::{Button, ButtonGroupSeparator, ButtonSize, Toggle, Toolbar};
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::{Cell, RefCell};
@@ -944,11 +944,6 @@ impl ImageUi {
     }
 }
 
-/// `p` from the top-level folder `root` holding it (as the system writes it),
-/// else the whole path: what the image toolbar shows (#544).
-fn shown_path(p: &Path, root: &Path) -> String {
-    crate::copy_path::shown(p.strip_prefix(root).ok().filter(|r| !r.as_os_str().is_empty()).unwrap_or(p))
-}
 
 /// `s` with its middle cut to "…" so `keep` characters remain, half from
 /// either end (the folder it starts in and the file name both stay).
@@ -1923,31 +1918,44 @@ impl Editor {
             );
             widths.extend([tw::SEPARATOR, tw::BUTTON]);
         }
-        // #544: where the file is, from its top-level folder (the whole path on
-        // hover; a press copies what it shows), and 在访达中显示 — for a missing
-        // image, where it was looked for and the nearest folder that is there.
-        if let Some((path, there)) = self.img.on_disk(src).filter(|_| !cropping) {
-            let root = Store::active_dir();
-            let rel = path.strip_prefix(&root).is_ok_and(|r| !r.as_os_str().is_empty());
-            let full = shown_path(&path, &root);
-            let g = crate::design::geo();
+        // #544: where the file is — 复制图片路径 (the whole path in its tip, a press copies it) and
+        // 在访达中显示, two icons (晚茶与夏: the path written out was the widest thing on the bar for
+        // an action seldom used); for a missing image, where it was looked for and the nearest
+        // folder that is there. A web picture: 复制链接 only.
+        let copy_btn = |id: &'static str, text: String, tip: String, done: &'static str| {
+            btn(id, "link").tip_label(tip, crate::ui::TipSide::Above)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    match crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+                        Some(f) => *f = crate::clipboard::FakeClipboard { text: text.clone(), ..Default::default() },
+                        None => cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
+                    }
+                    e.toast_kind(ToastKind::Success, done, cx);
+                }))
+        };
+        // (a tip at most 480 wide and inside the window: a long path or address loses its middle)
+        let fit = |full: &str| {
             let mut style = window.text_style();
             style.font_family = crate::theme::ui_family().into();
-            let line_w = |t: &str| f32::from(window.text_system().shape_line(t.to_string().into(), px(g.text), &[style.to_run(t.len())], None).width);
-            let rest = toolbar_layout(&widths).1 + 2. * (tw::SEPARATOR + TOOLBAR_GAP) + tw::BUTTON + TOOLBAR_GAP;
-            let room = (240_f32).min(f32::from(viewport.size.width) - 16. - rest) - 2. * g.button_px;
-            let mut label = full.clone();
-            let mut keep = full.chars().count();
-            let mut lw = line_w(&label);
+            let line_w = |t: &str| f32::from(window.text_system().shape_line(t.to_string().into(), px(12.), &[style.to_run(t.len())], None).width);
+            let room = (480_f32).min(f32::from(viewport.size.width) - 32.) - 2. * crate::design::geo().tip_px;
+            let (mut shown, mut keep) = (full.to_string(), full.chars().count());
+            let mut lw = line_w(&shown);
             while lw > room && keep > 8 {
                 keep = (keep as f32 * room / lw).floor().min(keep as f32 - 1.) as usize;
-                label = cut_middle(&full, keep);
-                lw = line_w(&label);
+                shown = cut_middle(full, keep);
+                lw = line_w(&shown);
             }
+            shown
+        };
+        if (src.starts_with("http://") || src.starts_with("https://")) && !cropping {
+            bar = bar.child(sep()).child(copy_btn("itb-link", src.to_string(), format!("{}\n{}", fit(src), crate::settings::tr("复制链接", "Copy Link")), crate::settings::tr("已复制链接", "Link copied")));
+            widths.extend([tw::SEPARATOR, tw::BUTTON]);
+        } else if let Some((path, there)) = self.img.on_disk(src).filter(|_| !cropping) {
             let target = if there { Some(path.clone()) } else { nearest_dir(&path) };
-            // (a phone has no path to show: its pictures are the app's own, and the label is the
-            // widest thing on the bar)
-            let shows = lw <= room && !crate::design::touch();
+            // (a phone has no path to give: its pictures are the app's own)
+            let shows = !crate::design::touch();
             // (upright on a phone the bar has no room for it either)
             let target = target.filter(|_| crate::local_folders::can_reveal() && !tight);
             if shows || target.is_some() {
@@ -1956,22 +1964,8 @@ impl Editor {
             }
             if shows {
                 let abs = crate::copy_path::shown(&path);
-                let copy_tip = if rel { crate::settings::tr("复制相对路径", "Copy Relative Path") } else { crate::settings::tr("复制路径", "Copy Path") };
-                let copied = full.clone();
-                bar = bar.child(
-                    Button::ghost("itb-path").sized(ButtonSize::Sm).label(label)
-                        .tip_label(format!("{abs}\n{copy_tip}"), crate::ui::TipSide::Above)
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
-                            cx.stop_propagation();
-                            window.prevent_default();
-                            match crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
-                                Some(f) => *f = crate::clipboard::FakeClipboard { text: copied.clone(), ..Default::default() },
-                                None => cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())),
-                            }
-                            e.toast_kind(ToastKind::Success, if rel { crate::settings::tr("已复制相对路径", "Relative path copied") } else { crate::settings::tr("已复制路径", "Path copied") }, cx);
-                        })),
-                );
-                widths.push(lw + 2. * g.button_px);
+                bar = bar.child(copy_btn("itb-path", abs.clone(), format!("{}\n{}", fit(&abs), crate::settings::tr("复制图片路径", "Copy Image Path")), crate::settings::tr("已复制", "Copied")));
+                widths.push(tw::BUTTON);
             }
             if let Some(target) = target {
                 bar = bar.child(
@@ -3283,17 +3277,12 @@ mod tests {
         assert_eq!(super::referers("http://a.b:8080?x=1"), [Some("http://a.b:8080/".to_string()), None]);
     }
 
-    /// #544: the toolbar's path keeps its two ends, is from the top-level folder when it is in it.
+    /// A missing picture's long path keeps its two ends; 在访达中显示 finds the nearest folder there (#544).
     #[test]
-    fn image_path_shown_from_its_folder_and_cut_in_the_middle() {
-        use std::path::Path;
+    fn image_path_cut_in_the_middle() {
         assert_eq!(super::cut_middle("abcdef", 6), "abcdef");
         assert_eq!(super::cut_middle("media/0123456789.png", 9), "media….png");
         assert_eq!(super::cut_middle("日本語のファイル名", 4), "日本…ル名");
-        let root = Path::new("/notes/vault");
-        let sep = if cfg!(windows) { "\\" } else { "/" };
-        assert_eq!(super::shown_path(&root.join(".assets").join("a.png"), root), format!(".assets{sep}a.png"));
-        assert_eq!(super::shown_path(Path::new("/elsewhere/a.png"), root), crate::copy_path::shown(Path::new("/elsewhere/a.png")));
         let dir = fdl_core::vfs::TestDir::new("img-nearest");
         std::fs::create_dir_all(dir.join("media")).unwrap();
         assert_eq!(super::nearest_dir(&dir.join("media").join("gone").join("x.png")), Some(dir.join("media")));
