@@ -2635,6 +2635,7 @@ impl Render for Workspace {
         // No page picked: the default folder's page (iOS: the top-level folder read in last, `start_top`);
         // with no folder open, the empty state. There is no page above the top-level folders.
         self.settle_default(cx);
+        self.note_shown(cx);
         crate::design::menu::set_viewport(window);
         self.sync_note_rows();
         self.phone_tick(window);
