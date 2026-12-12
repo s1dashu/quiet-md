@@ -186,6 +186,8 @@ hdiutil detach -quiet "$mount"; rmdir "$mount"
 # The dSYM to the private symbols bucket, where services/stats/symbolicate.mjs reads the crash reports'
 # stacks against it (macos-aarch64 / macos-x86_64, as the reports name the arch). SKIP_SYMBOLS=1 leaves it.
 if [ "$SIGNING_IDENTITY" != - ] && [ "${SKIP_SYMBOLS:-0}" != 1 ]; then
-  scripts/upload-symbols.sh "$version" "macos-$(case $arch in arm64) echo aarch64 ;; *) echo $arch ;; esac)" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
+  # Not $(case …) inline: macOS's bash 3.2 reads the pattern's ) as the substitution's end (0.2.11's first build).
+  symbols_arch=$arch; [ "$arch" = arm64 ] && symbols_arch=aarch64
+  scripts/upload-symbols.sh "$version" "macos-$symbols_arch" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
 fi
 printf 'Release artifacts: %s (download), %s (in-app update)\nDebug symbols (keep, do not publish): %s\n' "$dmg" "$archive" "$out/dSYM-quiet-md-$version-macos-$arch.zip"
