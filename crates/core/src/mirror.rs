@@ -8,7 +8,8 @@
 //! Each folder's mirror lives in `<dir>/<folder key>/`: `mirror.json` (where to,
 //! which branch, the last push) and `repo.git`. The token is in the system
 //! keychain (service `quiet-mirror`, the remote's address), or in `token`
-//! beside them where there is no keychain (tests, `QUIET_CLOUD_HOME`).
+//! beside them where there is no keychain (tests, `QUIET_CLOUD_HOME`); a mirror
+//! the GitHub CLI set up (`gh`) keeps none and asks gh for its token at each push.
 
 use crate::git_export::{self, Source};
 use crate::git_push::{Pushed, Remote};
@@ -33,6 +34,9 @@ pub struct Mirror {
     pub pushed_at: u64,
     #[serde(default)]
     pub head: Option<String>,
+    /// Its credential is the GitHub CLI's, asked for at each push (`--repo` / `--create`): none is kept here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gh: bool,
 }
 fn main() -> String { "main".into() }
 
@@ -84,6 +88,13 @@ impl Place {
         Ok(())
     }
 
+    /// What a push of `m` signs in with: gh's current token for a mirror gh set up, else the one kept.
+    fn credential(&self, m: &Mirror) -> Result<Option<String>> {
+        #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+        if m.gh { return crate::remote::Gh::system().token().map(Some).map_err(|e| anyhow::anyhow!("{e}")) }
+        Ok(self.token(&m.url))
+    }
+
     /// The token kept for `url` goes (a mirror moved to another address).
     pub fn forget_token(&self, url: &str) {
         if let Some(e) = self.entry(url) { let _ = e.delete_credential(); }
@@ -103,7 +114,7 @@ impl Place {
         let repo = gix::open(&repo_dir)?;
         let branch = format!("refs/heads/{}", m.branch);
         let pushed = if out.head.is_none() { Pushed::UpToDate } else {
-            let remote = Remote { http, url: m.url.clone(), token: self.token(&m.url) };
+            let remote = Remote { http, url: m.url.clone(), token: self.credential(&m)? };
             remote.push(&repo, &branch, &branch, force)?
         };
         m.pushed_at = crate::time::now_ms();
@@ -181,6 +192,21 @@ mod tests {
         place.remove("k").unwrap();
         assert!(place.get("k").is_none() && place.token("http://git.test/m.git").is_none());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A mirror gh set up says so and keeps no token; one from before reads as a token mirror.
+    #[test]
+    fn a_gh_mirror_says_so_and_older_ones_read_as_before() {
+        let base = crate::vfs::TestDir::new("quiet-mirror-gh");
+        let place = place_in(&base.join("home"), false);
+        let old = r#"{"url":"https://github.com/a/b.git","branch":"main","pushed_at":0,"head":null}"#;
+        assert!(!serde_json::from_str::<Mirror>(old).unwrap().gh);
+        let m = Mirror { url: normalize("https://github.com/a/b").unwrap(), branch: "main".into(), gh: true, ..Mirror::default() };
+        place.save("k", &m).unwrap();
+        assert_eq!(place.get("k"), Some(m.clone()));
+        assert!(place.token(&m.url).is_none());
+        let plain = Mirror { gh: false, ..m };
+        assert!(!serde_json::to_string(&plain).unwrap().contains("gh"));
     }
 
     #[test]

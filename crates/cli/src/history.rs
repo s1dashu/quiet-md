@@ -10,6 +10,7 @@ use fdl_core::git_push::Pushed;
 use fdl_core::mirror;
 use fdl_core::remote::cloud::history::CloudHistory;
 use fdl_core::remote::cloud::local::{self, Home};
+use fdl_core::remote::{Gh, GhStatus};
 use fdl_core::top_folders::TopFolders;
 use serde_json::{Value, json};
 
@@ -18,6 +19,24 @@ use crate::fail::{R, fail};
 use crate::sync::{api, name_of, run};
 
 fn io(e: anyhow::Error) -> crate::fail::Fail { fail("io", format!("{e:#}")) }
+
+/// What gh said, as an error an agent can act on; never the token.
+fn gh_err(e: fdl_core::remote::Error) -> crate::fail::Fail { fail("gh", format!("{e}")).hint("`gh auth status` shows what gh thinks") }
+
+/// `NAME` or `OWNER/NAME` as the account's own `owner/name` and its push address. A repository of
+/// another account is refused: gh mirrors to what the person signed in owns.
+fn own_repo(login: &str, repo: &str) -> R<(String, String)> {
+    let full = if repo.contains('/') { repo.to_string() } else { format!("{login}/{repo}") };
+    let (owner, name) = full.split_once('/').ok_or_else(|| bad_repo(&full))?;
+    // Nothing that is not an ordinary repository name: no second path, no leading dash, no dots alone.
+    let plain = |s: &str| !s.is_empty() && s.len() <= 100 && !matches!(s, "." | "..") && !s.starts_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b));
+    if !plain(owner) || !plain(name) { return Err(bad_repo(&full)) }
+    if owner != login { return Err(fail("bad_args", format!("{full} is not under {login}")).hint("gh mirrors to a repository of the account signed in")) }
+    let url = mirror::normalize(&format!("https://github.com/{owner}/{name}")).map_err(|e| fail("bad_args", e.to_string()))?;
+    Ok((format!("{owner}/{name}"), url))
+}
+
+fn bad_repo(full: &str) -> crate::fail::Fail { fail("bad_args", format!("not a repository: {full:?}")).hint("--repo OWNER/NAME, or a bare NAME under your own account") }
 
 /// A folder's history ("cloud"): the cloud's, for now the only one (a local one for unsynced folders comes with history-and-sync.md §5).
 fn source_for(home: &Home, key: &str, path: &Path) -> R<(&'static str, Box<dyn Source>)> {
@@ -79,7 +98,7 @@ pub fn mirror_after_sync(home: &Home, keys: &[String], out: &mut String) {
     }
 }
 
-/// `quiet sync mirror [URL] [--in FOLDER] [--branch B] [--token -] [--now] [--off] [--force]`.
+/// `quiet sync mirror [URL] [--in FOLDER] [--branch B] [--token -] [--repo OWNER/NAME] [--create NAME] [--now] [--off] [--force]`.
 pub fn mirror(home: &Home, a: &Args, out: &mut String) -> R<()> {
     let p = place(home);
     let json_out = a.has("json");
@@ -88,6 +107,40 @@ pub fn mirror(home: &Home, a: &Args, out: &mut String) -> R<()> {
         let mut gone = vec![];
         for (key, path) in picked(a.get("in"))? { if p.get(&key).is_some() { p.remove(&key).map_err(io)?; gone.push(name_of(&path)) } }
         *out += &if json_out { format!("{}\n", json!({ "off": gone })) } else if gone.is_empty() { "no mirror to turn off\n".into() } else { format!("stopped mirroring {} (the remote is left as it is)\n", gone.join(", ")) };
+        return Ok(())
+    }
+    // `--repo` / `--create`: the GitHub CLI names the repository and keeps the credential.
+    let by_gh = a.get("repo").is_some() || a.get("create").is_some();
+    if url.is_some() && by_gh { return Err(fail("usage", "say the repository once: a URL, or --repo / --create").hint("`quiet sync mirror --in FOLDER --repo me/notes`")) }
+    if !by_gh && url.is_none() && a.get("token").is_some() { return Err(fail("usage", "--token goes with the repository: URL --token -").hint("`quiet sync mirror URL --in FOLDER --token -`")) }
+    if by_gh {
+        let folders = picked(a.get("in"))?;
+        if folders.len() > 1 { return Err(fail("usage", "say which folder: --in FOLDER").hint("one remote repository per folder")) }
+        let (key, path) = &folders[0];
+        let gh = Gh::system();
+        // The credential is gh's; a URL or --token beside it would ask for a second one.
+        match (gh.status().map_err(gh_err)?, a.get("token")) {
+            (GhStatus::Missing, _) => return Err(fail("gh_missing", "GitHub CLI (gh) is not installed").hint("`quiet sync mirror URL --in FOLDER --token -` mirrors without it; https://cli.github.com installs it")),
+            (GhStatus::SignedOut, _) => return Err(fail("gh_signed_out", "gh is not signed in to github.com").hint("`gh auth login --hostname github.com --git-protocol https --web`, then run this again")),
+            (GhStatus::Ready, Some(_)) => return Err(fail("bad_args", "gh signs in for you: --token would be a second credential").hint("drop --token, or drop --repo / --create")),
+            (GhStatus::Ready, None) => {}
+        }
+        // The name is checked before anything is created, so a bad one leaves no repository behind.
+        let login = gh.login().map_err(gh_err)?;
+        let asked = a.get("repo").or(a.get("create")).ok_or_else(|| fail("usage", "say one of --repo and --create"))?;
+        if a.get("repo").is_some() && a.get("create").is_some() { return Err(fail("usage", "say one of --repo and --create").hint("--repo takes one you have, --create makes a new private one")) }
+        let (full, url) = own_repo(&login, asked)?;
+        if a.get("create").is_some() { gh.create_private(asked).map_err(gh_err)?; }
+        // gh can give a token now; each push asks it again, so none is copied (a kept one for this address goes).
+        gh.token().map_err(gh_err)?;
+        p.forget_token(&url);
+        let branch = a.get("branch").unwrap_or("main").to_string();
+        let old = p.get(key);
+        let keep = old.as_ref().is_some_and(|o| o.url == url && o.branch == branch);
+        if !keep { let _ = std::fs::remove_dir_all(home.dir().join("mirrors").join(key).join("repo.git")); }
+        p.save(key, &mirror::Mirror { url: url.clone(), branch, gh: true, ..old.filter(|_| keep).unwrap_or_default() }).map_err(io)?;
+        let v = mirror_one(home, key, path, a.has("force"))?;
+        *out += &if json_out { format!("{}\n", json!({ "gh": login, "repo": full, "mirror": v })) } else { format!("gh: {full} (as {login})\n") + &mirror_line(&v) };
         return Ok(())
     }
     if let Some(url) = url {
@@ -106,7 +159,7 @@ pub fn mirror(home: &Home, a: &Args, out: &mut String) -> R<()> {
         let old = p.get(key);
         let keep = old.as_ref().is_some_and(|o| o.url == url && o.branch == branch);
         if !keep { let _ = std::fs::remove_dir_all(home.dir().join("mirrors").join(key).join("repo.git")); }
-        p.save(key, &mirror::Mirror { url: url.clone(), branch, ..old.filter(|_| keep).unwrap_or_default() }).map_err(io)?;
+        p.save(key, &mirror::Mirror { url: url.clone(), branch, gh: false, ..old.filter(|_| keep).unwrap_or_default() }).map_err(io)?;
         let v = mirror_one(home, key, path, a.has("force"))?;
         *out += &if json_out { format!("{v}\n") } else { mirror_line(&v) };
         return Ok(())
@@ -365,4 +418,34 @@ pub fn revert(a: &Args, out: &mut String) -> R<()> {
     if !r.left.is_empty() { *out += "hint: --take PATH undoes one anyway (the later changes to it are lost; they stay in the history)\n"; }
     if !dry && !r.put.is_empty() { *out += &format!("undid {range}; the undoing went up as a new change\n"); }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::own_repo;
+
+    /// A bare name lands under the account signed in; an owner of one's own is taken as is.
+    #[test]
+    fn a_bare_name_is_under_the_account_signed_in() {
+        let (full, url) = own_repo("octocat", "notes").unwrap();
+        assert_eq!(full, "octocat/notes");
+        assert_eq!(url, "https://github.com/octocat/notes.git");
+        assert_eq!(own_repo("octocat", "octocat/notes").unwrap(), (full, url));
+    }
+
+    /// Only what the person signed in owns: nothing else is a mirror target.
+    #[test]
+    fn another_accounts_repository_is_refused() {
+        let e = own_repo("octocat", "torvalds/linux").unwrap_err();
+        assert_eq!(e.code, "bad_args");
+        assert!(e.message.contains("torvalds/linux"), "{}", e.message);
+    }
+
+    /// Not a repository name at all: no address is made of it.
+    #[test]
+    fn a_malformed_name_makes_no_address() {
+        for name in ["", "/notes", "octocat/", "a/b/c", "-x"] {
+            assert!(own_repo("octocat", name).is_err(), "{name:?}");
+        }
+    }
 }

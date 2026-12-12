@@ -612,7 +612,7 @@ quiet sync deploy [--wrangler | --token-stdin] [--name N] [--domain HOST] [--sto
 quiet sync connect LINK | connect ADDR KEY | connect - | recover ADDR [--wrangler | --token-stdin] | server [official|ADDR] | pair | rotate-key | upgrade-server [--name N] [--wrangler | --token-stdin]
 quiet sync space [LIBRARY [--history | --duplicates] [--type T] [--sort S] [--limit N] [--offset N]] [--json]
 quiet sync space clear LIBRARY [--older-than 30d | --deleted | --internal | --path P…] | remove LIBRARY | purge LIBRARY
-quiet sync mirror [URL --in FOLDER [--branch B] [--token -]] [--now] [--off] [--force]
+quiet sync mirror [URL --in FOLDER [--branch B] [--token -] | --in FOLDER [--repo OWNER/NAME | --create NAME] [--branch B]] [--now] [--off] [--force]
 quiet sync e2ee [status] | setup | recover [--code CODE] | recovery-code | pair [--qr] | join [CODE] | allow [ID] [--wait S] | request | remove DEVICE | encrypt FOLDER
 
 Quiet's cloud sync. This computer's CLI and app are one device: one sign-in
@@ -655,7 +655,10 @@ there: `sync now` pushes what is new, at most every 10 seconds. One way only:
 nothing comes back from it. The folder must sync (its cloud history is what
 goes). The token (one that can write
 the repository) comes from QUIET_MIRROR_TOKEN or stdin with --token - and is
-kept in the system keychain; files over 100 MB stay out on GitHub. Without
+kept in the system keychain; files over 100 MB stay out on GitHub. With the
+GitHub CLI installed and signed in, `--repo OWNER/NAME` (a bare NAME is under
+your own account) or `--create NAME` (a new private repository) replaces both
+the URL and the token: gh's own sign-in is used, so nothing is copied. Without
 URL it lists the mirrors; --now pushes them now; --off stops (the repository
 stays); --force overwrites a branch something else pushed to, or starts over
 when the folder's history changed (a folder synced with another library).
@@ -705,6 +708,8 @@ folders. `devices` lists and signs out devices of your server too.
   npx wrangler login && quiet sync deploy --wrangler
   quiet sync on Notes
   QUIET_MIRROR_TOKEN=github_pat_… quiet sync mirror https://github.com/me/notes --in Notes
+  quiet sync mirror --in Notes --repo me/notes
+  quiet sync mirror --in Notes --create quiet-notes
   quiet sync history Notes/周报.xml && quiet sync restore Notes/周报.xml 2"),
     (&["open"], "quiet open DOC[#REF] [--dry-run] | quiet open --folder FOLDER | quiet open --trash
 

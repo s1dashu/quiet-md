@@ -273,6 +273,7 @@ Agent 安全网是用户 2026-12-06 点名用 Git 做的。两个选项：
 - **多台设备**：转换是确定的，几台设备推出来的提交一样，后到的推送要么是快进、要么远端已经有了。所以不用指定「哪台负责镜像」，也可以在设置里限定一台。
 - **远端被别人改了**（有人往镜像仓库推了提交）：不覆盖，停下来报「镜像仓库里有不是 Quiet 推的提交」，给两个选择：推到另一个分支（`quiet-mirror`），或强制覆盖。
 - **授权**：GitHub 默认用 GitHub App 只装一个仓库 + device flow 拿用户令牌，备选细粒度 PAT；Gitea、Forgejo、GitLab 用访问令牌；令牌存系统钥匙串。
+- **装了 GitHub CLI 时**（`quiet sync mirror --in FOLDER --repo OWNER/NAME | --create NAME`）：仓库和令牌都交给 `gh`，用户不用先在网页建仓库、也不用复制令牌。凭据仍由 gh 自己保管，镜像只通过 `gh auth token --hostname github.com` 取当前的一个，推送照走 §1.1，不为每次提交起进程。只认当前登录账号名下的仓库；没装或没登录 gh 时给出明确的提示，退回 URL + `--token -` / `QUIET_MIRROR_TOKEN` 的原路径。
 - **不支持**：网页版（git 接口没有 CORS）；GitHub 上超过 100 MB 的文件（跳过并列出来）；从镜像拉回来（单向）。
 - **不需要用户登录 Quiet 账号也能镜像**：本机历史（第 5 节）本身就能转换，所以没开云同步的文件夹也能备份到 GitHub。
 
