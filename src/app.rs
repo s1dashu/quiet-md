@@ -808,7 +808,7 @@ impl Workspace {
             // go through `save_before` and ask when the save fails.
             cx.on_app_quit(|this, cx| {
                 crate::quick_note::persist(cx);
-                this.flush_view_state();
+                this.remember_scrolls(cx); this.flush_view_state();
                 // A rename or move still on its way is made before the app goes.
                 if !this.store.file_task_busy() { this.settle_tree_writes(cx); }
                 if !this.store.file_task_busy() && !this.flush(cx) && let Some(ed) = &this.editor
@@ -824,7 +824,7 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             crate::quick_note::persist(cx);
             this.update(cx, |w, cx| {
-                w.cancel_shortcut_recording(cx); w.flush_view_state();
+                w.cancel_shortcut_recording(cx); w.remember_scrolls(cx); w.flush_view_state();
                 let saved = w.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() });
                 if saved { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); }
                 saved
@@ -1835,6 +1835,13 @@ impl Workspace {
         let top = editor.read(cx).scroll_top();
         self.store.remember_scroll(&id, top);
         self.schedule_view_state(cx);
+    }
+
+    /// 阅读位置 as the app quits or the window closes, with no page left first (#680): the page in
+    /// front's, and the tabs' behind it (a split's other pane scrolls without coming forward).
+    fn remember_scrolls(&mut self, cx: &mut Context<Self>) {
+        for (id, ed) in self.parked_pages_open() { self.store.remember_scroll(&id, ed.read(cx).scroll_top()); }
+        self.remember_scroll(cx);
     }
 
     /// 最近打开 and 阅读位置 go to disk once documents stop changing for a

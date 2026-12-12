@@ -774,8 +774,10 @@ impl Editor {
     // ---- bookkeeping
 
     /// 阅读位置: the top row and how far into it the page sits. `None` at the
-    /// very top, so a document that was never scrolled keeps no entry.
+    /// very top, so a document that was never scrolled keeps no entry. One not drawn
+    /// yet is still where it is to be put.
     pub fn scroll_top(&self) -> Option<(usize, f32)> {
+        if self.restore_top.is_some() { return self.restore_top }
         let top = self.list.logical_scroll_top();
         (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| (top.item_ix, f32::from(top.offset_in_item)))
     }

@@ -797,6 +797,11 @@ impl Workspace {
             .filter_map(|s| s.editor.clone()).collect()
     }
 
+    /// The pages open in the tabs behind, each with its editor.
+    pub(crate) fn parked_pages_open(&self) -> Vec<(String, Entity<Editor>)> {
+        self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| { let s = t.state.as_ref()?; Some((s.current.clone()?, s.editor.clone()?)) }).collect()
+    }
+
     /// Every page this window shows, in front and in the tabs behind.
     pub(crate) fn all_editors(&self) -> Vec<Entity<Editor>> {
         self.editor.iter().cloned().chain(self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref()?.editor.clone())).collect()
