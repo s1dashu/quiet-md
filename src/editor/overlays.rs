@@ -1076,6 +1076,9 @@ impl Editor {
         }
         let title = color_title;
         let cur_custom_t = cur_t.clone();
+        // 我的配色 once a colour has been applied or a pair kept (never before the first colour).
+        let mine = block.is_none() && { let p = crate::settings::prefs(); p.last_colors.is_some() || !p.color_presets.is_empty() };
+        let mine_cur = (cur_t.clone(), cur_b.clone());
         Popover::new("color-panel")
             .w(px(CALLOUT_PANEL_W))
             .pt(px(4.))
@@ -1088,6 +1091,7 @@ impl Editor {
             .child(title(crate::settings::text("背景颜色")))
             .child(bgs)
             .child(self.custom_colors(true, block, cur_b, cx))
+            .when(mine, |p| p.child(title(crate::settings::text("我的配色"))).child(self.my_colors(mine_cur, cx)))
             .child(
                 Button::outline("color-reset")
                     .sized(ButtonSize::Xs)
@@ -1108,6 +1112,65 @@ impl Editor {
                         }),
                     ),
             )
+    }
+
+    /// 我的配色 (under the backgrounds, from the first colour applied on): the pairs kept, each an "A" as it would show (⌃⌥ with its number puts it on,
+    /// × on hover lets it go), then "+", which keeps the selection's colours (the ones last
+    /// applied when it has none).
+    fn my_colors(&self, cur: (Option<ColorName>, Option<ColorName>), cx: &mut Context<Self>) -> Div {
+        use crate::ui::TipExt;
+        let kept = crate::settings::prefs().color_presets;
+        let slots = crate::settings::COLOR_PRESETS;
+        let name = |c: &Option<ColorName>| c.as_ref().map(|c| c.0.clone());
+        let mut row = div().flex().justify_between();
+        for (i, p) in kept.iter().enumerate().take(slots) {
+            let (t, b) = (p.text.clone().map(ColorName), p.bg.clone().map(ColorName));
+            let sel = name(&cur.0) == p.text && name(&cur.1) == p.bg;
+            let keys = crate::shortcuts::pretty(&crate::shortcuts::key_of(cx, &format!("editor::ApplyColorPreset{}", i + 1)));
+            let group: SharedString = format!("my-color-{i}").into();
+            row = row.child(
+                swatch(("mc", i), sel, b.is_none(), color_glyph(t.as_ref(), b.as_ref(), 22., 14.))
+                    .relative()
+                    .group(group.clone())
+                    .children(crate::devtools::anchor_probe(format!("color-preset-{i}")))
+                    .tip_above(crate::settings::text("我的配色"), Some(&keys))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                        cx.stop_propagation();
+                        e.apply_color(Some(t.clone()), Some(b.clone()), window, cx);
+                    }))
+                    .child(
+                        div().id(("mc-x", i)).absolute().top(px(-5.)).right(px(-5.)).size(px(14.)).rounded_full()
+                            .flex().items_center().justify_center()
+                            .bg(Theme::text_caption()).invisible().group_hover(group, |s| s.visible())
+                            .cursor_control()
+                            .child(icon("x", 10., Theme::bg_body()))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                                cx.stop_propagation();
+                                crate::settings::remove_color_preset(i);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        let shown = kept.len().min(slots);
+        if shown < slots {
+            let pick = if cur.0.is_some() || cur.1.is_some() { cur.clone() } else { super::view::last_color() };
+            let preset = crate::settings::ColorPreset { text: name(&pick.0), bg: name(&pick.1) };
+            let can = !kept.contains(&preset) && (preset.text.is_some() || preset.bg.is_some());
+            row = row.child(
+                swatch(("mc", slots), false, true, div().flex().items_center().justify_center().child(icon("plus", 14., if can { Theme::text_caption() } else { Theme::block_placeholder() })))
+                    .relative()
+                    .when(!can, |d| d.cursor_default())
+                    .tip_above(crate::settings::text("保存当前配色"), None)
+                    .children(crate::devtools::anchor_probe("color-preset-add"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        if crate::settings::add_color_preset(preset.clone()) { cx.notify(); }
+                    })),
+            );
+        }
+        for _ in shown + 1..slots { row = row.child(div().size(px(26.))); }
+        row
     }
 
     /// 自定义 under a colour row (#606): the colours of one's own used last (text ones as an
@@ -1715,38 +1778,41 @@ fn table_toolbar_widths(md: bool, whole: bool) -> Vec<f32> {
     v
 }
 
+/// An "A" in a text colour on a highlight, as the colours would show in a note: the toolbar's A
+/// and 我的配色's chips.
+fn color_glyph(t: Option<&ColorName>, b: Option<&ColorName>, side: f32, text: f32) -> Div {
+    let bg = b.and_then(|c| theme::bg_color(&c.0));
+    let ink = t.and_then(|c| theme::text_color(&c.0)).unwrap_or(Theme::text());
+    div()
+        .size(px(side))
+        .rounded(px(2.))
+        .when_some(bg, |d, c| d.bg(c))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(text))
+        .text_color(match bg { Some(b) => crate::theme::on_mark(ink, b), None => ink })
+        .child("A")
+}
+
 impl Editor {
     /// The toolbars' A▾: a split button (`ButtonGroup` of two ghost
     /// `icon-sm` buttons). The A applies the last used colors at once (by
     /// default the yellow highlight); the chevron opens the panel on hover.
     /// The A's colours are content and stay.
     fn color_split(&self, id: &'static str, open: bool, cx: &Context<Self>) -> ButtonGroup {
-        let (lt, lb) = self.last_color.clone();
+        let (lt, lb) = super::view::last_color();
         ButtonGroup::new()
             .child(
                 Button::ghost((id, 0usize))
                     .sized(ButtonSize::Sm)
-                    .child(
-                        div()
-                            .size(px(20.))
-                            .rounded(px(2.))
-                            .when_some(lb.as_ref().and_then(|c| theme::bg_color(&c.0)), |d, c| d.bg(c))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(16.))
-                            .text_color({
-                                let c = lt.as_ref().and_then(|c| theme::text_color(&c.0)).unwrap_or(Theme::text());
-                                match lb.as_ref().and_then(|b| theme::bg_color(&b.0)) { Some(b) => crate::theme::on_mark(c, b), None => c }
-                            })
-                            .child("A"),
-                    )
+                    .child(color_glyph(lt.as_ref(), lb.as_ref(), 20., 16.))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|e, _, window, cx| {
                             cx.stop_propagation();
                             e.menu = None;
-                            let (t, b) = e.last_color.clone();
+                            let (t, b) = super::view::last_color();
                             e.apply_color(Some(t), Some(b), window, cx);
                         }),
                     ),

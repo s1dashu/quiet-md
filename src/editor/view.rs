@@ -284,8 +284,6 @@ pub struct Editor {
     pub(super) tw_centred: bool,
     pub(super) tw_size: Option<Size<Pixels>>,
     pub(super) tw_snap: bool,
-    /// Last applied (text color, background) from the color panel.
-    pub last_color: (Option<ColorName>, Option<ColorName>),
     /// The colour panel's 自定义 picker open under its text row (false) or its background
     /// row (true), for the handle menu's block if any (#606).
     pub(super) custom_pick: Option<(bool, Option<BlockId>)>,
@@ -681,7 +679,6 @@ impl Editor {
             tw_centred: false,
             tw_size: None,
             tw_snap: false,
-            last_color: (None, Some(ColorName("light-yellow".into()))),
             custom_pick: None,
             color_field,
             last_lang: "Plain Text".into(),
@@ -1611,12 +1608,8 @@ impl Editor {
     /// Text color / background from the color panel (None = default).
     pub fn apply_color(&mut self, text: Option<Option<ColorName>>, bg: Option<Option<ColorName>>, window: &mut Window, cx: &mut Context<Self>) {
         if self.markdown { return; }
-        if let Some(t) = &text {
-            self.last_color.0 = t.clone();
-        }
-        if let Some(b) = &bg {
-            self.last_color.1 = b.clone();
-        }
+        let name = |c: &Option<Option<ColorName>>| c.as_ref().map(|c| c.as_ref().map(|c| c.0.clone()));
+        crate::settings::remember_last_colors(name(&text), name(&bg));
         let (t, b) = (&text, &bg);
         let f = move |m: &mut Marks| {
             if let Some(t) = t {
@@ -2821,9 +2814,19 @@ impl Editor {
 
     fn on_apply_last_color(&mut self, _: &k::ApplyLastColor, window: &mut Window, cx: &mut Context<Self>) {
         if self.guard(window, cx) {
-            let (t, b) = self.last_color.clone();
+            let (t, b) = last_color();
             self.apply_color(Some(t), Some(b), window, cx);
         }
+    }
+
+    fn preset_key(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guard(window, cx) { self.apply_color_preset(i, window, cx); }
+    }
+
+    /// 我的配色's nth (⌃⌥1…8): both its colours, a half it leaves out cleared.
+    pub fn apply_color_preset(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = crate::settings::prefs().color_presets.get(i).cloned() else { return };
+        self.apply_color(Some(c.text.map(ColorName)), Some(c.bg.map(ColorName)), window, cx);
     }
 
     fn turn_key(&mut self, kind: BlockKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -3009,6 +3012,14 @@ impl Editor {
             .on_action(guard(cx, Self::on_inline_code))
             .on_action(guard(cx, Self::on_link))
             .on_action(guard(cx, Self::on_apply_last_color))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset1, w, cx| e.preset_key(0, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset2, w, cx| e.preset_key(1, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset3, w, cx| e.preset_key(2, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset4, w, cx| e.preset_key(3, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset5, w, cx| e.preset_key(4, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset6, w, cx| e.preset_key(5, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset7, w, cx| e.preset_key(6, w, cx)))
+            .on_action(guard(cx, |e, _: &k::ApplyColorPreset8, w, cx| e.preset_key(7, w, cx)))
             .on_action(guard(cx, Self::on_insert_reminder))
             .on_action(guard(cx, Self::on_turn_text))
             .on_action(guard(cx, Self::on_turn_h1))
@@ -3972,4 +3983,10 @@ fn new_table_file() -> Option<String> {
     let path = crate::store::Store::assets_dir().join(&name);
     crate::table::sqlite::create(&path, &crate::table::blank_base()).ok()?;
     fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir())
+}
+
+/// The (text colour, highlight) last applied in any note.
+pub(crate) fn last_color() -> (Option<ColorName>, Option<ColorName>) {
+    let (t, b) = crate::settings::last_colors();
+    (t.map(ColorName), b.map(ColorName))
 }

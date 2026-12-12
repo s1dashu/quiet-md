@@ -311,6 +311,11 @@ pub struct Preferences {
     /// Colours of one's own (`#rrggbb`, #606) picked for text, highlights and block fills,
     /// the latest first: the colour panels' 最近使用 row.
     pub custom_colors: Vec<String>,
+    /// The text colour and highlight last applied, in any note (⌘⌥H and the toolbar's A put them on
+    /// again); None until one is, which means a yellow highlight. Colour names or `#rrggbb`.
+    pub last_colors: Option<(Option<String>, Option<String>)>,
+    /// 我的配色: text colour and highlight pairs kept to put on together (⌃⌥1…8), in order.
+    pub color_presets: Vec<ColorPreset>,
     /// 画板: the color pickers' top picks pinned by dragging (upstream's per-browser
     /// `appState.colorTopPicks`), by slot (`elementStroke`, `elementBackground`, `stickyNoteBackground`).
     pub board_top_picks: std::collections::BTreeMap<String, Vec<String>>,
@@ -328,6 +333,43 @@ pub fn remember_color(hex: &str) {
     p.custom_colors.insert(0, hex.into());
     p.custom_colors.truncate(CUSTOM_COLORS);
     let _ = save(&p);
+}
+
+/// One of 我的配色: a text colour, a highlight or both (colour names or `#rrggbb`).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorPreset { pub text: Option<String>, pub bg: Option<String> }
+
+/// The most of 我的配色, one shortcut each.
+pub const COLOR_PRESETS: usize = 8;
+
+/// The colours last applied (a yellow highlight before any).
+pub fn last_colors() -> (Option<String>, Option<String>) {
+    prefs().last_colors.unwrap_or((None, Some("light-yellow".into())))
+}
+
+/// Colours applied: ⌘⌥H's from now on, in every note. `None` leaves that half as it was.
+pub fn remember_last_colors(text: Option<Option<String>>, bg: Option<Option<String>>) {
+    let mut p = prefs();
+    let (mut t, mut b) = p.last_colors.clone().unwrap_or((None, Some("light-yellow".into())));
+    if let Some(x) = text { t = x; }
+    if let Some(x) = bg { b = x; }
+    if p.last_colors.as_ref() == Some(&(t.clone(), b.clone())) { return; }
+    p.last_colors = Some((t, b));
+    let _ = save(&p);
+}
+
+/// Keeps a pair in 我的配色, at the end; false when it's there already, empty or the row is full.
+pub fn add_color_preset(c: ColorPreset) -> bool {
+    let mut p = prefs();
+    if (c.text.is_none() && c.bg.is_none()) || p.color_presets.contains(&c) || p.color_presets.len() >= COLOR_PRESETS { return false; }
+    p.color_presets.push(c);
+    save(&p).is_ok()
+}
+
+pub fn remove_color_preset(i: usize) {
+    let mut p = prefs();
+    if i < p.color_presets.len() { p.color_presets.remove(i); let _ = save(&p); }
 }
 
 /// A week between asks to move the library to real folders.
@@ -366,7 +408,7 @@ fn system_lang() -> Lang {
 impl Default for Preferences {
     fn default() -> Self {
         let lang = system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, paste_plain: false, custom_colors: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: None, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, grammar_check: false, spell_lang: String::new(), doc_info: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -2749,6 +2791,8 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "更多类型" => "More blocks",
         "文字颜色" => "Text color",
         "背景颜色" => "Background color",
+        "我的配色" => "My colors",
+        "保存当前配色" => "Save these colors",
         "边框颜色" => "Border color",
         "添加图标" => "Add icon",
         "添加封面" => "Add cover",

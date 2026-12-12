@@ -91,6 +91,8 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     // Ctrl+arrows add flowchart nodes, Ctrl+Shift+arrows align, Alt+arrows walk the nodes. The
     // editor's caret mapping below (⌘← as Home, ⌥← as Ctrl+←) left them dead on Windows.
     if binding.action().name().starts_with("board::") { return load(&keys.replace("cmd-", "ctrl-"), &binding); }
+    // 我的配色's ⌃⌥ with a number: Alt+Shift there (Ctrl+Alt is AltGr, Ctrl+Shift+7 / 8 are lists).
+    if binding.action().name().contains("::ApplyColorPreset") && keys.starts_with("ctrl-alt-") { return load(&keys.replacen("ctrl-alt-", "alt-shift-", 1), &binding); }
     let keys = if binding.action().name().ends_with("::InlineCode") { "ctrl-shift-c".to_string() } else if binding.action().name().ends_with("::CopyMarkdown") { "ctrl-shift-m".to_string() }
         // 复制路径 / 复制相对路径: Shift+Alt+C / R, VS Code's Windows Copy Path, not Ctrl+Alt (AltGr)
         else if binding.action().name().ends_with("::CopyPath") { "shift-alt-c".to_string() } else if binding.action().name().ends_with("::CopyRelativePath") { "shift-alt-r".to_string() } else { keys.split(' ').map(|key| match key {
@@ -457,6 +459,14 @@ fn info(name: &str) -> Option<(usize, &'static str, &'static str)> {
         "Strike" => (3, "删除线", "Strikethrough"),
         "InlineCode" => (3, "行内代码", "Inline code"),
         "ApplyLastColor" => (3, "应用上次的文字色和背景色", "Apply last colors"),
+        "ApplyColorPreset1" => (3, "我的配色 1", "My colors 1"),
+        "ApplyColorPreset2" => (3, "我的配色 2", "My colors 2"),
+        "ApplyColorPreset3" => (3, "我的配色 3", "My colors 3"),
+        "ApplyColorPreset4" => (3, "我的配色 4", "My colors 4"),
+        "ApplyColorPreset5" => (3, "我的配色 5", "My colors 5"),
+        "ApplyColorPreset6" => (3, "我的配色 6", "My colors 6"),
+        "ApplyColorPreset7" => (3, "我的配色 7", "My colors 7"),
+        "ApplyColorPreset8" => (3, "我的配色 8", "My colors 8"),
         "TurnText" => (4, "正文", "Text"),
         "TurnH1" => (4, "1 级标题", "Heading 1"),
         "TurnH2" => (4, "2 级标题", "Heading 2"),
