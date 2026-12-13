@@ -1103,6 +1103,11 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // quiet.md: let Windows run its native resize loop. The frameless Windows 10
+        // resize edges sit inside the client area, where GPUI hitboxes (such as the
+        // page scrollbar) could otherwise consume the non-client press.
+        if button == MouseButton::Left && self.frameless && matches!(wparam.0 as u32, HTLEFT | HTRIGHT | HTTOP | HTTOPLEFT | HTTOPRIGHT | HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT) { return None; }
+
         if let Some(mut func) = self.state.callbacks.input.take() {
             let scale_factor = self.state.scale_factor.get();
             let mut cursor_point = POINT {

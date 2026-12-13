@@ -47,6 +47,20 @@ index 2db07fd02be3c2f0575f9477bef3b3d04cf92c6e..d2fa2ea2533dce3e3793d98b7aef7b9b
          if self.is_resizable
              && !self.state.is_maximized()
              && 0 <= cursor_point.y
+@@ -1090,8 +1123,13 @@ impl WindowsWindowInner {
+     fn handle_nc_mouse_down_msg(
+         &self,
+         handle: HWND,
+         button: MouseButton,
+         wparam: WPARAM,
+         lparam: LPARAM,
+     ) -> Option<isize> {
++        // quiet.md: let Windows run its native resize loop. The frameless Windows 10
++        // resize edges sit inside the client area, where GPUI hitboxes (such as the
++        // page scrollbar) could otherwise consume the non-client press.
++        if button == MouseButton::Left && self.frameless && matches!(wparam.0 as u32, HTLEFT | HTRIGHT | HTTOP | HTTOPLEFT | HTTOPRIGHT | HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT) { return None; }
++
+         if let Some(mut func) = self.state.callbacks.input.take() {
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
 index 664c4832fb485fcc8684563ee4d98c65d85a0243..e574ea3d750eaf95c9924c9c69e7d20041349607 100644
 --- a/crates/gpui_windows/src/window.rs
