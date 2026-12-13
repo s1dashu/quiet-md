@@ -34,6 +34,9 @@ pub(crate) fn windows_build() -> Option<u32> {
     key.get_string("CurrentBuildNumber").ok()?.trim().parse().ok()
 }
 
+/// The document and rail expose the window's native backdrop through their tint.
+pub fn document_glass() -> bool { !cfg!(mobile) && glass() && !fullscreen() && !crate::settings::prefs().opaque_window }
+
 pub fn window_background() -> WindowBackgroundAppearance {
     if glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
 }
