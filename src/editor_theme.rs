@@ -1,6 +1,9 @@
 pub use crate::theme::{craft, c, ca, rgbaf, ta, TITLE, MONO_FONT, BlockMetrics};
 pub use crate::theme::{ui_family, DOC_UI_FONT};
 pub use crate::themes::doc_len;
+/// An inline `#tag` in the note: the accent's ink on its light chip.
+pub fn tag_ink() -> gpui::Hsla { c(craft::B600) }
+pub fn tag_bg() -> gpui::Hsla { ca(craft::B500, 0.10) }
 /// The active theme's resolved style (themes.rs).
 pub fn style() -> &'static crate::themes::Style { crate::themes::active() }
 /// Body text at 外观 › 正文字号 (`themes::doc_len`), like every type metric below.
