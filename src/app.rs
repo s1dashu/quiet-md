@@ -350,7 +350,7 @@ pub enum View {
 #[derive(Clone, Debug)]
 pub enum Confirm {
     /// 删除 (to the 回收站); `batch` for the 批量操作 selection.
-    Delete { ids: Vec<String>, batch: bool },
+    Delete { ids: Vec<String>, batch: bool, embeds: Option<usize> },
     /// 回收站 → 恢复.
     Restore(String),
     /// 回收站 → 彻底删除.
@@ -586,6 +586,7 @@ pub struct Workspace {
     pub batch_top: Option<String>,
     /// The open confirmation dialog.
     pub confirm: Option<Confirm>,
+    pub(crate) delete_check_task: Option<Task<()>>,
     /// The dialog's focus while it is up, and where focus was before it
     /// opened (given back when it closes); `None` while no dialog has it.
     pub confirm_focus: FocusHandle,
@@ -946,6 +947,7 @@ impl Workspace {
             batch: None,
             batch_top: None,
             confirm: None,
+            delete_check_task: None,
             confirm_focus: cx.focus_handle(),
             confirm_return: None,
             dialog_focus: crate::design::DialogFocus::new(cx),
@@ -1393,6 +1395,14 @@ impl Workspace {
             EditorEvent::OpenPath(path) => this.open_local_path(path, "", window, cx),
             EditorEvent::FolderOps(dir, state, ops) => this.base_table_ops(dir, state, ops.clone(), window, cx),
             EditorEvent::OpenDoc(id) => this.open(id, window, cx),
+            EditorEvent::RestoreTable(id) => {
+                let id = id.clone();
+                cx.defer_in(window, move |w, _, cx| w.restore_doc(&id, cx));
+            }
+            EditorEvent::PromoteTable { page, block } => {
+                let (page, block) = (page.clone(), *block);
+                cx.defer_in(window, move |w, window, cx| w.promote_table_asset(&page, block, window, cx));
+            }
             EditorEvent::OpenDocAt(id, ordinal) => this.open_at(id, *ordinal, window, cx),
             EditorEvent::HideRefs => this.ask_refs(false, cx),
             // from inside the editor's own update: leave once that finishes
@@ -1519,14 +1529,91 @@ impl Workspace {
     }
 
     /// Ask before 删除: a confirmation, then the 回收站.
+    /// Move the SQLite file itself, then give every open copy of the page its new reference.
+    fn promote_table_asset(&mut self, page: &str, block: crate::model::BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.as_deref() != Some(page) || self.preview.is_some() { return }
+        let later = page.to_owned();
+        if self.after_tree_writes(move |w, window, cx| w.promote_table_asset(&later, block, window, cx)) { return }
+        let later = page.to_owned();
+        if !self.save_before(cx, move |w, window, cx| w.promote_table_asset(&later, block, window, cx)) { return }
+        let Some(editor) = self.editor.clone() else { return };
+        let mut peers = self.document_peers(page, window, cx);
+        for peer in &peers { peer.update(cx, |e, cx| e.commit_tables(cx)); }
+        crate::table::flush_all(cx);
+        let before = &editor.read(cx).core.doc;
+        let Some(crate::model::BlockKind::DataTable(table)) = editor.read(cx).core.kind_of(block) else { return };
+        let source = &table.src;
+        let result = self.store.with(Some(page), |s| {
+            let src = fdl_core::paths::resolve(source, s.top_dir());
+            let (table, updated) = s.promote_table_asset(page, before, block)?;
+            Ok((s.file_path(&table), table, src, updated))
+        });
+        match result {
+            Ok((new, table, src, doc)) => {
+                if let Some(new) = new { crate::table::move_open_file(&src, &new, cx); }
+                let core = crate::editor::core::Core::new(doc);
+                peers.push(editor);
+                for ed in peers {
+                    ed.update(cx, |e, cx| {
+                        e.reset_tables();
+                        e.receive_document(&core, cx);
+                    });
+                }
+                self.entries.set(self.store.list());
+                self.sort();
+                if let Some(folder) = self.entries.iter().find(|e| e.id == table).and_then(|e| e.meta.parent.clone()) {
+                    self.expanded.insert(folder.clone());
+                    self.reveal_in_tree(&folder);
+                    self.schedule_view_state(cx);
+                }
+                self.sync_sub_pages(cx);
+                self.sync_peers(cx, &self.entries.shared(), None);
+                self.show_store_warnings(cx);
+                crate::disk_watch::look_again();
+            }
+            Err(e) => {
+                let text = crate::localized_format!("无法在侧栏中显示数据库：{}", "Couldn't show the database in the sidebar: {}", crate::settings::diagnostic(&e.to_string()));
+                self.show_toast_kind(ToastKind::Error, &text, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn ask_delete(&mut self, id: &str, cx: &mut Context<Self>) {
         crate::phone::haptic(crate::phone::Haptic::Warning);
         self.row_menu = None;
         self.doc_menu = false;
         self.doc_sub = None;
         // A document with children goes with them, folder and all.
-        self.confirm = Some(Confirm::Delete { ids: vec![self.row_of(id)], batch: false });
+        self.confirm_delete(vec![self.row_of(id)], false, cx);
+    }
+
+    pub(crate) fn confirm_delete(&mut self, ids: Vec<String>, batch: bool, cx: &mut Context<Self>) {
+        let tree = crate::tree::Tree::new(&self.entries);
+        let tables: Vec<String> = tree.outermost(&ids).iter().flat_map(|id| tree.subtree(id))
+            .filter(|id| self.store.kind(id) == crate::store::DocKind::Table).collect();
+        self.delete_check_task = None;
+        self.confirm = Some(Confirm::Delete { ids, batch, embeds: tables.is_empty().then_some(0) });
         cx.notify();
+        if tables.is_empty() { return }
+        let mut stores = vec![];
+        self.store.each(|s| {
+            if tables.iter().any(|id| s.has(id)) { stores.push(s.tree_writer()); }
+        });
+        let task = cx.background_executor().spawn(async move {
+            let mut pages = std::collections::HashSet::new();
+            for store in stores { pages.extend(store.table_embed_pages(&tables)); }
+            pages.len()
+        });
+        self.delete_check_task = Some(cx.spawn(async move |this, cx| {
+            let count = task.await;
+            let _ = this.update(cx, |w, cx| {
+                if let Some(Confirm::Delete { embeds, .. }) = &mut w.confirm {
+                    *embeds = Some(count);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Move documents to the trash; if the open one goes, open the next.
@@ -2261,7 +2348,8 @@ impl Workspace {
     pub(crate) fn sync_links(&mut self, cx: &mut Context<Self>) {
         let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) else { return };
         // A file in two nested top-level folders is offered once, as the open document's top-level folder has it.
-        let twins = self.store.twins(&self.entries, &self.store.top_of(&id).unwrap_or_default());
+        let top = self.store.top_of(&id).unwrap_or_default();
+        let twins = self.store.twins(&self.entries, &top);
         let docs = self
             .entries
             .iter()
@@ -2269,7 +2357,7 @@ impl Workspace {
             // A folder with a 正文 is mentioned as that document (#357).
             .filter(|(e, twin)| e.note.is_none() && !**twin)
             .map(|(e, _)| e)
-            .map(|e| crate::editor::links::DocRef { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), folder: e.meta.folder.is_some(), glyph: e.meta.named_by_file().then(|| crate::search::file_glyph(&e.meta)), modified: e.meta.modified, opened: e.meta.opened, aliases: e.aliases.clone(), path: crate::entries::path_line(&self.entries.folder_path(&e.id)), top: crate::shared_store::top_of_row(&e.id).is_some() || (e.meta.parent.is_none() && e.meta.folder.is_some()) })
+            .map(|e| crate::editor::links::DocRef { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), folder: e.meta.folder.is_some(), glyph: e.meta.named_by_file().then(|| crate::search::file_glyph(&e.meta)), modified: e.meta.modified, opened: e.meta.opened, aliases: e.aliases.clone(), path: crate::entries::path_line(&self.entries.folder_path(&e.id)), top: crate::shared_store::top_of_row(&e.id).is_some() || (e.meta.parent.is_none() && e.meta.folder.is_some()), table: e.top == top && !e.meta.local() && e.meta.kind == crate::store::DocKind::Table })
             .collect();
         let backlinks = self
             .entries
@@ -2285,7 +2373,11 @@ impl Workspace {
             crate::tree::Tree::with_overrides(&self.entries, Some(self.folder_page.order()), Some(self.folder_page.overrides())).doc_children(&id).iter().map(|e| crate::tree::child_ref(e)).collect()
         } else { vec![] };
         let hidden = self.entries.iter().find(|e| e.id == id).is_some_and(|e| e.meta.refs_hidden);
-        ed.update(cx, |e, cx| e.set_links(id, docs, backlinks, children, hidden, cx));
+        let can_have_children = self.store.can_have_children(&id);
+        ed.update(cx, |e, cx| {
+            e.set_links(id, docs, backlinks, children, hidden, cx);
+            e.links.can_have_children = can_have_children;
+        });
     }
 
     /// A 反向引用 line: open that document at its `ordinal`th block.

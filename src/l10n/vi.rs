@@ -1,6 +1,16 @@
 //! Tiếng Việt. Keys are the Chinese strings in the source (see `l10n`).
 //! `python3 tools/l10n/keys.py --missing vi` lists what is left to translate.
 pub(super) const STRINGS: &[(&str, &str)] = &[
+    ("引用已有数据库…", "Tham chiếu cơ sở dữ liệu hiện có…"),
+    ("搜索数据库", "Tìm cơ sở dữ liệu"),
+    ("更换数据源…", "Đổi nguồn dữ liệu…"),
+    ("打开数据表", "Mở bảng dữ liệu"),
+    ("转为行内视图", "Chuyển thành chế độ xem nội tuyến"),
+    ("转为链接", "Chuyển thành liên kết"),
+    ("数据库在回收站", "Cơ sở dữ liệu nằm trong thùng rác"),
+    ("找不到数据库", "Không tìm thấy cơ sở dữ liệu"),
+    ("还有 {} 个页面引用要删除的数据表。", "Có {} trang tham chiếu đến các bảng dữ liệu sắp xóa."),
+    ("无法在侧栏中显示数据库：{}", "Không thể hiện cơ sở dữ liệu trong thanh bên: {}"),
     ("关于 Quiet", "Giới thiệu về Quiet"),
     ("检查更新…", "Kiểm tra cập nhật…"),
     ("设置…", "Cài đặt…"),
