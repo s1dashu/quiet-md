@@ -316,11 +316,79 @@ impl Workspace {
         // Not in a phone's drawer: folders aren't added there.
         let add = (!self.drawer(window) && !crate::cloud::sync_first()).then(|| crate::ui::header_icon("section-add", "folder-plus").tip(if cfg!(target_family = "wasm") { crate::settings::tr("新建文件夹", "New Folder") } else { crate::settings::tr("添加文件夹", "Add Folder") }, Some(crate::shortcuts::hint("workspace::OpenFolder", "⌘ + ⇧ + O")))
             .on_click(cx.listener(|w, _: &ClickEvent, window, cx| w.open_folder_dialog(window, cx))));
-        // 排序 has no button here: the top-level folders follow the folder pages' 显示 › 排序 (one setting).
-        let header = self.sidebar_header(add, cx);
+        let desktop = !self.drawer(window) && !crate::cloud::web_client() && !crate::cloud::sync_first();
+        let browsing = desktop && self.browse_open && self.batch.is_none();
+        let browse = (desktop && self.batch.is_none()).then(|| {
+            let tip = if browsing { crate::settings::tr("返回文档树", "Back to document tree") } else { crate::settings::tr("标签", "Tags") };
+            div().id("browse-toggle").size(px(crate::app::HEADER_ACTIONS_H)).flex().items_center().justify_center()
+                .no_drag().cursor_control().rounded(px(ROW_R)).hover(|s| s.bg(Theme::sidebar_hover())).tip(tip, None)
+                .child(icon("view-list", 16., if browsing { Theme::link() } else { Theme::icon() }))
+                .on_click(cx.listener(|w, _, window, cx| {
+                    w.browse_open = !w.browse_open;
+                    if w.browse_open { w.browse.show_tree(); }
+                    window.focus(&w.focus, cx);
+                    cx.notify();
+                }))
+        });
+        let actions = add.map(|add| div().flex().items_center().gap(px(crate::app::HEADER_ACTIONS_GAP)).child(add).children(browse));
+        let header = self.sidebar_header(actions, cx);
 
-        let nav = div().flex_none();
+        // The footer holds one row: 设置 (存储管理 and 回收站 live in 设置).
+        // The 批量操作 toolbar: ghost icon buttons.
+        let footer_btn = |id: &'static str, name: &'static str, tip: &'static str, enabled: bool, on: bool| {
+            Button::ghost(id).w(px(36.)).h(px(32.)).icon(if on { format!("{name}-filled") } else { name.to_string() }).selected(on).disabled(!enabled).tip(tip, None)
+        };
+        let some = self.batch.as_ref().is_some_and(|b| !b.is_empty());
+        // The web client and iOS: who is signed in, shadcn's NavUser, 设置 in its menu (`account_row`).
+        let nav_user = crate::cloud::web_client() || crate::cloud::sync_first();
+        // 设置; in 设置 the same row reads 返回 (`settings.rs`), so one spot toggles.
+        let footer = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            // A phone's drawer has 设置 over who is signed in too: one tap rather than two through the menu
+            // (#624). The two are rows of one list, as close as the tree's, down by the screen's end.
+            .when(self.batch.is_none() && cfg!(mobile), |d| {
+                d.child(div().pt(px(6.)).pb(px(footer_pad(f32::from(window.insets().safe_area.bottom)))).px(px(SB_X)).flex().flex_col().gap(px(ROW_GAP))
+                    .child(footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
+                        .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))))
+                    .child(self.account_row(cx)))
+                    .children(self.account_menu(cx))
+            })
+            .when(self.batch.is_none() && !nav_user, |d| {
+                d.child(footer_slot(
+                    footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
+                        .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))),
+                ))
+            })
+            // The web client: who is signed in (设置 is in their menu), or 登录.
+            .when(self.batch.is_none() && nav_user && !cfg!(mobile), |d| d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx)))
+            // 批量操作 toolbar: 创建副本 | 移动到 | 删除, minus the cloud ones.
+            .when(self.batch.is_some(), |d| {
+                d.child(
+                    div().h(px(46.)).mx(px(SB_X + 6. + 10. - 18.)).flex().items_center().gap(px(4.))
+                        .child(footer_btn("bt-copy", "copy", crate::settings::text("创建副本"), some, false).on_click(cx.listener(|w, _, window, cx| w.batch_copy(window, cx))))
+                        .child(footer_btn("bt-move", "folder-input", crate::settings::text("移动到"), some, false).on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx))))
+                        .child(footer_btn("bt-delete", "bin", crate::settings::text("删除"), some, false).on_click(cx.listener(|w, _, _, cx| w.ask_batch_delete(cx)))),
+                )
+            });
 
+        div()
+            .w(px(self.sidebar_w(window)))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .when(browsing, |d| d.child(self.render_browse(window, cx)))
+            .when(!browsing, |d| self.sidebar_tree(d, window, cx))
+            // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
+            .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
+            .child(footer)
+            .into_any_element()
+    }
+
+    fn sidebar_tree(&mut self, pane: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         // 置顶 and 我的文档's heading stand still above the list, as 我的文档's own header (the
         // maintainer, 2026-11-25): the rows scroll under it, and so does the scrollbar's track.
         let mut fixed = div().flex_none().flex().flex_col().px(px(SB_X));
@@ -370,60 +438,7 @@ impl Workspace {
         if load.loading() { list = div().flex().flex_col().px(px(SB_X)).pb(px(8.)).child(crate::loading::sidebar_rows(load, crate::loading::t(cx))); }
         // The sidebar sits on the window's glass: nothing can cover the rows, so they fade in as the grey ones fade out.
         else if load.moving() { list = div().relative().child(list.opacity(1. - load.cover())).child(crate::loading::sidebar_rows(load, crate::loading::t(cx)).absolute().top_0().left(px(SB_X)).right(px(SB_X))); }
-        // The footer holds one row: 设置 (存储管理 and 回收站 live in 设置).
-        // The 批量操作 toolbar: ghost icon buttons.
-        let footer_btn = |id: &'static str, name: &'static str, tip: &'static str, enabled: bool, on: bool| {
-            Button::ghost(id).w(px(36.)).h(px(32.)).icon(if on { format!("{name}-filled") } else { name.to_string() }).selected(on).disabled(!enabled).tip(tip, None)
-        };
-        let some = self.batch.as_ref().is_some_and(|b| !b.is_empty());
-        // The web client and iOS: who is signed in, shadcn's NavUser, 设置 in its menu (`account_row`).
-        let nav_user = crate::cloud::web_client() || crate::cloud::sync_first();
-        // 设置; in 设置 the same row reads 返回 (`settings.rs`), so one spot toggles.
-        let footer = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            // A phone's drawer has 设置 over who is signed in too: one tap rather than two through the menu
-            // (#624). The two are rows of one list, as close as the tree's, down by the screen's end.
-            .when(self.batch.is_none() && cfg!(mobile), |d| {
-                d.child(div().pt(px(6.)).pb(px(footer_pad(f32::from(window.insets().safe_area.bottom)))).px(px(SB_X)).flex().flex_col().gap(px(ROW_GAP))
-                    .child(footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
-                        .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))))
-                    .child(self.account_row(cx)))
-                    .children(self.account_menu(cx))
-            })
-            .when(self.batch.is_none() && !nav_user, |d| {
-                d.child(footer_slot(
-                    footer_row("ft-settings", "settings-gear", crate::settings::tr("设置", "Settings"))
-                        .on_click(cx.listener(|w, _, _, cx| w.show_view(View::Settings, cx))),
-                ))
-            })
-            // The web client: who is signed in (设置 is in their menu), or 登录.
-            .when(self.batch.is_none() && nav_user && !cfg!(mobile), |d| d.child(footer_slot(self.account_row(cx))).children(self.account_menu(cx)))
-            // 批量操作 toolbar: 创建副本 | 移动到 | 删除, minus the cloud ones.
-            .when(self.batch.is_some(), |d| {
-                d.child(
-                    div().h(px(46.)).mx(px(SB_X + 6. + 10. - 18.)).flex().items_center().gap(px(4.))
-                        .child(footer_btn("bt-copy", "copy", crate::settings::text("创建副本"), some, false).on_click(cx.listener(|w, _, window, cx| w.batch_copy(window, cx))))
-                        .child(footer_btn("bt-move", "folder-input", crate::settings::text("移动到"), some, false).on_click(cx.listener(|w, _, window, cx| w.batch_move(window, cx))))
-                        .child(footer_btn("bt-delete", "bin", crate::settings::text("删除"), some, false).on_click(cx.listener(|w, _, _, cx| w.ask_batch_delete(cx)))),
-                )
-            });
-
-        div()
-            .w(px(self.sidebar_w(window)))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .child(nav)
-            .child(fixed)
-            .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx))
-            // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
-            .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
-            .child(footer)
-            .into_any_element()
+        pane.child(fixed).child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.list_scroll, 0.)), cx))
     }
 
     /// Width handle: a 15px hit strip straddling the sidebar edge (6px inside,

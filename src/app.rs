@@ -573,6 +573,8 @@ pub struct Workspace {
     /// 命名版本: the row's name being typed.
     pub version_rename: Option<crate::history::VersionRename>,
     pub(crate) synced_note_generation: u64,
+    pub(crate) browse: crate::browse::Browse,
+    pub(crate) browse_open: bool,
     pub list_scroll: ScrollHandle,
     pub search_scroll: ScrollHandle,
     /// Lowercased titles and bodies and the last query's hits, see [`crate::search::SearchCache`].
@@ -939,6 +941,8 @@ impl Workspace {
             preview: None,
             version_rename: None,
             synced_note_generation: 0,
+            browse: Default::default(),
+            browse_open: false,
             list_scroll: ScrollHandle::new(),
             search_scroll: ScrollHandle::new(),
             search_cache: Default::default(),

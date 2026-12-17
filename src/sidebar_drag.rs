@@ -191,6 +191,7 @@ pub(crate) struct Drag {
     original_index: usize,
     original_depth: usize,
     hover: Option<(String, Instant)>,
+    link_caret: Option<Bounds<Pixels>>,
     ghost: Spring,
     lift: Fade,
 }
@@ -321,7 +322,7 @@ impl Workspace {
             id: id.to_string(), start: at, at, offset: at - origin, started: false,
             excluded: crate::tree::Tree::new(&self.entries).subtree(id).into_iter().collect(),
             index, depth: rows[index].depth, initial_depth: rows[index].depth, parent: rows[index].entry.meta.parent.clone(),
-            original_index: index, original_depth: rows[index].depth, hover: None,
+            original_index: index, original_depth: rows[index].depth, hover: None, link_caret: None,
             ghost: Spring::new([f32::from(origin.x), f32::from(origin.y), s.p[2]]), lift: Fade::new(0., 520., 24.),
         });
         cx.notify();
@@ -339,12 +340,30 @@ impl Workspace {
         // out of the list, over the pages: where it would open there (tabs.rs)
         let out = self.folder_drag.active.as_ref().filter(|d| d.started && crate::shared_store::top_of_row(&d.id).is_none() && !self.list_scroll.bounds().contains(&at));
         self.tabs.doc_drop = if out.is_some() { self.doc_drop_at(at, false) } else { None };
+        let caret = self.folder_link_target(cx).map(|(_, _, line)| line);
+        if caret.is_some() { self.tabs.doc_drop = None; }
+        if let Some(d) = &mut self.folder_drag.active { d.link_caret = caret; }
         cx.notify();
     }
 
-    /// The button up on a lifted row: over the pages, the row's page opens there (in a tab, or split
-    /// off by a pane's edge) and the row goes back where it was; otherwise it lands in the tree.
+    fn folder_link_target(&self, cx: &App) -> Option<(&Entry, crate::editor::core::Pos, Bounds<Pixels>)> {
+        let d = self.folder_drag.active.as_ref()?;
+        if !d.started || self.list_scroll.bounds().contains(&d.at) || self.view != crate::app::View::Doc
+            || self.current.as_ref()? == &d.id || self.batch.is_some() { return None }
+        let (pos, line) = self.editor.as_ref()?.read(cx).sidebar_link_at(d.at)?;
+        let e = self.entries.iter().find(|e| e.id == d.id && e.meta.markdown && e.meta.folder.is_none() && e.note.is_none())?;
+        Some((e, pos, line))
+    }
+
+    /// A body drop uses the same inline object as @. Cancel the tree move even if the target vanished.
     fn let_go_folder_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_drag.active.as_ref().is_some_and(|d| d.link_caret.is_some()) {
+            if let Some((e, pos, _)) = self.folder_link_target(cx) && let Some(ed) = &self.editor {
+                let link = crate::model::InlineDocLink { id: e.id.clone(), title: crate::settings::display_title(&e.title).to_string() };
+                ed.update(cx, |ed, cx| ed.drop_sidebar_link(pos, link, window, cx));
+            }
+            return self.end_folder_drag(true, cx);
+        }
         let id = self.folder_drag.active.as_ref().filter(|d| d.started).map(|d| d.id.clone());
         match (self.tabs.doc_drop.take(), id) {
             (Some(at), Some(id)) => { self.end_folder_drag(true, cx); self.open_dropped(vec![id], at, window, cx); }
@@ -1077,10 +1096,10 @@ impl Workspace {
                 if ev.pressed_button != Some(MouseButton::Left) { w.end_folder_drag(true, cx); return; }
                 w.move_folder_drag(ev.position, window, cx);
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| {
+            .on_mouse_up(MouseButton::Left, cx.listener(|w, ev: &MouseUpEvent, window, cx| {
                 let click = w.folder_drag.active.as_ref().filter(|d| !d.started).map(|d| d.id.clone());
                 if let Some(id) = click { w.folder_drag.active = None; w.sidebar_click(&id, window, cx); }
-                else { w.let_go_folder_drag(window, cx); }
+                else { w.move_folder_drag(ev.position, window, cx); w.let_go_folder_drag(window, cx); }
             }))
             .children(self.render_doc_drop(false, window));
         if d.started && let Some(e) = self.entries.iter().find(|e| e.id == d.id) {
@@ -1094,6 +1113,9 @@ impl Workspace {
                 .when(inside > 0, |g| g.child(div().flex_none().h(px(18.)).min_w(px(18.)).px(px(5.)).rounded(px(9.)).flex().items_center().justify_center()
                     .bg(Theme::sidebar_drop_slot()).text_size(px(11.)).text_color(Theme::sidebar_text()).font_weight(FontWeight::MEDIUM)
                     .opacity(d.lift.unit()).child(inside.to_string()))));
+        }
+        if let Some(b) = d.link_caret {
+            layer = layer.child(div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).bg(Theme::primary()));
         }
         Some(deferred(layer.children(self.render_doc_drop(true, window))).with_priority(5).into_any_element())
     }

@@ -171,6 +171,7 @@ Whiteboard and history modules in core:
 | `folder_page.rs` (with `folder_header.rs`, `thumb_style.rs`, `thumb_text.rs`) / `folder_card.rs` / `trash.rs` | A folder's page (header, cards or list, thumbnails), its folder cards and dragging into them, and the trash |
 | `masonry/` | A folder page's 瀑布流: the folder's pictures (listed off the main thread, `scan.rs`) and pages in columns by each card's shape (`layout.rs`), only the cards near the view built, each riding a spring to its place; subfolders as tiles or chips above; the picture viewer that grows out of a card and back (`viewer.rs`). Each folder's view and settings are this computer's (`folder-views.json` in the settings folder) |
 | `templates.rs` | 新建 › 从模板新建 (the 新建 menu's submenu, the templates of the parent's top-level folder) and 存为模板 in the More and row menus |
+| `browse.rs` / `browse_index.rs` | Optional desktop sidebar browser. Read-only tag tree over `Entries`, independent of document tree selection and scrolling. No file enumeration or new on-disk index. |
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |
 | `theme.rs` | `craft` scale, semantic `Theme::*` colors, named display colors, type scale and note panel dimensions |

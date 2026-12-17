@@ -773,6 +773,27 @@ impl Editor {
         self.drag_fx.borrow().moving
     }
 
+    /// Only a visible body text box accepts a note, never the nearest paragraph across a gap.
+    pub(crate) fn sidebar_link_at(&self, p: Point<Pixels>) -> Option<(super::core::Pos, Bounds<Pixels>)> {
+        if !self.markdown || self.read_only || self.marked.is_some() || !self.list.viewport_bounds().contains(&p) { return None }
+        let cache = self.cache.borrow();
+        let (&id, layout) = cache.iter().find(|(_, l)| l.bounds.contains(&p))?;
+        if id == super::core::TITLE || self.core.is_code(id) { return None }
+        let (offset, end) = layout.caret_for(p);
+        if !self.core.text_of(id)?.text.is_char_boundary(offset) { return None }
+        let origin = if end { layout.position_at_row_end(offset) } else { layout.position_for(offset) };
+        Some((super::core::Pos::new(id, offset), Bounds::new(origin, size(px(2.), layout.line_height))))
+    }
+
+    pub(crate) fn drop_sidebar_link(&mut self, pos: super::core::Pos, link: InlineDocLink, window: &mut Window, cx: &mut Context<Self>) {
+        self.core.clear_block_sel();
+        self.set_caret(pos, false);
+        if self.core.insert_doc_link(&link).is_some() {
+            self.close_menu_focus(window, cx);
+            self.changed(window, cx);
+        }
+    }
+
     /// Where dropped files land: the block-drag drop under `p` (target,
     /// place and the 2px line).
     pub(super) fn file_drop_at(&self, p: Point<Pixels>) -> Option<(BlockId, DropPlace, Bounds<Pixels>)> {

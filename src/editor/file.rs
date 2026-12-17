@@ -362,6 +362,54 @@ pub fn quick_look(p: &Path) {
     });
 }
 
+/// Reserve the destination before streaming: a concurrent drop (or a dangling symlink) must
+/// never turn a name collision into an overwrite. Undo removes the link, not redo's file.
+fn copy_drop(p: &Path, dir: &Path) -> std::io::Result<PathBuf> {
+    use fdl_core::vfs as fs;
+    use std::io::{Error, ErrorKind};
+    let mut src = fs::File::open(p)?;
+    match fs::create_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && dir.fs_symlink_metadata()?.is_dir() => {}
+        r => r?,
+    }
+    let stem = p.file_stem().ok_or(ErrorKind::InvalidInput)?;
+    for n in 1..=10000 {
+        let mut name = stem.to_owned();
+        if n > 1 { name.push(format!(" ({n})")); }
+        if let Some(ext) = p.extension() { name.push("."); name.push(ext); }
+        let path = dir.join(name);
+        let mut out = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            r => r?,
+        };
+        if let Err(e) = std::io::copy(&mut src, &mut out).and_then(|_| fs::sync_all(&out)) {
+            drop(out);
+            let _ = fs::remove_file(&path);
+            return Err(e)
+        }
+        return Ok(path)
+    }
+    Err(Error::from(ErrorKind::AlreadyExists))
+}
+
+fn drop_link(p: &Path, dir: &Path, roots: &[PathBuf], reference: bool) -> std::io::Result<Block> {
+    use std::io::ErrorKind::InvalidInput;
+    let name = p.file_name().and_then(|s| s.to_str()).filter(|s| !s.chars().any(char::is_control)).ok_or(InvalidInput)?;
+    if !p.fs_is_file() || !p.fs_is_absolute() { return Err(InvalidInput.into()) }
+    let note = crate::local_files::is_markdown_path(p) && roots.iter().any(|root| p.starts_with(root));
+    let dest = if note || reference { p.to_owned() } else { copy_drop(p, &dir.join("assets"))? };
+    let link = if (!reference || note) && dir.components().next() == dest.components().next() {
+        let slash = |s: &str| if cfg!(windows) { s.replace('\\', "/") } else { s.to_string() };
+        let rel = crate::store::relative(&slash(dir.to_str().ok_or(InvalidInput)?), &slash(dest.to_str().ok_or(InvalidInput)?));
+        let rel = rel.replace('%', "%25").replace('#', "%23").replace('?', "%3F").replace(':', "%3A").replace('\\', "%5C")
+            .replace(' ', "%20").replace('(', "%28").replace(')', "%29").replace('<', "%3C").replace('>', "%3E");
+        if rel.starts_with("www.") { format!("./{rel}") } else { rel }
+    } else { crate::external_link::file_url(&dest) };
+    let mut text = RichText::default();
+    text.push(name, Marks { link: Some(link), ..Default::default() });
+    Ok(Block::new(BlockKind::Text, text))
+}
+
 /// A new attachment for `p`, copied into `assets/files/<uuid>/<name>`.
 fn file_block_from_path(p: &Path) -> Option<Block> {
     let name = p.file_name()?.to_string_lossy().to_string();
@@ -1044,6 +1092,43 @@ impl Editor {
 
     // ---- inserting
 
+    /// Keep mixed Finder drops in order and insert the whole batch in one undo step.
+    pub(super) fn drop_markdown_files(&mut self, paths: Vec<PathBuf>, target: Option<(BlockId, DropPlace)>, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let failed = crate::settings::tr("无法插入文件", "Could not insert file");
+        let Some(ws) = window.root::<crate::app::Workspace>().flatten() else { return self.toast(failed, cx) };
+        let store = ws.read(cx).store.clone();
+        let doc_id = self.doc_id.clone();
+        let Some(dir) = store.file_path(&doc_id).and_then(|p| p.parent().map(Path::to_owned)) else { return self.toast(failed, cx) };
+        if self.read_only || !self.markdown { return self.toast(failed, cx) }
+        let roots = store.top_dirs();
+        let assets = Store::assets_dir();
+        let task = cx.background_executor().spawn(async move {
+            let mut blocks = Vec::new();
+            let mut error = None;
+            for p in paths {
+                let result = if super::image::is_image_name(&p) {
+                    super::image::image_block_from_file_in(&assets, &p).map_err(str::to_owned)
+                } else { drop_link(&p, &dir, &roots, reference).map_err(|e| e.to_string()) };
+                match result {
+                    Ok(b) => blocks.push(b),
+                    Err(e) => error = Some(format!("{failed}: {} ({e})", p.file_name().unwrap_or_default().to_string_lossy())),
+                }
+            }
+            (dir, blocks, error)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (dir, blocks, error) = task.await;
+            let _ = this.update_in(cx, |e, window, cx| {
+                if e.doc_id != doc_id || e.read_only || !e.markdown || store.file_path(&doc_id).is_none_or(|p| p.parent() != Some(dir.as_path())) {
+                    return e.toast(failed, cx)
+                }
+                if let Some(msg) = error { e.toast(&msg, cx); }
+                let target = target.filter(|(id, _)| e.core.path(*id).is_some()).or_else(|| e.caret_drop());
+                e.insert_drop_blocks(blocks, target, None, window, cx);
+            });
+        }).detach();
+    }
+
     /// 视频或文件: the picked files become attachments at the caret.
     pub(super) fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = crate::devtools::take_pick();
@@ -1216,6 +1301,52 @@ mod player {
 #[cfg(test)]
 mod tests {
     use super::{Kind, clock, format_size, kind_of, previewable};
+
+    #[test]
+    fn markdown_drop_copies_without_overwrite_and_undoes_together() {
+        use fdl_core::vfs as fs;
+        use crate::editor::core::{Core, DropPlace};
+        let root = fs::TestDir::new("quiet-drop");
+        let dir = root.join("notes");
+        fs::create_dir(&dir).unwrap();
+        let src = root.join("报告 #1%.pdf");
+        fs::write(&src, b"first").unwrap();
+        let first = super::drop_link(&src, &dir, &[], false).unwrap();
+        fs::write(&src, b"second").unwrap();
+        let second = super::drop_link(&src, &dir, &[], false).unwrap();
+        assert_eq!(fs::read(dir.join("assets/报告 #1%.pdf")).unwrap(), b"first");
+        assert_eq!(fs::read(dir.join("assets/报告 #1% (2).pdf")).unwrap(), b"second");
+        let mut core = Core::new(Default::default());
+        core.markdown = true;
+        let target = core.doc.blocks[0].id;
+        core.insert_blocks_at(vec![first, second], target, DropPlace::After);
+        let md = crate::markdown::write_file(&core.doc, "", Some(&dir));
+        assert!(md.contains("(assets/报告%20%231%25.pdf)"), "{md}");
+        assert!(md.contains("(assets/报告%20%231%25%20%282%29.pdf)"), "{md}");
+        assert!(core.undo());
+        assert_eq!(core.doc.blocks.len(), 1);
+        assert!(core.redo());
+        assert_eq!(crate::markdown::write_file(&core.doc, "", Some(&dir)), md);
+    }
+
+    #[test]
+    fn markdown_drop_references_originals_and_rejects_bad_paths() {
+        use fdl_core::vfs as fs;
+        let root = fs::TestDir::new("quiet-drop");
+        let dir = root.join("notes");
+        fs::create_dir(&dir).unwrap();
+        let src = root.join("A B.MD");
+        fs::write(&src, b"note").unwrap();
+        let note = super::drop_link(&src, &dir, &[root.to_path_buf()], false).unwrap();
+        assert_eq!(note.text.spans().next().unwrap().1.link.as_deref(), Some("../A%20B.MD"));
+        let link = super::drop_link(&src, &dir, &[], true).unwrap();
+        assert_eq!(link.text.spans().next().unwrap().1.link.as_deref().and_then(crate::markdown::file_url), Some(src.clone()));
+        assert!(super::drop_link(&dir, &dir, &[], false).is_err());
+        assert!(super::drop_link(&dir.join("missing"), &dir, &[], true).is_err());
+        fs::write(dir.join("assets"), b"occupied").unwrap();
+        assert!(super::drop_link(&src, &dir, &[], false).is_err());
+        assert_eq!(fs::read(dir.join("assets")).unwrap(), b"occupied");
+    }
 
     #[test]
     fn sizes_and_kinds() {

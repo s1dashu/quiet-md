@@ -42,7 +42,7 @@ pub(super) const PICKABLE: [&str; 7] = ["jpeg", "jpg", "png", "gif", "webp", "bm
 fn is_svg_ext(ext: &str) -> bool { matches!(ext, "svg" | "svg+xml") }
 
 /// A file a picture block can be made of, by its extension.
-fn is_image_name(p: &Path) -> bool {
+pub(super) fn is_image_name(p: &Path) -> bool {
     p.extension().and_then(|s| s.to_str()).is_some_and(|e| takes(&e.to_ascii_lowercase()))
 }
 
@@ -2801,6 +2801,25 @@ impl Editor {
         let drop = self.img.file_drop.take();
         let side = drop.and_then(|d| d.3);
         let target = drop.map(|(t, p, _, _)| (t, p)).or_else(|| self.caret_drop());
+        if self.read_only { return self.read_only_toast(cx) }
+        if self.markdown && paths.iter().any(|p| !is_image_name(p)) {
+            // Finder's synthetic mouse-up has no modifiers. Read Option at release, before deferring
+            // the workspace lookup (the harness may still be updating it).
+            #[cfg(target_os = "macos")]
+            let reference = {
+                use objc::{class, msg_send, sel, sel_impl};
+                let flags: usize = unsafe { msg_send![class!(NSEvent), modifierFlags] };
+                flags & (1 << 19) != 0
+            };
+            #[cfg(not(target_os = "macos"))]
+            let reference = window.modifiers().alt;
+            let paths = paths.to_vec();
+            cx.notify();
+            let doc_id = self.doc_id.clone();
+            return cx.defer_in(window, move |e, window, cx| {
+                if e.doc_id == doc_id { e.drop_markdown_files(paths, target, reference, window, cx); }
+            });
+        }
         self.insert_files(paths, target, side, window, cx);
     }
 
@@ -2876,6 +2895,10 @@ impl Editor {
             let after = blocks.last().map(|b| (b.id, DropPlace::After)).or(target);
             self.import_files(others.into_iter().cloned().collect(), after, window, cx);
         }
+        self.insert_drop_blocks(blocks, target, side, window, cx);
+    }
+
+    pub(super) fn insert_drop_blocks(&mut self, mut blocks: Vec<Block>, target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
         for b in &mut blocks { self.size_new_image(b) }
         let Some(last) = blocks.last().map(|b| b.id) else { return cx.notify() };
         let beside = match (target, side) {

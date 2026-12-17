@@ -75,6 +75,8 @@ Boards are a whiteboard ported from Excalidraw: shapes, arrows that stay attache
 
 The sidebar groups your top-level folders. Open one and its page shows subfolders as stacks of their pages, and the list view sorts by any column. Add any folder on your computer with **Add Folder** and it is used where it is. Hold a note over a folder and it opens for you; folders go inside folders, pages and folders move between top-level folders, and every move can be undone. Pin notes to the top of the sidebar, search every title and line from the search icon or `⌘ J`, and find and replace within a note, with regular expressions if you like. Deleted notes wait in the Trash for as many days as you choose. A Markdown file opened on its own is edited in its own window, right where it is.
 
+On desktop, the list button at the top of the sidebar switches directly to the **tag tree**. Search part of a tag path, then choose a row to see its notes, newest edits first. Switch between compact titles and summaries. **Property tags only** filters this view without changing any file. Click the list button again to return to the document tree.
+
 ### Bring your notes
 
 Import from Another App… (in the File menu) finds your Obsidian, Logseq, iA Writer and Typora libraries and SiYuan workspaces on this computer and copies them in, leaving the originals alone. Obsidian `[[wikilinks]]` keep working: click one to open the note it points to. Later, drag Markdown files and folders onto a folder's page or straight into a sidebar folder. Notes go out again as Markdown or PDF, or straight to the printer.
