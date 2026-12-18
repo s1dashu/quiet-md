@@ -1,30 +1,33 @@
-//! The tooltip (shadcn's, with an arrow): what a control says when hovered, and its keys.
+//! The tooltip (shadcn's, with an arrow): what a control says when hovered or reached with Tab, and
+//! its keys. GPUI Kit's `TooltipOverlay` (gpui-base, Base UI's `Tooltip`) shows it, one at a time in
+//! each window, in a layer of the window's root (`TipLayer`, a `Root` plugin), placed by its
+//! positioner (the preferred side, flipped where there is no room, kept inside the window); Quiet
+//! draws the bubble, its arrow at the trigger.
 
 use crate::theme::self;
 use super::ui_text::ui_text;
 use gpui::*;
-use std::rc::Rc;
+use gpui_base::{Placement, Root, RootPlugin, TooltipDefaults, TooltipOverlay, TooltipRequest};
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
 
-/// Tooltip bubble: shadcn's tooltip (`tip_bg`) with an arrow.
-pub struct Tooltip {
-    /// One or more lines.
-    label: SharedString,
-    /// Window bounds of the trigger, when it was registered through [`TipExt::tip`].
-    anchor: Option<Bounds<Pixels>>,
-    /// Where GPUI anchors the tooltip root (mouse + 1 at show time).
-    origin: Point<Pixels>,
-    side: TipSide,
-}
+/// The bubble: shadcn's tooltip (`tip_bg`) with an arrow at the trigger `anchor`.
+struct Bubble { label: SharedString, anchor: Bounds<Pixels> }
 
 #[cfg(test)]
 thread_local! {
     /// Where the last bubble was painted (the behaviour contracts' tooltip driver, `design::contract`).
-    pub(crate) static TIP_AT: std::cell::Cell<Option<Bounds<Pixels>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static TIP_AT: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
 thread_local! {
     /// The trigger last pressed (its bounds), whose tooltip stays hidden until the pointer leaves it.
-    static TIP_PRESSED: std::cell::Cell<Option<Bounds<Pixels>>> = const { std::cell::Cell::new(None) };
+    static TIP_PRESSED: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+    /// The trigger whose tooltip is up, and its life: gone once the trigger is drawn no more.
+    static SHOWN: RefCell<Option<(Bounds<Pixels>, Weak<()>)>> = const { RefCell::new(None) };
+    /// The trigger whose tooltip the keyboard's ring brought up (`focus::ringed`).
+    static FOCUS_TIP: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
 }
 
 /// Preferred side: chrome shows tooltips below, document controls above,
@@ -39,8 +42,6 @@ pub enum TipSide {
 /// shadcn's `TooltipContent` `sideOffset=4` (Base UI measures it to the bubble; the 10pt arrow,
 /// `size-2.5` turned 45°, sticks out about as far, its tip at the trigger).
 pub(crate) const TIP_GAP: f32 = 4.;
-/// Base UI's `collisionPadding`: the bubble keeps this far inside the window.
-pub(crate) const TIP_EDGE: f32 = 5.;
 /// Between a line's text and its key caps (`gap-1.5`), and a key cap's height (`Kbd` h-5).
 pub(crate) const TIP_KBD_GAP: f32 = 6.;
 pub(crate) const TIP_KBD_H: f32 = 20.;
@@ -48,15 +49,14 @@ pub(crate) const TIP_KBD_H: f32 = 20.;
 /// caps after the text (shadcn's tooltip with a `Kbd`).
 pub const TIP_KEYS: char = '\u{1f}';
 pub(crate) const TIP_ARROW: f32 = 5.;
-pub(crate) const TIP_PAD: f32 = 2. * crate::design::G.tip_py;
 pub(crate) const TIP_LINE: f32 = 16.;
 /// shadcn's tooltip: `foreground` under `background` text (inverted in the dark), `rounded-md`,
 /// px-3 py-1.5, text-xs.
 pub(crate) fn tip_bg() -> Hsla { crate::design::color::foreground() }
 
-impl Render for Tooltip {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if self.label.is_empty() || self.anchor.is_some() && TIP_PRESSED.get() == self.anchor { return div().into_any_element(); }
+impl Render for Bubble {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.label.is_empty() { return div().into_any_element(); }
         let lines: Vec<SharedString> = self.label.split('\n').map(|l| SharedString::from(l.to_string())).collect();
         let g = crate::design::geo();
         // a line's text, and its shortcut's keys ("⌘ + B": ⌘, B)
@@ -75,7 +75,9 @@ impl Render for Tooltip {
             if keys.is_empty() { return div().child(ui_text(t)) }
             div().flex().items_center().gap(px(TIP_KBD_GAP)).child(ui_text(t)).child(div().flex().gap(px(4.)).children(keys.into_iter().map(cap)))
         };
+        let anchor = self.anchor;
         let bubble = div()
+            .relative()
             .pl(px(g.tip_px))
             // `has-data-[slot=kbd]:pr-1.5`
             .pr(px(if keyed { TIP_KBD_GAP } else { g.tip_px }))
@@ -89,98 +91,86 @@ impl Render for Tooltip {
             .whitespace_nowrap()
             .flex()
             .flex_col()
-            .children(lines.iter().map(row));
+            .children(lines.iter().map(row))
+            // the arrow at the trigger, on whichever side the positioner put the bubble
+            .child(canvas(|_, _, _| {}, move |b, _, window, _| arrow(b, anchor, window)).absolute().inset_0());
         #[cfg(test)]
-        let bubble = bubble.relative().child(canvas(|b, _, _| TIP_AT.set(Some(b)), |_, _, _, _| {}).absolute().inset_0());
+        let bubble = bubble.child(canvas(|b, _, _| TIP_AT.set(Some(b)), |_, _, _, _| {}).absolute().inset_0());
         // `.cn-tooltip-content`: fades in over 150ms, 8 in from the trigger's side (`design::motion`)
-        let enter = |el: Div, side| crate::design::motion::Enter::new("tip-enter", el, crate::design::motion::TIP).side(side).into_any_element();
-        let Some(anchor) = self.anchor else {
-            return enter(div().pl(px(8.)).pt(px(10.)).child(bubble), None);
-        };
-        // 10px from the trigger with an arrow pointing at it, on the preferred
-        // side unless it doesn't fit, and kept inside the window.
-        let mut style = window.text_style();
-        style.font_family = theme::ui_family().into();
-        let measure = |t: &SharedString, weight: FontWeight| {
-            let mut st = style.clone();
-            st.font_weight = weight;
-            let runs = ui_text(t.clone()).runs(&st);
-            window.text_system().shape_line(t.clone(), px(12.), &runs, None).width
-        };
-        let text_w = lines
-            .iter()
-            .map(|l| {
-                let (t, keys) = split(l);
-                if keys.is_empty() { return measure(&t, FontWeight::NORMAL) }
-                let caps = keys.iter().map(|k| (measure(k, FontWeight::MEDIUM) + px(8.)).max(px(TIP_KBD_H))).fold(px(0.), |a, b| a + b);
-                measure(&t, FontWeight::NORMAL) + px(TIP_KBD_GAP) + caps + px(4. * (keys.len() - 1) as f32)
-            })
-            .fold(px(0.), |a, b| a.max(b));
-        let w = text_w + px(g.tip_px + if keyed { TIP_KBD_GAP } else { g.tip_px });
-        let h = px(TIP_PAD + lines.iter().map(|l| if l.contains(TIP_KEYS) { TIP_KBD_H } else { TIP_LINE }).sum::<f32>());
-        let vp = window.viewport_size();
-        let (gap, edge) = (px(TIP_GAP), px(TIP_EDGE));
-        let s = px(TIP_ARROW);
-        // (bubble origin, arrow base centre, arrow direction)
-        use crate::design::motion::Side;
-        let (x, y, at, arrow): (Pixels, Pixels, Side, Box<dyn Fn(&mut PathBuilder)>) = if self.side == TipSide::Right
-            && (anchor.right() + gap + w <= vp.width - edge || anchor.left() - gap - w < edge)
-        {
-            let x = anchor.right() + gap;
-            let cy = anchor.center().y;
-            let y = (cy - h / 2.).min(vp.height - h - edge).max(edge);
-            let tip_y = cy.max(y + px(10.)).min(y + h - px(10.));
-            (x, y, Side::Right, Box::new(move |p: &mut PathBuilder| {
-                p.move_to(point(x, tip_y - s));
-                p.line_to(point(x - s * 0.88, tip_y - px(0.8)));
-                p.line_to(point(x - s * 0.88, tip_y + px(0.8)));
-                p.line_to(point(x, tip_y + s));
-            }))
-        } else if self.side == TipSide::Right {
-            let x = anchor.left() - gap - w;
-            let cy = anchor.center().y;
-            let y = (cy - h / 2.).min(vp.height - h - edge).max(edge);
-            let tip_y = cy.max(y + px(10.)).min(y + h - px(10.));
-            let bx = x + w;
-            (x, y, Side::Left, Box::new(move |p: &mut PathBuilder| {
-                p.move_to(point(bx, tip_y - s));
-                p.line_to(point(bx + s * 0.88, tip_y - px(0.8)));
-                p.line_to(point(bx + s * 0.88, tip_y + px(0.8)));
-                p.line_to(point(bx, tip_y + s));
-            }))
-        } else {
-            let cx = anchor.center().x;
-            let x = (cx - w / 2.).min(vp.width - w - edge).max(edge);
-            let fits_below = anchor.bottom() + gap + h <= vp.height - edge;
-            let fits_above = anchor.top() - gap - h >= edge;
-            let below = if self.side == TipSide::Above { !fits_above } else { fits_below };
-            let y = if below { anchor.bottom() + gap } else { anchor.top() - gap - h };
-            let tip_x = cx.max(x + px(10.)).min(x + w - px(10.));
-            let (base, apex) = if below { (y, y - s) } else { (y + h, y + h + s) };
-            (x, y, if below { Side::Bottom } else { Side::Top }, Box::new(move |p: &mut PathBuilder| {
-                p.move_to(point(tip_x - s, base));
-                p.line_to(point(tip_x - px(0.8), apex + (base - apex) * 0.12));
-                p.line_to(point(tip_x + px(0.8), apex + (base - apex) * 0.12));
-                p.line_to(point(tip_x + s, base));
-            }))
-        };
-        let o = self.origin;
-        let arrow = canvas(
-            |_, _, _| {},
-            move |_, _, window, _| {
-                let mut p = PathBuilder::fill();
-                arrow(&mut p);
-                p.close();
-                if let Ok(path) = p.build() {
-                    window.paint_path(path, tip_bg());
-                }
-            },
-        )
-        .absolute()
-        .size(px(1.));
-        enter(div().size(px(1.)).child(div().absolute().left(x - o.x).top(y - o.y).child(bubble)).child(arrow), Some(at))
+        crate::design::motion::Enter::new("tip-enter", bubble, crate::design::motion::TIP).toward(anchor.center()).into_any_element()
     }
 }
+
+/// The bubble's arrow (`size-2.5` turned 45°, its tip at the trigger): on the bubble's edge facing
+/// `anchor`, across from its middle as far as the bubble's corners let it.
+fn arrow(b: Bounds<Pixels>, anchor: Bounds<Pixels>, window: &mut Window) {
+    let s = px(TIP_ARROW);
+    let mut p = PathBuilder::fill();
+    let (below, above) = (b.top() >= anchor.bottom() - px(1.), b.bottom() <= anchor.top() + px(1.));
+    if below || above {
+        let tip_x = anchor.center().x.max(b.left() + px(10.)).min(b.right() - px(10.));
+        let (base, apex) = if below { (b.top(), b.top() - s) } else { (b.bottom(), b.bottom() + s) };
+        p.move_to(point(tip_x - s, base));
+        p.line_to(point(tip_x - px(0.8), apex + (base - apex) * 0.12));
+        p.line_to(point(tip_x + px(0.8), apex + (base - apex) * 0.12));
+        p.line_to(point(tip_x + s, base));
+    } else {
+        let tip_y = anchor.center().y.max(b.top() + px(10.)).min(b.bottom() - px(10.));
+        let (x, d) = if b.left() >= anchor.center().x { (b.left(), -1.) } else { (b.right(), 1.) };
+        p.move_to(point(x, tip_y - s));
+        p.line_to(point(x + s * 0.88 * d, tip_y - px(0.8)));
+        p.line_to(point(x + s * 0.88 * d, tip_y + px(0.8)));
+        p.line_to(point(x, tip_y + s));
+    }
+    p.close();
+    if let Ok(path) = p.build() { window.paint_path(path, tip_bg()); }
+}
+
+/// The window's tooltip layer: GPUI Kit's overlay, a plugin of the window's `Root`.
+struct TipLayer(Entity<TooltipOverlay>);
+impl Render for TipLayer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { self.0.clone() }
+}
+impl RootPlugin for TipLayer {
+    fn prepare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // its trigger is drawn no more (a click took it away); the ring going on from it is the
+        // trigger's to see (`tip_with`): the ring's place is known while the window draws
+        let gone = SHOWN.with(|s| s.borrow().as_ref().is_some_and(|(_, life)| life.upgrade().is_none()));
+        if gone { window.defer(cx, hide); }
+    }
+}
+
+/// The tooltip's timing and its layer in every window (`kit::init`): shadcn's `TooltipProvider`
+/// `delayDuration = 0`, closed as the pointer leaves (no grace), not sliding from trigger to trigger.
+pub(crate) fn install(cx: &mut App) {
+    TooltipDefaults::new().with_show_delay(Duration::ZERO).with_grace_period(Duration::ZERO).with_move_transition(false).install(cx);
+    Root::register_plugin::<TipLayer>(cx, |_, cx| TipLayer(cx.new(|_| TooltipOverlay::new())));
+}
+
+fn overlay(window: &Window, cx: &App) -> Option<Entity<TooltipOverlay>> {
+    let root = window.root::<Root>().flatten()?;
+    Some(root.read(cx).plugin::<TipLayer>()?.read(cx).0.clone())
+}
+
+/// Shows `label` for the trigger at `b`, on `side` of it.
+fn show(label: SharedString, b: Bounds<Pixels>, side: TipSide, life: Weak<()>, window: &mut Window, cx: &mut App) {
+    let Some(o) = overlay(window, cx) else { return };
+    SHOWN.with(|s| *s.borrow_mut() = Some((b, life)));
+    // one bubble for as long as it is up: the overlay builds its view every frame, and the
+    // bubble's entrance runs on the view's own state
+    let view: AnyView = cx.new(|_| Bubble { label, anchor: b }).into();
+    let placement = match side { TipSide::Below => Placement::Bottom, TipSide::Above => Placement::Top, TipSide::Right => Placement::Right };
+    let request = TooltipRequest::new(b, move |_, _| view.clone()).with_placement(placement).with_offset(px(TIP_GAP));
+    o.update(cx, |o, cx| o.request_show(request, window, cx));
+}
+
+fn hide(window: &mut Window, cx: &mut App) {
+    SHOWN.with(|s| s.borrow_mut().take());
+    FOCUS_TIP.set(None);
+    if let Some(o) = overlay(window, cx) { o.update(cx, |o, cx| o.hide(cx)); }
+}
+
+fn shown_for(b: Bounds<Pixels>) -> bool { SHOWN.with(|s| s.borrow().as_ref().is_some_and(|(at, _)| *at == b)) }
 
 /// Tooltip anchored on the element rather than the mouse.
 pub trait TipExt: Sized {
@@ -248,40 +238,47 @@ pub(crate) const CUT_TIP_LINES: usize = 12;
 
 /// A tooltip anchored on `el`, with the label `label` gives when it is about to show (none: no tooltip).
 pub(crate) fn tip_with(el: Stateful<Div>, side: TipSide, label: impl Fn(&mut Window) -> Option<SharedString> + 'static) -> Stateful<Div> {
-    {
-        let bounds = Rc::new(std::cell::Cell::new(None::<Bounds<Pixels>>));
-        let record = bounds.clone();
+    // where the trigger was painted, and its life (dropped by GPUI after a frame without it)
+    let at = Rc::new(Cell::new(None::<(Bounds<Pixels>, Weak<()>)>));
+    let (record, press, hover) = (at.clone(), at.clone(), at.clone());
+    let label = Rc::new(label);
+    let keyed = label.clone();
+    el.child(canvas(move |b, window, cx| {
+        let id = window.with_global_id("tip-trigger".into(), |id, _| id.clone());
+        let life = window.with_element_state(&id, |s: Option<Rc<()>>, _| { let s = s.unwrap_or_default(); (Rc::downgrade(&s), s) });
+        record.set(Some((b, life.clone())));
         // Radix closes a trigger's tooltip on pointerdown and keeps it closed until the pointer
-        // leaves, so a menu opened by the press isn't covered by it. GPUI only drops it on the
-        // press and shows it again on the next move: `TIP_PRESSED` holds it back until the pointer
-        // is out. The element is rebuilt every frame, so the press is kept by the trigger's bounds.
-        let press = bounds.clone();
-        let label = Rc::new(label);
-        let keyed = label.clone();
-        el.child(canvas(move |b, window, cx| {
-            record.set(Some(b));
-            if TIP_PRESSED.get() == Some(b) && !b.contains(&window.mouse_position()) { TIP_PRESSED.set(None); }
-            // the keyboard's ring on the trigger (Tab): its tooltip shows too, unless the pointer's does
-            if crate::design::focus::ringed(window) == Some(b) && !b.contains(&window.mouse_position())
-                && let Some(text) = keyed(window).filter(|t| !t.is_empty())
-            {
-                let tip = window.use_keyed_state("focus-tip", cx, |_, _| Tooltip { label: text.clone(), anchor: Some(b), origin: Point::default(), side });
-                tip.update(cx, |t, _| { t.label = text; t.anchor = Some(b); });
-                // laid out before it is handed over: `defer_draw` only prepaints and paints (as
-                // `deferred` lays its child out first); one never laid out panics there
-                let mut el = tip.into_any_element();
-                el.layout_as_root(AvailableSpace::min_size(), window, cx);
-                window.defer_draw(el, Point::default(), 30, None);
-            }
-        }, |_, _, _, _| {}).absolute().inset_0())
-            .capture_any_mouse_down(move |_, _, _| TIP_PRESSED.set(press.get()))
-            // shadcn's TooltipProvider: `delayDuration = 0`
-            .tooltip_show_delay(std::time::Duration::ZERO).tooltip(move |window, cx| {
-            let origin = window.mouse_position() + point(px(1.), px(1.));
-            let anchor = bounds.get();
-            // nothing to say: an empty bubble-less view
-            let label = label(window).unwrap_or_default();
-            cx.new(|_| Tooltip { label, anchor, origin, side }).into()
+        // leaves, so a menu opened by the press isn't covered by it.
+        if TIP_PRESSED.get() == Some(b) && !b.contains(&window.mouse_position()) { TIP_PRESSED.set(None); }
+        // the keyboard's ring on the trigger (Tab): its tooltip shows too, unless the pointer's does;
+        // the ring gone on, it goes
+        let ringed = super::focus::ringed(window) == Some(b);
+        if !ringed && FOCUS_TIP.get() == Some(b) { FOCUS_TIP.set(None); window.defer(cx, hide); }
+        if ringed && !b.contains(&window.mouse_position()) && FOCUS_TIP.get() != Some(b)
+            && let Some(text) = keyed(window).filter(|t| !t.is_empty())
+        {
+            FOCUS_TIP.set(Some(b));
+            window.defer(cx, move |window, cx| show(text, b, side, life, window, cx));
+        }
+    }, |_, _, _, _| {}).absolute().inset_0())
+        .capture_any_mouse_down(move |_, window, cx| {
+            let Some((b, _)) = press.take_bounds() else { return };
+            TIP_PRESSED.set(Some(b));
+            if shown_for(b) { hide(window, cx); }
         })
-    }
+        .on_hover(move |on, window, cx| {
+            let Some((b, life)) = hover.take_bounds() else { return };
+            // hover listeners run in reverse paint order: the next trigger may have shown its own
+            if !*on { if shown_for(b) { hide(window, cx); } return }
+            if TIP_PRESSED.get() == Some(b) { return }
+            let Some(text) = label(window).filter(|t| !t.is_empty()) else { return };
+            FOCUS_TIP.set(None);
+            show(text, b, side, life, window, cx);
+        })
+}
+
+/// The trigger's last painted bounds and life, left in place.
+trait TakeBounds { fn take_bounds(&self) -> Option<(Bounds<Pixels>, Weak<()>)>; }
+impl TakeBounds for Cell<Option<(Bounds<Pixels>, Weak<()>)>> {
+    fn take_bounds(&self) -> Option<(Bounds<Pixels>, Weak<()>)> { let v = self.take(); self.set(v.clone()); v }
 }

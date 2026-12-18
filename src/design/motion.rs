@@ -66,11 +66,14 @@ struct Born { at: Option<Instant>, side: Option<Side> }
 /// A layer coming in: `child` fades in and slides `SLIDE` in from its `side` over `dur`, counted
 /// from the first frame it is drawn under `id` (a layer drawn again under the same id doesn't come
 /// in again). It moves where it paints and takes the pointer, never its layout.
-pub struct Enter { id: ElementId, child: AnyElement, dur: Duration, side: Option<Option<Side>>, by: Option<f32>, at: Option<f32> }
+pub struct Enter { id: ElementId, child: AnyElement, dur: Duration, side: Option<Option<Side>>, toward: Option<Point<Pixels>>, by: Option<f32>, at: Option<f32> }
 impl Enter {
-    pub fn new(id: impl Into<ElementId>, child: impl IntoElement, dur: Duration) -> Self { Enter { id: id.into(), child: child.into_any_element(), dur, side: None, by: Some(SLIDE), at: None } }
+    pub fn new(id: impl Into<ElementId>, child: impl IntoElement, dur: Duration) -> Self { Enter { id: id.into(), child: child.into_any_element(), dur, side: None, toward: None, by: Some(SLIDE), at: None } }
     /// The side it is on, rather than guessed from the pointer (`side_of`); None: it only fades.
     pub fn side(mut self, s: Option<Side>) -> Self { self.side = Some(s); self }
+    /// Its side from where it is against `p` (`side_of`), not against the pointer: a tooltip's
+    /// trigger, which the keyboard may have opened it from.
+    pub fn toward(mut self, p: Point<Pixels>) -> Self { self.toward = Some(p); self }
     /// It slides its own height (or width) rather than `SLIDE` (Sonner's `translateY(100%)`).
     pub fn whole(mut self) -> Self { self.by = None; self }
     /// Its progress is the caller's (0 out, 1 in): a toast going away as its clock runs out.
@@ -85,7 +88,7 @@ impl Element for Enter {
         (self.child.request_layout(window, cx), ())
     }
     fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, b: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> f32 {
-        let mouse = window.mouse_position();
+        let mouse = self.toward.unwrap_or_else(|| window.mouse_position());
         let (want, dur) = (self.side, self.dur.as_secs_f32());
         // the executor's clock: a test's simulated time, the wall's in the app
         let now = cx.background_executor().now();

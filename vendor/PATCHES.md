@@ -2,6 +2,8 @@
 
 Quiet.md takes GPUI from its own repository, [zed-industries/gpui](https://github.com/zed-industries/gpui), at a release tag (v0.3.0). The tree in `vendor/gpui` combines that pinned upstream snapshot and an ordered local patch series. `vendor/gpui/upstream.toml` records the commit and selected crates. Numbered patches in `vendor/gpui/patches`, applied in number order, produce `vendor/gpui/crates`. The app asks for the published crates (`gpui = "=0.3.0"`, `gpui_platform`, …) and the root Cargo.toml's `[patch.crates-io]` points each at its patched copy, so the whole dependency tree holds one GPUI. Patched sites carry a `quiet.md:` comment.
 
+GPUI Kit's base, [`gpui-base`](https://crates.io/crates/gpui-base) (longbridge/gpui-component v1.0.0, Apache-2.0), is pinned in the root Cargo.toml at `=1.0.0` and taken from crates.io as it is, not vendored. It builds against GPUI 0.3.0 with these patches because 0065 keeps upstream's `TextInputConfiguration` and carries the keyboard kind beside it. Moving it to a newer release means checking that it still builds for every target and that the behaviour contracts (`src/design/contract.rs`) still pass. Its styled façade, `gpui-component`, is not used: it paints the window's root in its own theme and draws its own window frame on Linux.
+
 Vendoring the selected crates keeps the patches in the repository and avoids fetching the GPUI repository for a contributor's first build or CI run.
 
 ## Layout
