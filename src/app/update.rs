@@ -8,7 +8,7 @@ use gpui::{prelude::FluentBuilder, *};
 pub fn host() {
     let _ = HOST.set(Host {
         quit: crate::app::quit,
-        main_window: |cx| cx.active_window().or_else(|| cx.windows().first().copied()).filter(|w| w.downcast::<crate::app::Workspace>().is_some()),
+        main_window: |cx| cx.active_window().or_else(|| cx.windows().first().copied()).filter(|w| crate::app::Win::of(*w, cx).is_some()),
     });
 }
 

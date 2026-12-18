@@ -1,10 +1,10 @@
 //! The window's side of `disk_poll` (its `impl Workspace`): moved here from src/disk_poll.rs,
 //! which keeps the feature's own types and logic.
-use crate::app::Workspace;
+
 use crate::disk_watch::{Target, Watch};
 use crate::shared_store::SharedStore;
 use crate::store::FolderShape;
-use gpui::{App, AsyncApp, EntityId, WindowHandle};
+use gpui::{App, AsyncApp, EntityId};
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 use crate::disk_poll::{ChangedFolder, Changes, RUNNING, on_external_change};
 
@@ -14,10 +14,10 @@ pub fn start(cx: &mut App) {
     cx.spawn(async |cx: &mut AsyncApp| { run(cx).await; RUNNING.set(false); }).detach();
 }
 
-fn windows(cx: &App) -> Vec<WindowHandle<Workspace>> { cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).collect() }
+fn windows(cx: &App) -> Vec<crate::app::Win> { crate::app::workspaces(cx).into_iter().collect() }
 
 /// Every open top-level folder, and each window's open document's own folder (it may be outside them).
-fn targets(cx: &mut App, windows: &[WindowHandle<Workspace>]) -> Vec<Target> {
+fn targets(cx: &mut App, windows: &[crate::app::Win]) -> Vec<Target> {
     let mut t: Vec<Target> = cx.global::<SharedStore>().top_keys_dirs().into_iter().map(|(_, path)| Target { path, deep: true }).collect();
     for w in windows {
         let Ok(file) = w.read_with(cx, |w, _| w.current.as_ref().and_then(|id| w.store.file_path(id))) else { continue };

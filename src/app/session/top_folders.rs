@@ -248,7 +248,7 @@ impl Workspace {
                 self.top_renamed(key, cx);
                 // Every window shows the top-level folder by its new name.
                 let me = window.window_handle().window_id();
-                for h in cx.windows().into_iter().filter(|w| w.window_id() != me).filter_map(|w| w.downcast::<Workspace>()) {
+                for h in cx.windows().into_iter().filter(|w| w.window_id() != me).filter_map(|w| crate::app::Win::of(w, cx)).collect::<Vec<_>>().into_iter() {
                     let _ = h.update(cx, |ws, _, cx| ws.top_renamed(key, cx));
                 }
             }
@@ -457,7 +457,7 @@ pub(crate) fn follow_folder_list(cx: &mut App) {
             if store.file_task_busy() || store.loading() { retry = true; return }
             let (added, removed) = store.changed_elsewhere(&now);
             if added.is_empty() && removed.is_empty() { return }
-            let windows: Vec<WindowHandle<Workspace>> = cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).collect();
+            let windows: Vec<crate::app::Win> = crate::app::workspaces(cx).into_iter().collect();
             crate::logging::write(&format!("folders.json changed elsewhere: {} added, {} removed", added.len(), removed.len()));
             // Added first: taking one off writes the list, which must still hold them.
             let added = store.adopt_folders(added);

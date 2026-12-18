@@ -290,11 +290,11 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
     // Opened for a link that asks to stay behind (`quiet open`): no keyboard, not in front on Windows.
     if local_files::opening_behind() { options.focus = false }
     let options = devtools::parked(options, cx);
-    let open = cx.open_window(options, |window, cx| {
+    let open = app::open_workspace(options, |window, cx| {
         devtools::start(window, cx);
         selftest::start(window, cx);
         cx.new(|cx| app::Workspace::new(window, cx))
-    });
+    }, cx);
     cx.spawn(async move |_| { open.await.expect("open window"); }).detach();
 }
 
@@ -336,10 +336,10 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     else { open_main_window(scripted, None, cx) }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && crate::prefs::migrate_ask_due()
-        && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
+        && let Some(ws) = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)) {
         let _ = ws.update(cx, |w, _, cx| { w.confirm = Some(app::Confirm::Migrate(r)); cx.notify(); });
     }
-    if let Some((at, err)) = failed && let Some(ws) = cx.windows().into_iter().find_map(|w| w.downcast::<app::Workspace>()) {
+    if let Some((at, err)) = failed && let Some(ws) = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)) {
         let _ = ws.update(cx, |w, _, cx| { w.confirm = Some(app::session::top_folders::library_failed(at, &err)); cx.notify(); });
     }
     incoming.deliver(cx);
@@ -354,6 +354,8 @@ pub(crate) fn init_app(cx: &mut App) {
     // The editor and fields hide the pointer themselves while typing
     // (`pointer_hidden`); GPUI would also hide it for shortcuts.
     cx.set_cursor_hide_mode(CursorHideMode::Never);
+    // GPUI Kit's globals and keys before ours (theirs live in their own key contexts)
+    design::kit::init(cx);
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     editor::emoji::load_font(cx);
     rich_text::math::load_fonts(cx);
@@ -378,7 +380,7 @@ pub(crate) fn init_app(cx: &mut App) {
     settings::check_fonts(cx);
     cx.observe_global::<font_downloads::Changed>(app::settings::font_changed).detach();
     cx.observe_global::<crate::prefs::Changed>(app::settings::prefs_changed).detach();
-    shell::set_asker(|h, ask, cx| if let Some(h) = h.downcast::<app::Workspace>() { let _ = h.update(cx, |w, window, cx| w.ask(&ask, window, cx)); });
+    shell::set_asker(|h, ask, cx| if let Some(h) = crate::app::Win::of(h, cx) { let _ = h.update(cx, |w, window, cx| w.ask(&ask, window, cx)); });
 }
 
 #[cfg(target_family = "wasm")]

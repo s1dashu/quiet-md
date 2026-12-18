@@ -42,9 +42,9 @@ pub(super) fn step(phase: &str, ws: &mut Workspace, window: &mut Window, cx: &mu
         "mirror" => {
             let id = ws.current.clone().unwrap();
             cx.defer(move |cx| {
-                let open = cx.open_window(crate::devtools::parked(WindowOptions { focus: false, ..Default::default() }, cx), |window, cx| {
+                let open = crate::app::open_workspace(crate::devtools::parked(WindowOptions { focus: false, ..Default::default() }, cx), |window, cx| {
                     cx.new(|cx| Workspace::new_document_window(Some(id), None, window, cx))
-                });
+                }, cx);
                 cx.spawn(async move |_| { open.await.unwrap(); }).detach();
             });
         }

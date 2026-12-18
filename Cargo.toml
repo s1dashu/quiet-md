@@ -39,6 +39,12 @@ anyhow = "1.0.104"
 async-lock = "3.4"
 dirs = "7.0.0"
 gpui = "=0.3.0"
+# GPUI Kit's base (longbridge/gpui-component v1.0.0's gpui-base, Apache-2.0): Base UI's primitives for
+# GPUI, unstyled, under Quiet's shadcn styles; pinned, and only `crate::design` (`design::kit`) names it
+# (tools/dsm: kit_outside_design). Not its styled façade gpui-component: that one paints the window's
+# root in its own theme and draws its own window frame on Linux, where Quiet draws Quiet's.
+# gpui-base builds `TextInputConfiguration` field by field: vendor patch 0065 keeps that struct upstream's.
+gpui-base = { version = "=1.0.0", default-features = false, features = ["gpui-pre"] }
 quick-xml = "0.37"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -175,6 +181,8 @@ gpui_platform_linux = { path = "vendor/gpui/crates/gpui_platform_linux" }
 gpui_platform_web = { path = "vendor/gpui/crates/gpui_platform_web" }
 gpui_platform_windows = { path = "vendor/gpui/crates/gpui_platform_windows" }
 gpui_renderer_wgpu = { path = "vendor/gpui/crates/gpui_renderer_wgpu" }
+# GPUI Kit's gpui-base asks crates.io for it: the one GPUI builds, not a second copy (~15 KB)
+gpui_sum_tree = { path = "vendor/gpui/crates/sum_tree" }
 
 # Shipped packages (scripts/release.sh and the other packaging scripts) build
 # with `--profile dist` into target/dist: whole-program LTO and no symbol table,

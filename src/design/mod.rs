@@ -26,6 +26,7 @@ mod contract;
 pub mod dialog;
 pub mod field;
 pub mod focus;
+pub mod kit;
 pub mod layer;
 pub mod menu;
 pub mod motion;

@@ -78,7 +78,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         window.refresh();
                         window.draw(cx).clear(cx);
                         if cmd != "anchor" { return row_center(window, name); }
-                        let ws = root.downcast::<crate::app::Workspace>().map_err(|_| "no workspace window".to_string())?;
+                        let ws = crate::app::ws_in(&root, cx).map_err(|_| "no workspace window".to_string())?;
                         let b = ws.read(cx).folder_page.read(cx).anchor(name).or_else(|| probed_anchor(window, name)).ok_or(format!("no anchor {name:?}"))?;
                         Ok((f32::from(b.center().x).round(), f32::from(b.center().y).round()))
                     }).unwrap_or_else(|e| Err(e.to_string()));
@@ -99,7 +99,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     let at = handle.update(cx, |root, window, cx| {
                         window.refresh();
                         window.draw(cx).clear(cx);
-                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let ws = crate::app::ws_in(&root, cx).ok()?;
                         ws.read(cx).editor.as_ref()?.read(cx).text_probe(&needle)
                     }).ok().flatten();
                     match at {
@@ -113,12 +113,12 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                 }
                 "pin" => {
-                    let _ = handle.update(cx, |root, _, cx| if let Ok(ws) = root.downcast::<crate::app::Workspace>() { ws.update(cx, |w, cx| { let t = w.tabs.front(); w.toggle_tab_pin(t, cx); }) });
+                    let _ = handle.update(cx, |root, _, cx| if let Ok(ws) = crate::app::ws_in(&root, cx) { ws.update(cx, |w, cx| { let t = w.tabs.front(); w.toggle_tab_pin(t, cx); }) });
                     continue
                 }
                 "tabbar" => {
                     let want = rest.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let have = handle.update(cx, |root, _, cx| root.downcast::<crate::app::Workspace>().ok().map(|ws| ws.read(cx).tabbar_probe())).ok().flatten().unwrap_or_default();
+                    let have = handle.update(cx, |root, _, cx| crate::app::ws_in(&root, cx).ok().map(|ws| ws.read(cx).tabbar_probe())).ok().flatten().unwrap_or_default();
                     if have == want { eprintln!("devtools: tabbar {have}"); continue }
                     eprintln!("devtools: tabbar: wanted {want:?}, shown {have:?}");
                     std::process::exit(3);
@@ -151,7 +151,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         rows_begin(window);
                         window.refresh();
                         window.draw(cx).clear(cx);
-                        let ws = root.downcast::<crate::app::Workspace>().map_err(|_| "no workspace window".to_string())?;
+                        let ws = crate::app::ws_in(&root, cx).map_err(|_| "no workspace window".to_string())?;
                         let b = ws.read(cx).folder_page.read(cx).anchor(&name).or_else(|| probed_anchor(window, &name)).map_or_else(|| row_bounds(window, &name), Ok)?;
                         Ok((f32::from(b.left() + b.size.width * fx).round(), f32::from(b.top() + b.size.height * fy).round()))
                     }).unwrap_or_else(|e| Err(e.to_string()));
@@ -169,7 +169,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         "window" => Ok((0., 0.)),
                         "board" => handle.update(cx, |root, window, cx| {
                             if window.needs_draw() { window.draw(cx).clear(cx); }
-                            let ws = root.downcast::<crate::app::Workspace>().map_err(|_| "no workspace window".to_string())?;
+                            let ws = crate::app::ws_in(&root, cx).map_err(|_| "no workspace window".to_string())?;
                             let b = ws.read(cx).editor.as_ref().and_then(|e| e.read(cx).board_view()).ok_or("no board open")?.read(cx).bounds.get();
                             Ok((f32::from(b.origin.x).round(), f32::from(b.origin.y).round()))
                         }).unwrap_or_else(|e| Err(e.to_string())),
@@ -201,7 +201,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     // `url @file`: the link another process wrote there meanwhile.
                     let link = match rest.trim().strip_prefix('@') { Some(f) => std::fs::read_to_string(f).unwrap_or_default().trim().to_string(), None => rest.trim().to_string() };
                     let picked = handle.update(cx, |root, window, cx| {
-                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let ws = crate::app::ws_in(&root, cx).ok()?;
                         ws.update(cx, |w, cx| {
                             w.open_link(&link, window, cx);
                             let ed = w.editor.as_ref()?.read(cx);
@@ -217,7 +217,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 "aside" => {
                     let link = rest.trim().to_string();
                     let _ = handle.update(cx, |root, window, cx| {
-                        if let Ok(ws) = root.downcast::<crate::app::Workspace>() { ws.update(cx, |w, cx| w.open_link(&link, window, cx)) }
+                        if let Ok(ws) = crate::app::ws_in(&root, cx) { ws.update(cx, |w, cx| w.open_link(&link, window, cx)) }
                         crate::show_aside::present(window, crate::show_aside::On::from_pref(&crate::prefs::prefs().agent_open_on), cx);
                     });
                     continue
@@ -240,7 +240,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 // the keyboard); else stop as `windows` does.
                 "tabs" => {
                     let n: usize = rest.trim().parse().unwrap_or(usize::MAX);
-                    let (have, typing) = handle.update(cx, |root, window, cx| root.downcast::<crate::app::Workspace>().ok().map(|ws| {
+                    let (have, typing) = handle.update(cx, |root, window, cx| crate::app::ws_in(&root, cx).ok().map(|ws| {
                         let w = ws.read(cx);
                         (w.tabs.count(), w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)))
                     })).ok().flatten().unwrap_or((0, false));
@@ -252,7 +252,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 "showing" => {
                     let want = rest.trim();
                     let shown = handle.update(cx, |root, _, cx| {
-                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let ws = crate::app::ws_in(&root, cx).ok()?;
                         let w = ws.read(cx);
                         let id = match w.view { crate::shell::View::Doc => w.current.as_deref()?, crate::shell::View::Folder => w.folder_current.as_deref()?, _ => return None };
                         w.entries.iter().find(|e| e.id == id).map(|e| e.title.trim().to_string())
@@ -264,7 +264,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 // `frame`: logs the window's size and its sidebar (`frame <w> <h> sidebar <open> <width>`).
                 "frame" => {
                     let at = handle.update(cx, |root, window, cx| {
-                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let ws = crate::app::ws_in(&root, cx).ok()?;
                         let w = ws.read(cx);
                         let s = window.window_bounds().get_bounds().size;
                         Some(format!("{} {} sidebar {} {}", f32::from(s.width).round(), f32::from(s.height).round(), w.sidebar_open, w.sidebar_w(window).round()))
@@ -276,7 +276,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 // `sel`: logs the caret's unit, offset, place and goal column (`sel <label> unit …`).
                 "sel" => {
                     let at = handle.update(cx, |root, _, cx| {
-                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let ws = crate::app::ws_in(&root, cx).ok()?;
                         Some(ws.read(cx).editor.as_ref()?.read(cx).sel_probe())
                     }).ok().flatten();
                     eprintln!("devtools: sel {} {}", rest.trim(), at.unwrap_or_else(|| "none".into()));
@@ -286,7 +286,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 // <view> page <title> open [<folder titles>] scroll <top> caret <anchor/head stops and offsets>`.
                 "spot" => {
                     let at = handle.update(cx, |root, _, cx| {
-                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let ws = crate::app::ws_in(&root, cx).ok()?;
                         let w = ws.read(cx);
                         let title = |id: &str| w.entries.iter().find(|e| e.id == id).map_or_else(|| id.to_string(), |e| e.title.to_string());
                         let page = match w.view { crate::shell::View::Folder => w.folder_current.as_deref().map(title), _ => w.current.as_deref().map(title) };
@@ -344,7 +344,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 }
                 "selection" => {
                     let selected = handle.update(cx, |root, _, cx| {
-                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let ws = crate::app::ws_in(&root, cx).ok()?;
                         Some(ws.read(cx).editor.as_ref()?.read(cx).core.selected_text())
                     }).ok().flatten();
                     let result = selected.ok_or_else(|| std::io::Error::other("no document editor"))
@@ -419,7 +419,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         let y = handle.update(cx, |root, window, cx| {
                             window.run_next_frame_callbacks(cx);
                             if window.needs_draw() { window.draw(cx).clear(cx); }
-                            let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                            let ws = crate::app::ws_in(&root, cx).ok()?;
                             let w = ws.read(cx);
                             Some(if w.view == crate::shell::View::Settings { -f32::from(w.settings.read(cx).settings_scroll.offset().y) }
                                  else { f32::from(w.editor.as_ref()?.read(cx).list.scroll_px_offset_for_scrollbar().y).abs() })
@@ -430,7 +430,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 }
                 "caret" => {
                     let at = handle.update(cx, |root, _, cx| {
-                        let ws = root.downcast::<crate::app::Workspace>().ok()?;
+                        let ws = crate::app::ws_in(&root, cx).ok()?;
                         ws.read(cx).editor.as_ref()?.read(cx).caret_probe()
                     }).ok().flatten();
                     match at { Some((y, h, top)) => eprintln!("devtools: caret {y:.1} of {h:.1} at {top:.1}"), None => eprintln!("devtools: caret none") }
@@ -511,7 +511,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     let _ = handle.update(cx, |root, window, cx| {
                         BENCHING.store(true, std::sync::atomic::Ordering::Relaxed);
                         // `switch`: the next document of the folder the one in front is in (a document switch).
-                        if scmd == "switch" && let Ok(ws) = root.downcast::<crate::app::Workspace>() {
+                        if scmd == "switch" && let Ok(ws) = crate::app::ws_in(&root, cx) {
                             ws.update(cx, |w, cx| {
                                 let Some(cur) = w.current.clone() else { return };
                                 let parent = w.entries.iter().find(|e| e.id == cur).and_then(|e| e.meta.parent.clone());
@@ -658,7 +658,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
             }
             if cmd == "check-export-safety" {
                 cx.update(|cx| {
-                    let handle = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()).unwrap();
+                    let handle = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)).unwrap();
                     handle.update(cx, |ws, window, cx| ws.check_export_safety(window, cx)).unwrap();
                 });
                 continue;
@@ -676,7 +676,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 let paths = if cmd == "fileleave" { FILE_DRAG.lock().unwrap().take(); None } else { FILE_DRAG.lock().unwrap().clone() };
                 let drop = cmd == "filedrop";
                 cx.update(|cx| {
-                    let handle = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()).unwrap();
+                    let handle = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)).unwrap();
                     // an open 画板 takes the drop itself (its canvas `on_drop`)
                     let board = handle.update(cx, |ws, _, cx| ws.editor.as_ref().and_then(|e| e.read(cx).board_view())).ok().flatten();
                     if let (Some(b), Some(p), true) = (board.as_ref(), paths.as_ref(), drop) {
@@ -710,13 +710,13 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 continue;
             }
             if cmd == "check-priority" {
-                let ws = handle.downcast::<crate::app::Workspace>().unwrap();
+                let ws = cx.update(|cx| crate::app::Win::of(handle, cx)).unwrap();
                 ws.update(cx, |ws, window, cx| priority::step(rest, ws, window, cx)).unwrap();
                 continue;
             }
             // `board-focus`: the open board's tool, popup, dialogs and where the keys are (for keyboard checks)
             if cmd == "board-focus" {
-                let ws = handle.downcast::<crate::app::Workspace>().unwrap();
+                let ws = cx.update(|cx| crate::app::Win::of(handle, cx)).unwrap();
                 ws.update(cx, |ws, window, cx| {
                     if window.needs_draw() { window.draw(cx).clear(cx); }
                     match ws.editor.as_ref().and_then(|e| e.read(cx).board_view()) {
@@ -727,12 +727,12 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 continue;
             }
             if cmd == "check-board-reload" {
-                let ws = handle.downcast::<crate::app::Workspace>().unwrap();
+                let ws = cx.update(|cx| crate::app::Win::of(handle, cx)).unwrap();
                 ws.update(cx, |ws, window, cx| board_reload::step(rest, ws, window, cx)).unwrap();
                 continue;
             }
             if cmd == "board-state" {
-                let ws = handle.downcast::<crate::app::Workspace>().unwrap();
+                let ws = cx.update(|cx| crate::app::Win::of(handle, cx)).unwrap();
                 ws.update(cx, |ws, _, cx| board_state::step(rest.trim(), ws, cx)).unwrap();
                 continue;
             }
@@ -849,7 +849,7 @@ fn mouse_step(view: usize, cmd: &str, n: &[f32]) -> bool {
 
 fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
     match cmd {
-        "move" | "dragto" | "dragby" if cfg!(windows) || BENCHING.load(std::sync::atomic::Ordering::Relaxed) => {
+        "move" | "dragto" | "dragby" if cfg!(any(windows, target_os = "ios", target_os = "android")) || BENCHING.load(std::sync::atomic::Ordering::Relaxed) => {
             let n = nums(rest);
             if n.len() >= 2 {
                 let (x, y) = match cmd {
@@ -861,7 +861,8 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                 window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: point(px(x), px(y)), pressed_button, modifiers: Modifiers::default() }), cx);
             }
         }
-        #[cfg(windows)]
+        // dispatched as GPUI events where there is no native pointer to drive (a phone: a tap)
+        #[cfg(any(windows, target_os = "ios", target_os = "android"))]
         "click" | "down" | "up" => {
             let n = nums(rest);
             if n.len() >= 2 {

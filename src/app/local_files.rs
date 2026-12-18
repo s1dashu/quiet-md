@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use crate::local_files::{Incoming, Landing, bring_forward, is_markdown_path, next_arrival, open_behind, pick};
 
 /// The front window's workspace, which shows the asks.
-fn front(cx: &mut App) -> Option<WindowHandle<Workspace>> {
-    cx.active_window().and_then(|w| w.downcast::<Workspace>()).or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()))
+fn front(cx: &mut App) -> Option<crate::app::Win> {
+    cx.active_window().and_then(|w| crate::app::Win::of(w, cx)).or_else(|| cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)))
 }
 
 /// Opens a link from anywhere (a note, a table cell, a button): a web page at once (`link::open`);
@@ -362,9 +362,9 @@ impl Incoming {
 }
 
 /// The window files opened from outside go to: the frontmost one that isn't a quick note's, else any.
-pub(crate) fn front_window(cx: &mut App) -> Option<WindowHandle<Workspace>> {
+pub(crate) fn front_window(cx: &mut App) -> Option<crate::app::Win> {
     let stack = cx.window_stack().unwrap_or_else(|| cx.windows());
-    let order: Vec<WindowHandle<Workspace>> = cx.active_window().into_iter().chain(stack).filter_map(|w| w.downcast::<Workspace>()).collect();
+    let order: Vec<crate::app::Win> = cx.active_window().into_iter().chain(stack).filter_map(|w| crate::app::Win::of(w, cx)).collect();
     order.iter().copied().find(|h| h.read_with(cx, |w, _| w.frame != crate::quick_note::Frame::Quick).unwrap_or(false)).or_else(|| order.first().copied())
 }
 
@@ -378,7 +378,7 @@ pub(crate) fn show_app(cx: &mut App) {
 /// A file just opened (`open_paths`), as an id: the tab already showing it comes forward, in
 /// whichever window, that window in front; else it opens where `to` says, from `here`.
 fn show_opened(id: String, here: AnyWindowHandle, to: Landing, cx: &mut App) {
-    let windows: Vec<WindowHandle<Workspace>> = std::iter::once(here).chain(cx.windows()).filter_map(|w| w.downcast::<Workspace>()).collect();
+    let windows: Vec<crate::app::Win> = std::iter::once(here).chain(cx.windows()).filter_map(|w| crate::app::Win::of(w, cx)).collect();
     for h in windows {
         let shown = h.update(cx, |w, window, cx| {
             let Some(tab) = w.tab_showing(&id) else { return false };
@@ -389,7 +389,7 @@ fn show_opened(id: String, here: AnyWindowHandle, to: Landing, cx: &mut App) {
         });
         if shown.unwrap_or(false) { return }
     }
-    let Some(h) = here.downcast::<Workspace>() else { return };
+    let Some(h) = crate::app::Win::of(here, cx) else { return };
     let _ = h.update(cx, |w, window, cx| match to {
         Landing::Tab => { w.open_in(&id, crate::shell::OpenIn::Tab, window, cx); bring_forward(window, cx); }
         Landing::Here => { if w.open_in(&id, crate::shell::OpenIn::Here, window, cx) { w.focus_page(window, cx); } bring_forward(window, cx); }
@@ -402,6 +402,6 @@ fn show_opened(id: String, here: AnyWindowHandle, to: Landing, cx: &mut App) {
 /// opens alike.
 fn main_opener(here: AnyWindowHandle, cx: &mut App) -> Option<crate::quick_note::Opener> {
     let stack = cx.window_stack().unwrap_or_else(|| cx.windows());
-    std::iter::once(here).chain(stack).filter_map(|w| w.downcast::<Workspace>())
+    std::iter::once(here).chain(stack).filter_map(|w| crate::app::Win::of(w, cx)).collect::<Vec<_>>().into_iter()
         .find_map(|h| h.update(cx, |w, window, _| w.opener(window)).ok().flatten())
 }

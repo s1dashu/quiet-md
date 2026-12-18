@@ -38,7 +38,7 @@ pub fn tick(cx: &mut App) {
     let files = serde_json::to_string(&settings_files()).unwrap_or_default();
     let h = hash(&files);
     if h != SAVED.with(|c| c.get().0) && files.len() <= MOST && s.set_item(SETTINGS, &files).is_ok() { SAVED.with(|c| c.set((h, c.get().1))); }
-    let Some(handle) = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()) else { return };
+    let Some(handle) = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)) else { return };
     if !RESTORED.with(|r| r.get()) {
         let ready = handle.read(cx).is_ok_and(|w| !w.store.loading() && !w.entries.is_empty());
         if !ready { return }

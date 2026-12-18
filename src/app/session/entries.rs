@@ -18,7 +18,7 @@ impl crate::app::Workspace {
 
 /// Every window takes `rows` (the library listed again), after this update, unless it holds them already.
 pub(crate) fn share_with_all(cx: &mut gpui::App, rows: Arc<Vec<Entry>>) {
-    cx.defer(move |cx| for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+    cx.defer(move |cx| for handle in crate::app::workspaces(cx).into_iter() {
         let _ = handle.update(cx, |ws, _, cx| if !Arc::ptr_eq(&ws.entries.shared(), &rows) { ws.entries.set(rows.clone()); ws.sort(cx); cx.notify(); });
     });
 }
@@ -27,7 +27,7 @@ pub(crate) fn share_with_all(cx: &mut gpui::App, rows: Arc<Vec<Entry>>) {
 /// library then hold one list (`edit_rows_everywhere`, a window opened, `loading::begin`).
 pub(crate) fn share_rows(cx: &mut gpui::App, old: Arc<Vec<Entry>>, rows: Arc<Vec<Entry>>) {
     cx.defer(move |cx| {
-        for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+        for handle in crate::app::workspaces(cx).into_iter() {
             let _ = handle.update(cx, |ws, _, cx| if Arc::ptr_eq(&ws.entries.shared(), &old) { ws.entries.set(rows.clone()); ws.sort(cx); cx.notify(); });
         }
     });

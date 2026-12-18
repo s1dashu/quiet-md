@@ -46,7 +46,7 @@ fn open(cx: &mut App) {
         focus: !crate::devtools::scripted(),
         ..Default::default()
     };
-    cx.open_window(crate::devtools::parked(options, cx), |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) }).detach_and_log_err(cx);
+    crate::design::kit::open(crate::devtools::parked(options, cx), |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) }, cx).detach_and_log_err(cx);
 }
 
 /// A piece of state: its name and, for pieces in rows, which one.

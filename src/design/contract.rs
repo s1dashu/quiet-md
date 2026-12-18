@@ -317,7 +317,7 @@ impl FieldDriver for OurField {
     fn open(cx: &mut TestAppContext, text: &str, email: bool) -> Self {
         cx.update(crate::input::bind_keys);
         let at = std::rc::Rc::new(std::cell::Cell::new(None));
-        let (host, vcx) = { let at = at.clone(); cx.add_window_view(move |_, cx| Host(cx.new(|cx| crate::input::TextField::new("", cx)), at)) };
+        let (host, vcx) = { let at = at.clone(); window_view(cx, move |_, cx| Host(cx.new(|cx| crate::input::TextField::new("", cx)), at)) };
         let mut vcx = vcx.clone();
         let field = vcx.update(|_, cx| host.read(cx).0.clone());
         vcx.update(|window, cx| field.update(cx, |t, cx| {
@@ -709,7 +709,7 @@ pub(crate) struct OurMenu { cx: VisualTestContext, host: Entity<MenuHost> }
 
 impl MenuDriver for OurMenu {
     fn open(cx: &mut TestAppContext, left: f32) -> Self {
-        let (host, vcx) = cx.add_window_view(|_, _| MenuHost { left, sub: false, clicked: vec![], long: None, shut: false, under: (false, false) });
+        let (host, vcx) = window_view(cx, move |_, _| MenuHost { left, sub: false, clicked: vec![], long: None, shut: false, under: (false, false) });
         let mut vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(MENU_WINDOW), px(600.)));
         vcx.update(|window, cx| { super::menu::set_viewport(window); window.refresh(); let _ = cx; });
@@ -860,7 +860,7 @@ impl OurDialog {
 }
 impl DialogDriver for OurDialog {
     fn open(cx: &mut TestAppContext) -> Self {
-        let (host, vcx) = cx.add_window_view(|_, cx| DialogHost { clicked: false, hovered: false, at: None, open: true, answer: None, under: cx.focus_handle().tab_stop(true), scope: super::dialog::DialogFocus::new(cx), cancel: cx.focus_handle().tab_stop(true), action: cx.focus_handle().tab_stop(true) });
+        let (host, vcx) = window_view(cx, |_, cx| DialogHost { clicked: false, hovered: false, at: None, open: true, answer: None, under: cx.focus_handle().tab_stop(true), scope: super::dialog::DialogFocus::new(cx), cancel: cx.focus_handle().tab_stop(true), action: cx.focus_handle().tab_stop(true) });
         let mut vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(800.), px(600.)));
         vcx.run_until_parked();
@@ -904,6 +904,12 @@ impl DialogDriver for OurDialog {
 }
 
 dialog_contract!(dialog_ours, super::OurDialog);
+
+/// A window showing the view `build` makes, under GPUI Kit's root as every window of the app is
+/// (`design::kit::open`).
+fn window_view<V: Render + 'static>(cx: &mut TestAppContext, build: impl FnOnce(&mut Window, &mut Context<V>) -> V + 'static) -> (Entity<V>, VisualTestContext) {
+    super::kit::test_window(cx, move |window, cx| cx.new(|cx| build(window, cx)))
+}
 
 /// `ms` of the test's clock a frame (16ms) at a time, each frame drawn: what opens on the way (a
 /// submenu, a tooltip) is born on time and its entrance runs as on screen.
@@ -1046,7 +1052,7 @@ pub(crate) struct OurTooltip { cx: VisualTestContext, at: std::rc::Rc<std::cell:
 impl TooltipDriver for OurTooltip {
     fn open(cx: &mut TestAppContext, p: Point<Pixels>) -> Self {
         let at = std::rc::Rc::new(std::cell::Cell::new(None));
-        let (v, vcx) = { let at = at.clone(); cx.add_window_view(move |_, cx| TipHost(p, at, cx.focus_handle())) };
+        let (v, vcx) = { let at = at.clone(); window_view(cx, move |_, cx| TipHost(p, at, cx.focus_handle())) };
         let mut vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(TIP_WINDOW.0), px(TIP_WINDOW.1)));
         let host = v.read_with(&vcx, |h, _| h.2.clone());
@@ -1125,7 +1131,7 @@ impl Render for ButtonHost {
 pub(crate) struct OurButton { cx: VisualTestContext, host: Entity<ButtonHost> }
 impl ButtonDriver for OurButton {
     fn open(cx: &mut TestAppContext, disabled: bool) -> Self {
-        let (host, vcx) = cx.add_window_view(|_, _| ButtonHost { disabled, clicks: 0, at: Default::default() });
+        let (host, vcx) = window_view(cx, move |_, _| ButtonHost { disabled, clicks: 0, at: Default::default() });
         let vcx = vcx.clone();
         vcx.simulate_window_resize(vcx.window_handle(), size(px(600.), px(400.)));
         vcx.run_until_parked();
@@ -1264,7 +1270,7 @@ impl OurScroll {
 impl ScrollDriver for OurScroll {
     fn open(cx: &mut TestAppContext) -> Self {
         let (handle, at) = (ScrollHandle::new(), std::rc::Rc::new(std::cell::Cell::new(None)));
-        let (_, vcx) = { let (h, a) = (handle.clone(), at.clone()); cx.add_window_view(move |_, _| ScrollHost(h, a)) };
+        let (_, vcx) = { let (h, a) = (handle.clone(), at.clone()); window_view(cx, move |_, _| ScrollHost(h, a)) };
         let mut s = OurScroll { cx: vcx.clone(), handle, at };
         s.frame();
         s.frame();

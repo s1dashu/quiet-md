@@ -146,7 +146,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
     let Some(dir) = std::env::var_os(DIR_ENV).map(PathBuf::from) else { return };
     if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) { return }
     let any = window.window_handle();
-    let Some(ws) = any.downcast::<Workspace>() else { return };
+    let Some(ws) = crate::app::Win::of(any, cx) else { return };
     cx.spawn(async move |cx| {
         let mut run = Run { cx: cx.clone(), any, ws, file: dir.join(format!("phase-{phase}.json")), dir, report: PhaseReport::default(), carry: Carry::default() };
         if phase == 1 { run.phase1().await } else { run.phase2().await }
@@ -161,7 +161,7 @@ type Step = Result<(), String>;
 struct Run {
     cx: AsyncApp,
     any: AnyWindowHandle,
-    ws: WindowHandle<Workspace>,
+    ws: crate::app::Win,
     dir: PathBuf,
     file: PathBuf,
     report: PhaseReport,

@@ -1,14 +1,14 @@
 use crate::app::Workspace;
 use crate::cloud::{Ask, Cloud, Confirm};
-use gpui::{AnyWindowHandle, App, AppContext, Context, SharedString, Window, WindowHandle};
+use gpui::{AnyWindowHandle, App, AppContext, Context, SharedString, Window};
 use std::rc::Rc;
 
 /// What sync asks of the windows (`cloud::Ask`): the front one shows, every one saves and lists; one
 /// asked of a window of its own (`Ask::In`) is done there, once what is under way is.
 pub fn answer(ask: Ask, cx: &mut App) -> bool {
-    let all: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).collect();
+    let all: Vec<_> = crate::app::workspaces(cx).into_iter().collect();
     if let Ask::In(at, ask) = ask {
-        let Some(at) = at.downcast::<Workspace>() else { return false };
+        let Some(at) = crate::app::Win::of(at, cx) else { return false };
         cx.defer(move |cx| { answer_in(at, all, *ask, cx); });
         return true
     }
@@ -17,10 +17,10 @@ pub fn answer(ask: Ask, cx: &mut App) -> bool {
     true
 }
 
-fn answer_in(front: WindowHandle<Workspace>, all: Vec<WindowHandle<Workspace>>, ask: Ask, cx: &mut App) {
+fn answer_in(front: crate::app::Win, all: Vec<crate::app::Win>, ask: Ask, cx: &mut App) {
     match ask {
         Ask::Open | Ask::In(..) => {}
-        Ask::Toast(t) => crate::design::toast::show(front.into(), t, cx),
+        Ask::Toast(t) => crate::design::toast::show(front.handle(), t, cx),
         Ask::Flush { in_use } => for h in all { let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { if in_use { w.flush_in_use(cx); } else { w.flush(cx); } }); },
         Ask::DropRemoved(key) => { let _ = front.update(cx, |w, window, cx| w.drop_removed_folder(&key, window, cx)); }
         Ask::AddDownload(into) => { let _ = front.update(cx, |w, window, cx| w.add_download_folder(&into, window, cx)); }
@@ -70,7 +70,7 @@ fn answer_in(front: WindowHandle<Workspace>, all: Vec<WindowHandle<Workspace>>, 
                 // what was picked runs as a click would, in this window (a menu's pick has none)
                 let n = items.len();
                 let (labels, acts): (Vec<SharedString>, Vec<crate::cloud::ui::Act>) = items.into_iter().map(|(l, a)| (SharedString::from(l), a)).unzip();
-                let h: AnyWindowHandle = front.into();
+                let h: AnyWindowHandle = front.handle();
                 let menu = crate::settings::view::PrefMenu::actions(id, labels, danger.then(|| n.saturating_sub(1)), Rc::new(move |_, i, cx| {
                     if let Some(a) = acts.get(i).cloned() { cx.defer(move |cx| { let _ = h.update(cx, |_, window, cx| crate::cloud::ui::act::act(a, window, cx)); }); }
                 }));

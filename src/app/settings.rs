@@ -27,7 +27,7 @@ pub(crate) fn top_switched(cx: &mut App) {
     themes::load(&now.theme_id(), themes::all_loaded(), || cx.text_system().all_font_names());
     check_fonts(cx);
     for w in cx.windows() {
-        if let Some(h) = w.downcast::<Workspace>() { let _ = h.update(cx, |ws, _, cx| { crate::settings::view::HISTORY_LIMIT.store(ws.store.history_limit(), std::sync::atomic::Ordering::Relaxed); refresh_all(ws, cx) }); }
+        if let Some(h) = crate::app::Win::of(w, cx) { let _ = h.update(cx, |ws, _, cx| { crate::settings::view::HISTORY_LIMIT.store(ws.store.history_limit(), std::sync::atomic::Ordering::Relaxed); refresh_all(ws, cx) }); }
     }
 }
 /// A downloadable font arrived or failed (`font_downloads::Changed`, every
@@ -39,7 +39,7 @@ pub fn font_changed(cx: &mut App) {
     let Some(e) = fd::entry(&c.id) else { return };
     let pending = { let mut p = PENDING_DOC.lock().unwrap(); if p.as_deref() == Some(c.id.as_str()) { p.take() } else { None } };
     let uses = prefs().doc_family.eq_ignore_ascii_case(&e.family);
-    let ws = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<Workspace>());
+    let ws = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| crate::app::Win::of(w, cx));
     // Picked from a cache that turned out damaged: download it after all.
     if !c.ok && c.error.is_none() && pending.is_some() {
         *PENDING_DOC.lock().unwrap() = pending;
@@ -64,7 +64,7 @@ pub fn font_changed(cx: &mut App) {
             crate::fonts::probe(&family, cx);
             themes::set_doc_font(&family);
             for w in cx.windows() {
-                if let Some(h) = w.downcast::<Workspace>() { let _ = h.update(cx, |ws, _, cx| refresh_all(ws, cx)); }
+                if let Some(h) = crate::app::Win::of(w, cx) { let _ = h.update(cx, |ws, _, cx| refresh_all(ws, cx)); }
             }
         }
     }
@@ -97,7 +97,7 @@ pub(crate) fn prefs_changed(cx: &mut App) {
     if spelling_changed { crate::spelling::bump(); }
     let redraw = p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.line_height != old.line_height || p.para_gap != old.para_gap || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.fallback_family != old.fallback_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx);
     for w in cx.windows() {
-        let Some(h) = w.downcast::<Workspace>() else { continue };
+        let Some(h) = crate::app::Win::of(w, cx) else { continue };
         let _ = h.update(cx, |ws, _, cx| {
             if let Some(ed) = ws.editor.clone() {
                 if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
@@ -109,7 +109,7 @@ pub(crate) fn prefs_changed(cx: &mut App) {
     }
     if redraw {
         for w in cx.windows() {
-            if let Some(h) = w.downcast::<Workspace>() { let _ = h.update(cx, |ws, _, cx| refresh(ws, cx)); }
+            if let Some(h) = crate::app::Win::of(w, cx) { let _ = h.update(cx, |ws, _, cx| refresh(ws, cx)); }
         }
         crate::app::set_menus(cx);
         cx.refresh_windows();
@@ -132,7 +132,7 @@ pub(crate) fn refresh_all(this: &mut Workspace, cx: &mut Context<Workspace>) {
     // `is_active` first, which is None for a window on the update stack.
     let me = cx.entity_id();
     for w in cx.windows() {
-        if let Some(h) = w.downcast::<Workspace>()
+        if let Some(h) = crate::app::Win::of(w, cx)
             && h.is_active(cx).is_some()
             && h.entity(cx).is_ok_and(|e| e.entity_id() != me)
         {
@@ -160,7 +160,7 @@ pub(crate) fn watch_themes(cx: &mut Context<Workspace>) {
         let now = cx.background_executor().spawn(async { themes::stamp() }).await;
         if now == last { continue }
         last = now;
-        cx.update(|cx| for w in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) { let _ = w.update(cx, |w, _, cx| w.reload_themes(cx)); });
+        cx.update(|cx| for w in crate::app::workspaces(cx).into_iter() { let _ = w.update(cx, |w, _, cx| w.reload_themes(cx)); });
     }).detach();
 }
 

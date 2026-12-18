@@ -731,7 +731,7 @@ impl Workspace {
         match into {
             Some((h, pane, zone)) => {
                 let t = target.clone();
-                let _ = h.downcast::<Workspace>().map(|h| h.update(cx, move |ws, window, cx| ws.take_tab(t, pane, zone, window, cx)));
+                let _ = crate::app::Win::of(h, cx).map(|h| h.update(cx, move |ws, window, cx| ws.take_tab(t, pane, zone, window, cx)));
             }
             None if !target.starts_with("view:") => self.open_in_new_window(target.clone(), window, cx),
             None => return,
@@ -865,11 +865,10 @@ impl Workspace {
                 let o = window.bounds().origin;
                 let screen = point(o.x + p.x, o.y + p.y);
                 let mine = window.window_handle();
-                let into = cx.windows().into_iter().filter(|h| h.window_id() != mine.window_id())
-                    .filter(|h| h.downcast::<Workspace>().is_some())
+                let into = crate::app::workspaces(cx).into_iter().map(|h| h.handle()).filter(|h| h.window_id() != mine.window_id())
                     .find(|h| h.update(cx, |_, w, _| w.bounds().contains(&screen)).unwrap_or(false));
                 cx.defer(move |cx| {
-                    let _ = mine.update(cx, |root, window, cx| if let Ok(ws) = root.downcast::<Workspace>() {
+                    let _ = mine.update(cx, |root, window, cx| if let Ok(ws) = crate::app::ws_in(&root, cx) {
                         ws.update(cx, |w, cx| w.tab_to_window(tab, into.map(|h| (h, 0, Zone::Center)), window, cx));
                     });
                 });

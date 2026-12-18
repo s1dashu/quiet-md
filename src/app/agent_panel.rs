@@ -46,8 +46,8 @@ pub fn start(cx: &mut App) {
 
 /// The front window's Workspace.
 #[cfg(target_family = "wasm")]
-fn front(cx: &App) -> Option<WindowHandle<Workspace>> {
-    cx.active_window().and_then(|w| w.downcast::<Workspace>()).or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()))
+fn front(cx: &App) -> Option<crate::app::Win> {
+    cx.active_window().and_then(|w| crate::app::Win::of(w, cx)).or_else(|| cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)))
 }
 
 /// The context as it is now: the open document, then what is attached (taking in the selection

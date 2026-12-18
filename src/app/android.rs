@@ -6,11 +6,11 @@
 /// (QuietActivity keeps it, it isn't closed). The Activity hides an open keyboard before this.
 pub(crate) fn install_back() {
     gpui_android::on_back(|cx| {
-        let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { return false };
+        let Some(h) = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)) else { return false };
         let Ok(ws) = h.entity(cx) else { return false };
         // The editor's own menus and selections first; then, the editor out of the way (it spends Esc
         // on selecting its block, which Back is not), what Esc closes in the window.
-        let closed = gpui::AppContext::update_window(cx, h.into(), |_, window, cx| {
+        let closed = gpui::AppContext::update_window(cx, h.handle(), |_, window, cx| {
             let editor = ws.read(cx).editor.clone();
             if let Some(e) = editor {
                 if e.update(cx, |e, cx| e.back(window, cx)) { return true }

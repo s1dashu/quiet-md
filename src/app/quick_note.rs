@@ -8,7 +8,7 @@ use crate::quick_note::LastDocument;
 use crate::quick_note::hotkey;
 
 #[derive(Default)]
-struct QuickWindows(Vec<WindowHandle<crate::app::Workspace>>);
+struct QuickWindows(Vec<crate::app::Win>);
 
 impl Global for QuickWindows {}
 
@@ -29,7 +29,7 @@ pub fn open_last(cx: &mut App) {
 /// sized after the main window it was asked from (`opener`).
 pub fn show_document(id: String, opener: Option<Opener>, cx: &mut App) {
     for handle in cx.windows() {
-        if let Some(handle) = handle.downcast::<crate::app::Workspace>()
+        if let Some(handle) = crate::app::Win::of(handle, cx)
             && handle.update(cx, |w, window, _| {
                 if w.current.as_ref() != Some(&id) { return false; }
                 // A scripted run never takes the keyboard.
@@ -95,7 +95,7 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
     // Whole points: see `main_window_options`.
     bounds.origin = bounds.origin.map(|v| v.round());
     persist(cx);
-    let open = cx.open_window(crate::devtools::parked(WindowOptions {
+    let open = crate::app::open_workspace(crate::devtools::parked(WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_background: crate::theme::window_background(),
         app_id: Some(crate::APP_ID.into()),
@@ -111,7 +111,7 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         low_power_frame_interval: None,
         focus: !crate::devtools::scripted(),
         ..Default::default()
-    }, cx), move |window, cx| { crate::app::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) });
+    }, cx), move |window, cx| { crate::app::devtools::opened(window, cx); cx.new(|cx| crate::app::Workspace::new_document_window(document, opener, window, cx)) }, cx);
     cx.spawn(async move |cx| match open.await {
         Ok(handle) => cx.update(|cx| { cx.global_mut::<QuickWindows>().0.push(handle); if !crate::devtools::scripted() { cx.activate(true); } }),
         Err(e) => eprintln!("无法打开快速笔记：{e}"),
@@ -151,7 +151,7 @@ pub fn set_toggle_hotkey(combo: &str, cx: &mut App) -> anyhow::Result<()> { set(
 #[cfg(target_os = "macos")]
 pub(crate) fn toggle_app(cx: &mut App) {
     if cx.active_window().is_some() { return cx.hide() }
-    if !cx.windows().iter().any(|w| w.downcast::<crate::app::Workspace>().is_some()) { return crate::open_main_window(false, None, cx) }
+    if !cx.windows().iter().any(|w| crate::app::Win::of(*w, cx).is_some()) { return crate::open_main_window(false, None, cx) }
     cx.activate(true);
 }
 

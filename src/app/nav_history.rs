@@ -237,7 +237,7 @@ mod web {
             if phone() {
                 if dir == Dir::Forward { return }
                 let mut took = false;
-                app.update(|cx| for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+                app.update(|cx| for h in crate::app::workspaces(cx).into_iter() {
                     let _ = h.update(cx, |ws, window, cx| took |= ws.phone_back(window, cx));
                 });
                 // Gone back here: the next back finds the app's entry again. Nothing to go back to
@@ -245,7 +245,7 @@ mod web {
                 if took { if AT.get() == 0. { push() } } else if AT.get() == 0. && let Some(h) = history() { let _ = h.back(); }
                 return
             }
-            app.update(|cx| for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+            app.update(|cx| for h in crate::app::workspaces(cx).into_iter() {
                 let _ = h.update(cx, |ws, window, cx| ws.go_now(dir, window, cx));
             });
         });

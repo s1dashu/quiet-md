@@ -138,7 +138,7 @@ impl Workspace {
     /// 保存本机历史版本 on or off, in every top-level folder; the history drawers follow.
     pub(crate) fn set_keeps_history(&mut self, on: bool, _window: &mut Window, cx: &mut Context<Self>) {
         if let Err(e) = self.store.set_keeps_history(on) { self.show_toast_kind(crate::editor_ui::ToastKind::Error, &e.to_string(), cx); }
-        for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()) { let _ = handle.update(cx, |_, _, cx| cx.notify()); }
+        for handle in crate::app::workspaces(cx).into_iter() { let _ = handle.update(cx, |_, _, cx| cx.notify()); }
         cx.notify();
     }
 

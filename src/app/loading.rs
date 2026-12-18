@@ -71,7 +71,7 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
                     let entries = finish(&mut store, done);
                     cx.global_mut::<Load>().done = Some(back);
                     let taken = back.elapsed();
-                    for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
+                    for handle in crate::app::workspaces(cx).into_iter() {
                         let entries = entries.clone();
                         let _ = handle.update(cx, |ws, window, cx| ws.loaded(entries, window, cx));
                     }

@@ -44,5 +44,5 @@ pub fn start(cx: &mut App) {
 }
 
 fn workspaces(cx: &App) -> Vec<Entity<Workspace>> {
-    cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()?.entity(cx).ok()).collect()
+    cx.windows().into_iter().filter_map(|w| crate::app::Win::of(w, cx)?.entity(cx).ok()).collect()
 }
