@@ -9,6 +9,10 @@
 //! it open again (`focus::eat_key_up`). Opened by the pointer the list takes the keys (no ring
 //! anywhere), and closed the focus goes back to where it was.
 //!
+//! Under the trigger is GPUI Kit's select root (`gpui_base::Select`): a combobox to a screen reader,
+//! expanded or not, with its value, opened and closed by the reader's actions; it holds the
+//! trigger's focus, the `Field` showing its ring. The keys stay these, under a context of our own.
+//!
 //! ```ignore
 //! Select::new("browser", "Safari", on).items(rows).picked(Some(1)).open(w.menu.is_some()).lit(w.menu)
 //! ```
@@ -106,6 +110,7 @@ impl RenderOnce for Select {
         let anchor = window.use_keyed_state((ElementId::from(self.id.clone()), "anchor"), cx, |_, _| Rc::new(Cell::new(None::<Bounds<Pixels>>))).read(cx).clone();
         let key = |k: &'static str| (ElementId::from(self.id.clone()), k);
         let focus = window.use_keyed_state(key("focus"), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+        let key_focus = focus.clone();
         // opened by the pointer: the list's keys, and where the focus was before
         let (list_focus, before) = (window.use_keyed_state(key("list-focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone(),
             window.use_keyed_state(key("before"), cx, |_, _| Rc::new(RefCell::new(None::<FocusHandle>))).read(cx).clone());
@@ -123,25 +128,42 @@ impl RenderOnce for Select {
             on(e, window, cx);
         };
         let list = (self.open && !self.sheet).then(|| self.list_el(anchor.clone(), &list_focus, keys(self.on.clone())));
-        let (on, toggle, lf) = (self.on.clone(), self.on.clone(), list_focus.clone());
+        let (on, toggle, lf, opened) = (self.on.clone(), self.on.clone(), list_focus.clone(), self.on.clone());
         let a = anchor.clone();
+        let full = self.full;
         let trigger = Field::select(self.id.clone()).sized(FieldSize::Sm).max_w(px(220.)).open(open).focus(focus.clone());
         // a phone's row: the trigger across it (`Field`'s own `RowControl::fill`)
-        let trigger = if self.full { trigger.w_full().max_w_full() } else { trigger };
-        trigger
+        let trigger = if full { trigger.w_full().max_w_full() } else { trigger };
+        let trigger = trigger
             .child(div().min_w_0().truncate().child(super::ui_text::ui_text(self.value.clone())))
             .child(canvas(move |b, _, _| a.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
             .relative()
-            .on_click(move |ev, window, cx| {
-                // opened by the pointer (↩ / space click it too: those keep the focus on it)
-                if !open && !ev.is_keyboard() && !focus.is_focused(window) {
+            .on_click(move |_, window, cx| {
+                // opened by the pointer, which leaves the focus where it was: the list takes the keys
+                if !open && !focus.is_focused(window) {
                     *before.borrow_mut() = window.focused(cx);
                     window.focus(&lf, cx);
                 }
                 toggle(if open { SelectEvent::Close } else { SelectEvent::Open }, window, cx)
             })
-            .when(open, |d| d.on_key_down(keys(on)))
-            .children(list)
+            .children(list);
+        // GPUI Kit's select root: the combobox to a screen reader (expanded, its value, opened and
+        // closed by its actions), holding the trigger's focus. Its keys are ours, under a context of
+        // our own: ↑ ↓ on a shut one don't open it, and the keyboard stays on the trigger while open
+        let kit = gpui_base::Select::new(ElementId::from((ElementId::from(self.id.clone()), "kit")))
+            .open(open).focus_handle(&key_focus).key_context("QuietSelect")
+            .accessibility_value(self.value.clone())
+            .on_open_change(move |b, window, cx| opened(if b { SelectEvent::Open } else { SelectEvent::Close }, window, cx))
+            .flex().when(full, |k| k.w_full())
+            .child(trigger);
+        div().flex().when(full, |d| d.w_full())
+            .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.modifiers.modified() { return }
+                if open { return keys(on.clone())(ev, window, cx) }
+                // shut: ↩ / space open it (no click comes on their release: the root has none)
+                if matches!(ev.keystroke.key.as_str(), "enter" | "space") { cx.stop_propagation(); on(SelectEvent::Open, window, cx) }
+            })
+            .child(kit)
     }
 }
 

@@ -48,8 +48,8 @@ impl Field {
     /// A select whose list is open: as shadcn's trigger, no change to the box (kept so callers can say).
     pub fn open(self, _on: bool) -> Self { self }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
-    /// A select's trigger with the focus its owner keeps (`Select`, which gives it the keys when the
-    /// pointer opens it), not one of its own.
+    /// A select's trigger whose focus GPUI Kit's select root around it holds (`Select`): it shows
+    /// the ring for it and takes none from the pointer.
     pub fn focus(mut self, h: FocusHandle) -> Self { self.handle = Some(h); self }
     /// The value is wrong (`aria-invalid`).
     pub fn invalid(mut self, on: bool) -> Self { self.invalid = on; self }
@@ -70,7 +70,7 @@ impl RenderOnce for Field {
             // a text field takes the I-beam over its whole box, its padding too, not only over the text inside
             let d = d.when(!select && !off, |d| d.cursor(CursorStyle::IBeam));
             // a select's trigger is a control: Tab reaches it, ↩ / space open it, the ring round it
-            let d = match handle { _ if !select || off => d, Some(h) => super::focus::control_with(d, h, r, true, false, window), None => super::focus::control(d, r, true, false, window, cx) };
+            let d = match handle { _ if !select || off => d, Some(h) => super::focus::face_of(d, &h, r, true, window), None => super::focus::control(d, r, true, false, window, cx) };
             d.children(children)
                 .when(select, |d| d.child(icon("chevron-down", 16., color::muted_foreground()).ml_auto()))
         }).into_any_element())

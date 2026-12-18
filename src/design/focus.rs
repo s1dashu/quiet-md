@@ -104,6 +104,15 @@ pub fn control_tinted(mut e: Stateful<Div>, r: f32, bordered: bool, autofocus: b
 pub fn control_with(e: Stateful<Div>, h: FocusHandle, r: f32, bordered: bool, autofocus: bool, window: &mut Window) -> Stateful<Div> {
     with(e, h, r, bordered, autofocus, Tint::default(), window)
 }
+/// `control_with` for the face of a control whose focus an element around it holds (GPUI Kit's
+/// select root, which takes its keys): the ring, and no focus from a pointer press.
+pub fn face_of(e: Stateful<Div>, h: &FocusHandle, r: f32, bordered: bool, window: &mut Window) -> Stateful<Div> {
+    let mut e = e.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+    if !(visible() && h.is_focused(window)) { return e }
+    let positioned = e.style().position.is_some();
+    let tint = Tint::default();
+    e.when(!positioned, |d| d.relative()).opacity(1.).when(bordered, |d| d.border_color(tint.edge)).child(halo(r, bordered, tint.ring, RING_W)).child(ring_mark(h))
+}
 fn with(e: Stateful<Div>, h: FocusHandle, r: f32, bordered: bool, autofocus: bool, tint: Tint, window: &mut Window) -> Stateful<Div> {
     if autofocus { self::autofocus(&h); }
     let shown = visible() && h.is_focused(window);
