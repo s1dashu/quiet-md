@@ -150,6 +150,7 @@ pub fn fields(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
     let lab = |s: &str, el: AnyElement| div().flex().flex_col().gap(px(gg.label_gap)).child(Label::new(s.to_string())).child(el);
     let live = row()
         .child(item(&format!("Field（{typed} 个字）"), field_in(&g.inputs.name, w, cx).w(px(220.))))
+        .child(item("Input（GPUI Kit · 邮箱）", super::kit_in(&g.inputs.kit, w, cx).w(px(220.))))
         .child(item(&format!("Field · Sm {} 高（搜索框）", gg.field_sm_h), small_in(&g.inputs.search, "search", w, cx).w(px(220.))))
         .child(item("Select", drop(g, k, trigger, menu, cx)))
         .child(item("Select（设置页的下拉，键盘可用）", settings_select(g, cx)))

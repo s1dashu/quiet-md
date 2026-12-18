@@ -17,14 +17,14 @@ pub(crate) fn stopped_text(e: &str) -> String {
 }
 
 /// 输入恢复码: a layer of its own over the window (`shell::Ask::Close` when done).
-pub struct Form { pub(crate) a: Entity<crate::input::TextField>, pub(crate) busy: bool, pub(crate) error: Option<String> }
+pub struct Form { pub(crate) a: Entity<crate::design::Input>, pub(crate) busy: bool, pub(crate) error: Option<String> }
 
 impl EventEmitter<crate::shell::Ask> for Form {}
 
 impl Form {
     /// Opens it, the field taking the keyboard.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let a = cx.new(|cx| { let mut f = crate::input::TextField::new(tr("如 ABCD-EFGH-…，以前的 24 个词也可以", "Like ABCD-EFGH-…, or the 24 words of an older code").to_string(), cx); f.max_len = Some(400); f.size = 14.; f });
+        let a = cx.new(|cx| { let mut f = crate::design::Input::new(tr("如 ABCD-EFGH-…，以前的 24 个词也可以", "Like ABCD-EFGH-…, or the 24 words of an older code").to_string(), window, cx); f.max_len = Some(400); f.size = 14.; f });
         cx.subscribe_in(&a, window, |f, _, ev: &crate::input::TextFieldEvent, window, cx| match ev {
             crate::input::TextFieldEvent::Submit => f.submit(window, cx),
             crate::input::TextFieldEvent::Cancel => f.close(window, cx),

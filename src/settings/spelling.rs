@@ -2,21 +2,17 @@
 use crate::settings::view::SettingsView;
 use crate::spelling::settings_ui::FIELDS;
 use crate::design::{Button, ButtonSize, Field, FieldSize};
-use crate::input::{TextField, TextFieldEvent};
+use crate::design::Input;
+use crate::input::TextFieldEvent;
 use crate::design::rows::{group, row, switch}; use crate::l10n::tr; use crate::prefs::prefs;
-use crate::theme::Theme;
 use gpui::{prelude::FluentBuilder, *};
 use crate::spelling::settings_ui::unavailable;
 
 impl SettingsView {
-    fn spelling_field(&self, cx: &mut Context<Self>) -> Entity<TextField> {
+    fn spelling_field(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Input> {
         let me = cx.entity_id();
         if let Some(f) = FIELDS.with(|m| m.borrow().get(&me).map(|(f, _)| f.clone())) { return f }
-        let f = cx.new(|cx| {
-            let mut t = TextField::new(tr("添加单词", "Add a word"), cx);
-            t.placeholder_color = Theme::text_disabled();
-            t
-        });
+        let f = cx.new(|cx| { let mut t = Input::new(tr("添加单词", "Add a word"), window, cx); t.placeholder_color = crate::theme::Theme::text_disabled(); t });
         let sub = cx.subscribe(&f, |w, _, ev: &TextFieldEvent, cx| match ev {
             TextFieldEvent::Submit => w.add_spelling_word(cx),
             TextFieldEvent::Changed => cx.notify(),
@@ -50,7 +46,7 @@ impl SettingsView {
     }
 
     /// The 拼写和语法 group of 编辑.
-    pub(crate) fn spelling_group(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn spelling_group(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let title = Some(tr("拼写和语法", "Spelling and grammar"));
         if !crate::spelling::available() {
             return group("group-spelling", title, vec![row(tr("拼写检查", "Spell checking"), Some(unavailable().into()), div()).into_any_element()]);
@@ -80,14 +76,14 @@ impl SettingsView {
             rows.push(row(tr("语言", "Language"), Some(auto.into()),
                 self.select("spell-lang", choices.into_iter().map(|(_, n)| n).collect(), sel, move |w, i, cx| { let v = values[i].clone(); w.set_pref(|p| p.spell_lang = v, cx) }, cx)).into_any_element());
         }
-        rows.push(self.dictionary_row(cx));
+        rows.push(self.dictionary_row(window, cx));
         group("group-spelling", title, rows)
     }
 
     /// 自定义词典: the add field, then each word as a chip that removes it.
-    fn dictionary_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn dictionary_row(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let words = crate::spelling::words();
-        let field = self.spelling_field(cx);
+        let field = self.spelling_field(window, cx);
         let typed = !field.read(cx).text.trim().is_empty();
         let about = if words.is_empty() {
             if cfg!(mobile) { tr("学习过的单词不再标出。在拼错的单词上长按选「学习拼写」，或在这里添加。", "Words you teach are never marked. Press and hold a word and choose Learn Spelling, or add it here.") }

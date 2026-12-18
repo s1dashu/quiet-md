@@ -8,7 +8,7 @@ use crate::prefs::{typewriter, paragraph_focus, browsers, Preferences, prefs};
 use crate::{theme::{self, Theme}, themes, ui};
 use crate::design::{Select, SelectEvent, SelectItem, SelectList, Button, ButtonSize, Field, FieldSize, MenuItem, MenuLabel, Popover, Segment, Segmented, menu};
 use crate::ui::{TitleBarExt, TipExt};
-use crate::input::{TextField, TextFieldEvent};
+use crate::input::TextFieldEvent;
 use gpui::{prelude::FluentBuilder, *};
 use crate::prefs::{page_width_of, title_mode_of};
 use crate::settings::{Choice, DOWNLOAD, FontMenu, FontTarget, PAGE_S, PENDING_DOC, Page, REPO, SITE, THEME_CSS, about_icon, badge, button, folded, font_choices, font_info, font_sample, key_family, link_button, open_in_editor, phone, popup_button, pref_title, sample_page, sheet_rows};
@@ -76,14 +76,14 @@ pub(crate) struct SettingsView {
     pub(crate) font_menu: Option<FontMenu>,
     pub(crate) font_anchors: Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Bounds<Pixels>>>>,
     /// 快捷键's filter field.
-    pub(crate) settings_filter: Entity<TextField>,
+    pub(crate) settings_filter: Entity<crate::design::Input>,
     /// 设置 › 快速笔记's 子文件夹 and 名称格式, saved as they are typed.
-    pub(crate) quick_path_field: Entity<TextField>,
-    pub(crate) quick_name_field: Entity<TextField>,
+    pub(crate) quick_path_field: Entity<crate::design::Input>,
+    pub(crate) quick_name_field: Entity<crate::design::Input>,
     /// 设置 › 网络与隐私 › 网络代理, saved as typed once it reads as a proxy's address.
-    pub(crate) sync_proxy_field: Entity<TextField>,
+    pub(crate) sync_proxy_field: Entity<crate::design::Input>,
     /// 你的资料 › 昵称.
-    pub(crate) profile_name_field: Entity<TextField>,
+    pub(crate) profile_name_field: Entity<crate::design::Input>,
     /// 你的资料 › 头像: the picture being cut (`profile_ui::AvatarCrop`).
     pub(crate) avatar_crop: Option<crate::profile_ui::AvatarCrop>,
     pub(crate) shortcut_recording: Option<String>,
@@ -102,13 +102,9 @@ impl EventEmitter<SettingsAsk> for SettingsView {}
 
 impl SettingsView {
     pub(crate) fn new(store: crate::shared_store::SharedStore, focus: FocusHandle, host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let settings_filter = cx.new(|cx| {
-            let mut f = TextField::new(tr("搜索快捷键", "Search shortcuts"), cx);
-            f.placeholder_color = Theme::text_disabled();
-            f
-        });
-        let quick_field = |placeholder: &'static str, text: &str, cx: &mut Context<Self>| cx.new(|cx| {
-            let mut f = TextField::new(placeholder, cx);
+        let settings_filter = cx.new(|cx| { let mut f = crate::design::Input::new(tr("搜索快捷键", "Search shortcuts"), window, cx); f.placeholder_color = Theme::text_disabled(); f });
+        let mut quick_field = |placeholder: &'static str, text: &str, cx: &mut Context<Self>| cx.new(|cx| {
+            let mut f = crate::design::Input::new(placeholder, window, cx);
             f.placeholder_color = Theme::text_disabled();
             f.set_text(text, cx);
             f
@@ -408,11 +404,7 @@ impl SettingsView {
                 if crate::font_downloads::on_disk(&e.id) && crate::font_downloads::fonts(&e.id).is_none() { crate::font_downloads::want(&e.id, crate::font_downloads::Mode::Cache); }
             }
         }
-        let field = cx.new(|cx| {
-            let mut f = TextField::new(tr("搜索字体", "Search fonts"), cx);
-            f.placeholder_color = Theme::text_disabled();
-            f
-        });
+        let field = cx.new(|cx| { let mut f = crate::design::Input::new(tr("搜索字体", "Search fonts"), window, cx); f.placeholder_color = Theme::text_disabled(); f });
         // Typing re-filters the list; the keys walk it (the field stops the
         // window's own key handling, so the events come from here).
         let sub = cx.subscribe_in(&field, window, |w, _, ev: &TextFieldEvent, window, cx| {
@@ -794,7 +786,7 @@ impl SettingsView {
         let body = match page {
             Page::General => self.general_page(cx),
             Page::Appearance => self.appearance_page(cx),
-            Page::Editing => self.editing_page(cx),
+            Page::Editing => self.editing_page(window, cx),
             Page::Privacy => self.privacy_page(cx),
             Page::Shortcuts => self.shortcut_settings(cx),
             Page::Sync => self.sync_page(cx),
@@ -913,7 +905,7 @@ impl SettingsView {
 
     /// 编辑: how typing behaves, what ⌘N makes, quick notes and the snapshots kept (split off 通用,
     /// 2026-12-04).
-    fn editing_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn editing_page(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = prefs();
         let new_key = crate::shortcuts::hint("workspace::NewDoc", "⌘N");
         let vim_key = crate::shortcuts::hint("workspace::ToggleVim", "⌘ + Shift + J");
@@ -1002,7 +994,7 @@ impl SettingsView {
                         |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
             .child(group("group-history", Some(tr("版本历史", "Version history")), self.history_rows(cx)))
-            .child(self.spelling_group(cx))
+            .child(self.spelling_group(window, cx))
             .into_any_element()
     }
 
@@ -1260,11 +1252,11 @@ impl SettingsView {
     }
 
     /// A synced folder's ⋯ › 镜像到 Git 仓库… in Settings › Sync (`Act::Mirror`).
-    pub(crate) fn open_mirror(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn open_mirror(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-        self.open_mirror_form(key, cx);
+        self.open_mirror_form(key, window, cx);
         #[cfg(any(target_family = "wasm", target_os = "ios", target_os = "android"))]
-        let _ = (key, cx);
+        let _ = (key, window, cx);
     }
 
     /// 通用 › 快速笔记: where 新建笔记窗口 and the global shortcut put a note, and how it is named.
@@ -1278,7 +1270,7 @@ impl SettingsView {
             rows.push(row(tr("快速笔记保存到", "Quick notes go to"), desc(tr("「新建笔记窗口」和全局快捷键记下的笔记放在这个文件夹里。", "Notes from New Note Window and the global shortcut are saved in this folder.")),
                 self.select("quick-note-folder", open.into_iter().map(|r| r.1).collect(), at, move |w, i, cx| { let k = keys[i].clone(); w.set_pref(|p| p.quick_note_folder = k, cx) }, cx)).into_any_element());
         }
-        let field = |id: &'static str, f: &Entity<TextField>| Field::new(id).sized(FieldSize::Sm).w(px(200.)).child(div().flex_1().min_w_0().child(f.clone()));
+        let field = |id: &'static str, f: &Entity<crate::design::Input>| Field::new(id).sized(FieldSize::Sm).w(px(200.)).child(div().flex_1().min_w_0().child(f.clone()));
         let drop_empty = prefs().quick_note_drop_empty;
         rows.extend([
             row(tr("子文件夹", "Subfolder"), desc(tr("放在快速笔记文件夹里的哪个文件夹，用 / 分隔，没有就新建。也可以用下面的日期代码。", "Where in the quick notes folder they go, separated by /; missing folders are made. The date codes below work here too.")),

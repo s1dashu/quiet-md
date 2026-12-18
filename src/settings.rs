@@ -5,7 +5,6 @@
 use crate::{theme, themes, ui};
 use crate::design::{Button, ButtonSize, Field, FieldSize};
 use crate::design::Pointer;
-use crate::input::TextField;
 use gpui::{prelude::FluentBuilder, *};
 use std::sync::{Arc, LazyLock};
 
@@ -193,7 +192,7 @@ impl FontTarget {
 /// system's families (`crate::fonts`, read once per run); ↑ / ↓ walk the
 /// list, ↩ picks.
 pub struct FontMenu {
-    pub field: Entity<TextField>,
+    pub field: Entity<crate::design::Input>,
     pub(crate) target: FontTarget,
     /// The row the arrow keys or the pointer are on (a font can be listed
     /// twice: in 收藏 and in its section). Reset when the rows change.

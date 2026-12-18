@@ -238,6 +238,12 @@ fn field_email_is_ascii<F: FieldDriver>(cx: &mut TestAppContext) {
     let mut f = F::open(cx, "", true);
     f.typed("ａｂ＠ｃ。ｃｏｍ");
     assert_eq!(f.text(), "ab@c.com");
+    // a word back from the end of Latin then Chinese: one Chinese character, as the text field did
+    let mut f = F::open(cx, "", true);
+    for c in "sida@quiet 周报".chars() { f.typed(&c.to_string()) }
+    assert_eq!(f.text(), "sida@quiet周报", "no space in an address");
+    f.keys("alt-shift-left");
+    assert_eq!(f.selection(), "sida@quiet周".len().."sida@quiet周报".len());
 }
 
 /// #143: a single-line text longer than the field scrolls with the caret, at either end.
@@ -350,6 +356,57 @@ impl FieldDriver for OurField {
 }
 
 field_contract!(field_ours, super::OurField);
+
+// ---- Quiet's input on GPUI Kit's (`design::Input`) ----
+
+struct KitHost(Entity<super::Input>, std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>);
+impl Render for KitHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let at = self.1.clone();
+        around().child(div().relative().flex().w(px(240.)).h(px(32.)).child(self.0.clone())
+            .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()))
+    }
+}
+
+pub(crate) struct KitField { cx: VisualTestContext, field: Entity<super::Input>, at: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>> }
+impl KitField {
+    /// The platform's side: the input handler the field gave the window this frame.
+    fn platform<R>(&mut self, f: impl FnOnce(&mut dyn InputHandler, &mut Window, &mut App) -> R) -> R {
+        let field = self.field.clone();
+        let r = self.cx.update(|window, cx| super::Input::platform(&field, window, cx, f));
+        self.cx.run_until_parked();
+        r
+    }
+}
+impl FieldDriver for KitField {
+    fn open(cx: &mut TestAppContext, text: &str, email: bool) -> Self {
+        let at = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (host, vcx) = { let at = at.clone(); window_view(cx, move |window, cx| KitHost(cx.new(|cx| { let mut f = super::Input::new("", window, cx); f.email = email; f }), at)) };
+        let mut vcx = vcx.clone();
+        let field = vcx.update(|_, cx| host.read(cx).0.clone());
+        let text = text.to_string();
+        vcx.update(|window, cx| field.update(cx, |t, cx| { t.set_text(&text, cx); window.focus(&t.focus_handle(cx), cx); }));
+        field_heard(&mut vcx, &field);
+        vcx.run_until_parked();
+        KitField { cx: vcx, field, at }
+    }
+    fn keys(&mut self, keys: &str) { self.cx.simulate_keystrokes(keys); self.cx.run_until_parked(); }
+    fn typed(&mut self, text: &str) { self.cx.simulate_input(text); self.cx.run_until_parked(); }
+    fn mark(&mut self, text: &str) { let n = text.encode_utf16().count(); self.platform(|h, w, cx| h.replace_and_mark_text_in_range(None, text, Some(n..n), w, cx)) }
+    fn commit(&mut self, text: &str) { self.platform(|h, w, cx| h.replace_text_in_range(None, text, w, cx)) }
+    fn text(&mut self) -> String { self.cx.update(|_, cx| self.field.read(cx).text.clone()) }
+    fn selection(&mut self) -> Range<usize> { self.cx.update(|_, cx| self.field.read(cx).selection(cx)) }
+    fn query(&mut self) -> String { self.cx.update(|_, cx| self.field.read(cx).query().into_owned()) }
+    fn field_bounds(&mut self) -> Bounds<Pixels> { self.cx.update(|window, _| window.refresh()); self.cx.run_until_parked(); self.at.get().expect("the field is drawn") }
+    fn keyboard(&mut self) -> KeyboardKind { self.platform(|h, w, cx| h.keyboard_kind(w, cx)) }
+    fn caret_bounds(&mut self) -> Option<Bounds<Pixels>> {
+        self.field_bounds();
+        let c = { let t = self.text(); let e = self.selection().end; crate::input::to16(&t, e) };
+        self.platform(|h, w, cx| h.bounds_for_range(c..c, w, cx))
+    }
+}
+
+field_contract!(field_kit, super::KitField);
 
 // ---- selects ----
 

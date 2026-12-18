@@ -86,7 +86,7 @@ fn answer_in(front: crate::app::Win, all: Vec<crate::app::Win>, ask: Ask, cx: &m
             if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| e.reveal_first_cloud_bar(cx)) }
         }); }
         Ask::Settled => { let _ = front.update(cx, |w, _, cx| if let Some(id) = w.current.clone() { w.refresh_conflict_bars(&id, cx) }); }
-        Ask::Mirror(key) => { let _ = front.update(cx, |w, _, cx| w.settings.update(cx, |s, cx| s.open_mirror(&key, cx))); }
+        Ask::Mirror(key) => { let _ = front.update(cx, |w, window, cx| w.settings.update(cx, |s, cx| s.open_mirror(&key, window, cx))); }
         Ask::CheckUnused(dir) => { let _ = front.update(cx, |w, _, cx| w.check_unused(dir, cx)); }
     }
 }

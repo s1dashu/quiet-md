@@ -2,7 +2,8 @@
 use crate::settings::view::SettingsView;
 use crate::cloud::Cloud;
 use crate::design::{Button, ButtonSize, Field, FieldSize, color, geo};
-use crate::input::{TextField, TextFieldEvent};
+use crate::design::Input;
+use crate::input::TextFieldEvent;
 use crate::l10n::tr;
 use fdl_core::mirror::{self, Mirror};
 use gpui::prelude::FluentBuilder;
@@ -12,10 +13,10 @@ use crate::mirror_settings::{Form, Line, Mirrors, line, push, short};
 
 impl SettingsView {
     /// The folder's ⋯ › 镜像到 Git 仓库…: the form under its row, filled with the mirror it has.
-    pub(crate) fn open_mirror_form(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn open_mirror_form(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let old = Cloud::mirror_place(cx).and_then(|p| p.get(key).map(|m| { let t = p.token(&m.url).is_some(); (m, t) }));
         let has_token = old.as_ref().is_some_and(|o| o.1);
-        let field = |placeholder: SharedString, text: &str, cx: &mut Context<Self>| cx.new(|cx| { let mut f = TextField::new(placeholder, cx); f.set_text(text, cx); f });
+        let mut field = |placeholder: SharedString, text: &str, cx: &mut Context<Self>| cx.new(|cx| { let mut f = Input::new(placeholder, window, cx); f.set_text(text, cx); f });
         let url = field("https://github.com/you/notes".into(), &old.as_ref().map(|o| o.0.url.clone()).unwrap_or_default(), cx);
         let branch = field("main".into(), old.as_ref().map(|o| o.0.branch.as_str()).filter(|b| *b != "main").unwrap_or(""), cx);
         let token = field(if has_token { tr("已保存的令牌，留空不改", "Saved token; leave empty to keep it") } else { "github_pat_…" }.into(), "", cx);
@@ -101,7 +102,7 @@ impl SettingsView {
         let Some(f) = cx.global::<Mirrors>().form.as_ref() else { return div().into_any_element() };
         let (key, url, branch, token, existing, error) = (f.key.clone(), f.url.clone(), f.branch.clone(), f.token.clone(), f.existing, f.error.clone());
         // as 网络代理's field: drawn without a window, so no focus ring
-        let input = |id: &str, e: &Entity<TextField>| Field::new(SharedString::from(format!("mirror-{id}"))).sized(FieldSize::Sm).child(div().flex_1().min_w_0().child(e.clone()));
+        let input = |id: &str, e: &Entity<Input>| Field::new(SharedString::from(format!("mirror-{id}"))).sized(FieldSize::Sm).child(div().flex_1().min_w_0().child(e.clone()));
         let label = |s: &str| div().text_size(px(g.text_xs)).line_height(px(g.text_xs * 1.5)).text_color(color::muted_foreground()).child(s.to_string());
         let (k1, k2) = (key.clone(), key.clone());
         div().w_full().px(px(g.item_px)).pb(px(g.item_py)).child(

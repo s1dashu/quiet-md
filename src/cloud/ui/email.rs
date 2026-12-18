@@ -9,15 +9,15 @@
 
 use super::*;
 use crate::design::{Button, ButtonSize, Dialog, Field, Spinner, color};
-use crate::input::{TextField, TextFieldEvent};
+use crate::input::TextFieldEvent;
 use crate::shell::Ask;
 use gpui::prelude::FluentBuilder;
 use web_time::{Duration, Instant};
 
 pub struct EmailLogin {
     pub link: bool,
-    pub email: Entity<TextField>,
-    pub code: Entity<TextField>,
+    pub email: Entity<crate::design::Input>,
+    pub code: Entity<crate::design::Input>,
     /// The code was sent to this address: the second step.
     pub sent_to: Option<String>,
     /// When 重新发送 may be pressed.
@@ -31,8 +31,8 @@ impl EventEmitter<Ask> for EmailLogin {}
 impl EmailLogin {
     /// Opens it (`link`: to add an address to the account); the address field takes the keyboard.
     pub fn new(link: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let email = cx.new(|cx| { let mut f = TextField::new("name@example.com", cx); f.email = true; f.max_len = Some(254); f.size = 14.; f });
-        let code = cx.new(|cx| { let mut f = TextField::new("123456", cx); f.digits = true; f.max_len = Some(6); f.mono = true; f.size = 20.; f.line_height = 28.; f });
+        let email = cx.new(|cx| { let mut f = crate::design::Input::new("name@example.com", window, cx); f.email = true; f.max_len = Some(254); f.size = 14.; f });
+        let code = cx.new(|cx| { let mut f = crate::design::Input::new("123456", window, cx); f.digits = true; f.max_len = Some(6); f.mono = true; f.size = 20.; f.line_height = 28.; f });
         cx.subscribe_in(&email, window, |l, _, ev: &TextFieldEvent, window, cx| match ev {
             TextFieldEvent::Submit => l.send(window, cx),
             TextFieldEvent::Cancel => l.close(window, cx),

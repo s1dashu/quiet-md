@@ -1,7 +1,7 @@
 //! 版本历史's drawer and the bar over a version being viewed, drawn from the window's
 //! `HistoryView`; each button says what it does (`Act`) and the window does it.
 use crate::design::HEADER_H;
-use crate::input::TextField;
+use crate::design::Input;
 use crate::theme::{self, Theme};
 use crate::ui::format_time;
 use crate::design::{Button, ButtonSize, Popover, Segment, Segmented, menu as dmenu};
@@ -92,7 +92,7 @@ pub(crate) fn banner(h: &HistoryView, p: &Preview, to: &OnAct) -> Option<AnyElem
 /// The 版本历史 drawer: a floating card like the app's other panels (popover surface, 13pt text,
 /// rows as menu rows). Header: title, count, 全部 / 已命名; then the versions by day; at the foot,
 /// 保存当前版本 and, for the version being previewed, 另存副本 and 删除.
-pub(crate) fn drawer(h: &HistoryView, renaming: Option<(String, Entity<TextField>)>, keeps: bool, to: &OnAct, window: &Window) -> AnyElement {
+pub(crate) fn drawer(h: &HistoryView, renaming: Option<(String, Entity<Input>)>, keeps: bool, to: &OnAct, window: &Window) -> AnyElement {
     let selected = h.selected.clone();
     let (locals, clouds) = merged(&h.versions, &h.cloud);
     let all = locals.len() + clouds.len();

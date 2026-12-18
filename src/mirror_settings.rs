@@ -7,7 +7,7 @@
 
 use crate::cloud::Cloud;
 use crate::design::{Button, ButtonSize, Spinner, color, geo};
-use crate::input::TextField;
+use crate::design::Input;
 use crate::l10n::tr;
 use fdl_core::git_export::OtherHistory;
 use fdl_core::git_push::{Diverged, Refused};
@@ -37,9 +37,9 @@ pub(crate) struct Failure { pub(crate) text: String, pub(crate) force: bool }
 
 pub(crate) struct Form {
     pub(crate) key: String,
-    pub(crate) url: Entity<TextField>,
-    pub(crate) branch: Entity<TextField>,
-    pub(crate) token: Entity<TextField>,
+    pub(crate) url: Entity<Input>,
+    pub(crate) branch: Entity<Input>,
+    pub(crate) token: Entity<Input>,
     pub(crate) existing: bool,
     pub(crate) error: Option<String>,
     pub(crate) _subs: Vec<Subscription>,

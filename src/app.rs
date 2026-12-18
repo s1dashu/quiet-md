@@ -409,7 +409,7 @@ pub enum Confirm {
     /// 设置 › 版本历史's 清除本机历史版本: how many versions and bytes go.
     ClearHistory(usize, u64),
     /// The web's 新建文件夹 (its 添加文件夹…): the name typed.
-    NewFolder(Entity<crate::input::TextField>),
+    NewFolder(Entity<crate::design::Input>),
     /// 设置 › 更新日志's 回滚到此版本: the version.
     Rollback(String),
     /// First launch couldn't make the library in Documents (#660: Windows' 受控文件夹访问 or an antivirus

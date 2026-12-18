@@ -26,6 +26,7 @@ mod contract;
 pub mod dialog;
 pub mod field;
 pub mod focus;
+pub mod input;
 pub mod kit;
 pub mod layer;
 pub mod menu;
@@ -55,6 +56,7 @@ pub use control::{Checkbox, Radio, RadioGroup, Segment, Segmented, Slider, Swatc
 pub use dialog::{Dialog, DialogFocus, scrim, set_keyboard};
 #[allow(unused_imports)]
 pub use field::{Field, FieldError, FieldGroup, FieldSize, Label, Textarea};
+pub use input::Input;
 #[allow(unused_imports)]
 pub use scroll::ScrollBar;
 pub use select::{Select, SelectEvent, SelectItem, SelectList};
@@ -111,6 +113,8 @@ pub mod color {
     pub fn muted() -> Hsla { pick(N100, N800) }
     /// Captions, icons, row numbers.
     pub fn muted_foreground() -> Hsla { pick(N500, N400) }
+    /// Selected text in a field: Quiet's blue at 24%, as in the document (`Theme::selection`).
+    pub fn selection() -> Hsla { crate::theme::Theme::selection() }
     /// Placeholders: shadcn's `muted-foreground`.
     pub fn placeholder() -> Hsla { muted_foreground() }
     /// Under the pointer; a ghost button that is on.

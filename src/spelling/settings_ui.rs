@@ -1,7 +1,7 @@
 //! Settings › 编辑 › 拼写和语法: the two checks, the language, and the
 //! user's dictionary (学习拼写's words: add, remove).
 
-use crate::input::TextField;
+use crate::design::Input;
  use crate::l10n::tr; 
 use gpui::*;
 use std::cell::RefCell;
@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 thread_local! {
     /// Each window's 添加单词 field (made when its 编辑 page is first shown).
-    pub(crate) static FIELDS: RefCell<HashMap<EntityId, (Entity<TextField>, Subscription)>> = RefCell::new(HashMap::new());
+    pub(crate) static FIELDS: RefCell<HashMap<EntityId, (Entity<Input>, Subscription)>> = RefCell::new(HashMap::new());
 }
 
 /// Why there is no checking here, said where its switch would be.

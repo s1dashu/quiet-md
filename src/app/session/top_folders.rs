@@ -59,7 +59,7 @@ impl Workspace {
 
     /// The web's 新建文件夹: its name asked for in the confirmation dialog (↩ makes it, Esc cancels).
     fn new_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| crate::input::TextField::new(tr("文件夹名称", "Folder name"), cx));
+        let field = cx.new(|cx| crate::design::Input::new(tr("文件夹名称", "Folder name"), window, cx));
         cx.subscribe_in(&field, window, |w, _, ev: &crate::input::TextFieldEvent, window, cx| match ev {
             crate::input::TextFieldEvent::Submit => w.confirm_ok(window, cx),
             crate::input::TextFieldEvent::Cancel => w.dismiss_confirm(cx),

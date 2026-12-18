@@ -4,7 +4,8 @@
 
 use crate::design::{Button, Dialog, Field, FieldSize, Separator, scrim};
 use crate::design::Pointer;
-use crate::input::{TextField, TextFieldEvent};
+use crate::design::Input;
+use crate::input::TextFieldEvent;
 use crate::l10n::display_title;
 use crate::store::Entry;
 use crate::theme::{self, Theme};
@@ -32,7 +33,7 @@ pub(crate) struct MoveDialog {
     /// Never `Some(None)`: there is no 我的文档 above the top-level folders to move to.
     target: Option<Option<String>>,
     expanded: HashSet<String>,
-    search: Entity<TextField>,
+    search: Entity<Input>,
     scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
@@ -43,11 +44,7 @@ impl MoveDialog {
     /// `expanded`: the rows open at first (the top-level folder the pages are from). The search
     /// field takes the keys; Esc in it closes the dialog.
     pub(crate) fn new(ids: Vec<String>, rows: Arc<Vec<Entry>>, from: Option<String>, expanded: HashSet<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| {
-            let mut f = TextField::new("搜索目标位置", cx);
-            f.placeholder_color = Theme::text_placeholder();
-            f
-        });
+        let search = cx.new(|cx| Input::new("搜索目标位置", window, cx));
         let subs = vec![cx.subscribe_in(&search, window, |_, _, ev: &TextFieldEvent, _, cx| {
             if let TextFieldEvent::Cancel = ev { cx.emit(MoveAsk::Close); }
             cx.notify();

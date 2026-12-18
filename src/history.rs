@@ -8,7 +8,7 @@
 
  
 use fdl_core::editor::core::Core;
-use crate::input::TextField;
+use crate::design::Input;
 use crate::theme::Theme;
 use crate::ui::format_date;
 use crate::design::menu as dmenu;
@@ -110,7 +110,7 @@ pub struct Preview {
 
 pub struct VersionRename {
     pub name: String,
-    pub field: Entity<TextField>,
+    pub field: Entity<Input>,
     pub(crate) _subs: Vec<Subscription>,
 }
 
