@@ -33,7 +33,7 @@
 //! - 9102e714 composing after the text was emptied .......... test: field_ours::composes_after_emptied
 //! - b4d64b1d #563 lists filter by the text, not the 拼音 ..... test: field_ours::query_skips_composition
 //! - 9bda46b2 fields undo their typing and a composition .... test: field_ours::undoes_typing (its menu keys: menu::tests)
-//! - 366d03b8 email field: 。＠ full-width to ASCII ........... test: field_ours::email_is_ascii; device: the email keyboard (Android, iOS)
+//! - 366d03b8 email field: 。＠ full-width to ASCII ........... test: field_ours::email_is_ascii, asks_for_its_keyboard; device: the keyboard shown (Android, iOS)
 //! - 8bebfaf8 #143 a long line scrolls with the caret ....... test: field_ours::scrolls_with_the_caret
 //! - (forms) ↩ / Esc reach the form once, ↑↓ too, Tab goes on  test: field_ours::keys_are_the_forms
 //! - f26d249e #620 a tap brings Android's keyboard back ..... device: Android (the test platform has no software keyboard)
@@ -122,6 +122,8 @@ pub(crate) trait FieldDriver: Sized {
     /// which places an input method's candidates).
     fn field_bounds(&mut self) -> Bounds<Pixels>;
     fn caret_bounds(&mut self) -> Option<Bounds<Pixels>>;
+    /// The software keyboard the field asks for, as its input handler reports it to GPUI.
+    fn keyboard(&mut self) -> KeyboardKind;
     /// The events the field sent its form since last asked.
     fn events(&mut self) -> Vec<crate::input::TextFieldEvent> { FIELD_SAID.with(|e| e.take()) }
     /// The keys that went on past the field to what is around it, since last asked.
@@ -179,6 +181,13 @@ fn field_deletes_to_the_start<F: FieldDriver>(cx: &mut TestAppContext) {
     assert_eq!(f.selection(), 0..0);
     f.keys("end shift-left shift-left cmd-backspace");
     assert_eq!(f.text(), " wor", "with a selection, ⌘⌫ deletes only the selection");
+}
+
+/// 366d03b8: an email field asks a phone for its email keyboard (vendor patch 0065), a plain one
+/// for the text keyboard: a library's field must pass the kind on, not only its own fields.
+fn field_asks_for_its_keyboard<F: FieldDriver>(cx: &mut TestAppContext) {
+    assert_eq!(F::open(cx, "", true).keyboard(), KeyboardKind::Email);
+    assert_eq!(F::open(cx, "", false).keyboard(), KeyboardKind::Text);
 }
 
 /// 9102e714: a composition deleted by a key leaves nothing behind for the next one to replace.
@@ -274,6 +283,7 @@ macro_rules! field_contract {
             #[gpui::test] fn composes_after_emptied(cx: &mut TestAppContext) { field_composes_after_emptied::<$driver>(cx) }
             #[gpui::test] fn query_skips_composition(cx: &mut TestAppContext) { field_query_skips_composition::<$driver>(cx) }
             #[gpui::test] fn undoes_typing(cx: &mut TestAppContext) { field_undoes_typing::<$driver>(cx) }
+            #[gpui::test] fn asks_for_its_keyboard(cx: &mut TestAppContext) { super::field_asks_for_its_keyboard::<$driver>(cx) }
             #[gpui::test] fn email_is_ascii(cx: &mut TestAppContext) { field_email_is_ascii::<$driver>(cx) }
             #[gpui::test] fn scrolls_with_the_caret(cx: &mut TestAppContext) { super::field_scrolls_with_the_caret::<$driver>(cx) }
             #[gpui::test] fn keys_are_the_forms(cx: &mut TestAppContext) { super::field_keys_are_the_forms::<$driver>(cx) }
@@ -330,6 +340,7 @@ impl FieldDriver for OurField {
     fn selection(&mut self) -> Range<usize> { self.handler(|t, _, _| t.selection()) }
     fn query(&mut self) -> String { self.handler(|t, _, _| t.query().into_owned()) }
     fn field_bounds(&mut self) -> Bounds<Pixels> { self.cx.update(|window, _| window.refresh()); self.cx.run_until_parked(); self.at.get().expect("the field is drawn") }
+    fn keyboard(&mut self) -> KeyboardKind { self.handler(|t, window, cx| t.keyboard_kind(window, cx)) }
     fn caret_bounds(&mut self) -> Option<Bounds<Pixels>> {
         self.cx.update(|window, _| window.refresh());
         self.cx.run_until_parked();

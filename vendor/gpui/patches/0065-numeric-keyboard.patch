@@ -1,38 +1,228 @@
-A digits-only text field (a sign-in code) asks software keyboards for their number pad: TextInputConfiguration::numeric, mapped to UIKeyboardType::NumberPad on iOS (and to TYPE_CLASS_NUMBER by vendor/gpui_android). Without it the code field got the full keyboard.
+A digits-only text field (a sign-in code) asks software keyboards for their number pad, an email field for their email layout: KeyboardKind (Text, Number, Email), reported by InputHandler::keyboard_kind / EntityInputHandler::keyboard_kind (default Text) and handed to PlatformWindow::set_keyboard_kind when it changes, right before the configuration, which a change of the kind alone sends again (iOS reloads its keyboard on it). iOS maps it to UIKeyboardType::NumberPad / EmailAddress; vendor/gpui_android to TYPE_CLASS_NUMBER / TYPE_TEXT_VARIATION_EMAIL_ADDRESS, where Gboard's pinyin types . rather than 。. Without it the code field got the full keyboard and the sign-in address field the plain text one.
 
+The kind stays out of TextInputConfiguration so code that builds that struct field by field (GPUI Kit's gpui-base 1.0.0, `text_input_configuration()`) builds unchanged. It was the fields TextInputConfiguration::numeric (this patch) and ::email (0120, folded in here 2026-12-18).
+
+diff --git a/crates/gpui/src/input.rs b/crates/gpui/src/input.rs
+index 815ea9246e87f0fe66d575ccab3554ab746848a6..9f145864bd708a1b88320a257ce54b85cacf5355 100644
+--- a/crates/gpui/src/input.rs
++++ b/crates/gpui/src/input.rs
+@@ -1,5 +1,5 @@
+ use crate::{
+-    App, Bounds, ClipboardItem, Context, Entity, InputHandler, Pixels, TextInputConfiguration,
++    App, Bounds, ClipboardItem, Context, Entity, InputHandler, KeyboardKind, Pixels, TextInputConfiguration,
+     UTF16Selection, Window,
+ };
+ use std::ops::Range;
+@@ -137,6 +137,11 @@ pub trait EntityInputHandler: 'static + Sized {
+         TextInputConfiguration::default()
+     }
+ 
++    /// quiet.md: see [`InputHandler::keyboard_kind`] for details
++    fn keyboard_kind(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> KeyboardKind {
++        KeyboardKind::Text
++    }
++
+     /// See [`InputHandler::text_input_editable_range`] for details
+     fn text_input_editable_range(
+         &mut self,
+@@ -308,6 +313,10 @@ impl<V: EntityInputHandler> InputHandler for ElementInputHandler<V> {
+             .update(cx, |view, cx| view.text_input_configuration(window, cx))
+     }
+ 
++    fn keyboard_kind(&mut self, window: &mut Window, cx: &mut App) -> KeyboardKind {
++        self.view.update(cx, |view, cx| view.keyboard_kind(window, cx))
++    }
++
+     fn text_input_editable_range(
+         &mut self,
+         window: &mut Window,
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index ece1732be93b8c0bf9d33483514bca1cfe048206..8ae1c9cf0a320121d0fef51e1253b0cf6fe1ae84 100644
+index ece1732be93b8c0bf9d33483514bca1cfe048206..f33090ebc8c409f955844c5844877a3202ddb1cb 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -2791,6 +2791,9 @@ pub struct TextInputConfiguration {
-     pub suggestions: bool,
-     /// The action advertised on a software keyboard's confirm ("enter") key.
-     pub input_action: TextInputAction,
-+    /// quiet.md: the field takes digits only (a sign-in code): software keyboards show their
-+    /// number pad (iOS `UIKeyboardType::NumberPad`, Android `TYPE_CLASS_NUMBER`).
-+    pub numeric: bool,
+@@ -1325,6 +1325,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     /// element on web). Called only when the configuration changes, because
+     /// reconfiguring a live input session can restart the IME connection.
+     fn set_text_input_configuration(&mut self, _configuration: TextInputConfiguration) {}
++    /// quiet.md: the software keyboard the focused text region asks for ([`KeyboardKind`]). Called
++    /// when it changes, then [`Self::set_text_input_configuration`] follows, so a platform that
++    /// reloads its keyboard on a new configuration picks this up there.
++    fn set_keyboard_kind(&mut self, _kind: KeyboardKind) {}
+     fn prompt(
+         &self,
+         level: PromptLevel,
+@@ -2548,6 +2552,11 @@ impl PlatformInputHandler {
+         self.handler.text_input_configuration(window, cx)
+     }
+ 
++    /// quiet.md: see [`InputHandler::keyboard_kind`].
++    pub fn keyboard_kind(&mut self, window: &mut Window, cx: &mut App) -> KeyboardKind {
++        self.handler.keyboard_kind(window, cx)
++    }
++
+     /// See [`InputHandler::text_input_editable_range`].
+     pub fn text_input_editable_range(&mut self) -> Option<Range<usize>> {
+         self.cx
+@@ -2770,6 +2779,12 @@ pub trait InputHandler: 'static {
+     ) -> TextInputConfiguration {
+         TextInputConfiguration::default()
+     }
++
++    /// quiet.md: the software keyboard this handler asks for ([`KeyboardKind`]), queried with
++    /// [`Self::text_input_configuration`].
++    fn keyboard_kind(&mut self, _window: &mut Window, _cx: &mut App) -> KeyboardKind {
++        KeyboardKind::Text
++    }
  }
  
+ /// Platform text-assistance preferences for the focused text region.
+@@ -2793,6 +2808,23 @@ pub struct TextInputConfiguration {
+     pub input_action: TextInputAction,
+ }
+ 
++/// quiet.md: which software keyboard the focused text region asks for. Kept out of
++/// [`TextInputConfiguration`] so code that builds that struct field by field (GPUI Kit's inputs)
++/// builds unchanged; [`InputHandler::keyboard_kind`] reports it and
++/// [`PlatformWindow::set_keyboard_kind`] receives it, right before the configuration.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum KeyboardKind {
++    /// The system's text keyboard.
++    #[default]
++    Text,
++    /// Digits only (a sign-in code): the number pad (iOS `UIKeyboardType::NumberPad`, Android
++    /// `TYPE_CLASS_NUMBER`).
++    Number,
++    /// An email address: the email layout (iOS `UIKeyboardType::EmailAddress`, Android
++    /// `TYPE_TEXT_VARIATION_EMAIL_ADDRESS`, where a Chinese input method types `.` rather than `。`).
++    Email,
++}
++
  /// Automatic capitalization applied by software keyboards.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub enum Autocapitalize {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 665ff6b90b1c08442e19472f16e6cfd21bfb2434..455bb7f343b53deb081c15bf5c07020bd53201fc 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -21,7 +21,7 @@ use crate::{
+     RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
+     SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
+     SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
+-    SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
++    KeyboardKind, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
+     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
+     Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+     WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
+@@ -1548,6 +1548,8 @@ pub struct Window {
+     /// window, so that only actual changes are forwarded (reconfiguring a live
+     /// input session can restart the IME connection).
+     last_text_input_configuration: Option<TextInputConfiguration>,
++    /// quiet.md: the [`KeyboardKind`] most recently forwarded to the platform window.
++    last_keyboard_kind: KeyboardKind,
+     focused_text_input: Option<FocusId>,
+     pub(crate) image_cache_stack: Vec<AnyImageCache>,
+     pub(crate) rendered_frame: Frame,
+@@ -2756,6 +2758,7 @@ impl Window {
+             element_opacity: 1.0,
+             requested_autoscroll: None,
+             last_text_input_configuration: None,
++            last_keyboard_kind: KeyboardKind::Text,
+             focused_text_input: None,
+             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
+@@ -6497,14 +6500,22 @@ impl Window {
+     /// input handler the default configuration applies, so a field's
+     /// preferences don't outlive its focus.
+     fn apply_text_input_configuration(&mut self, cx: &mut App) {
+-        let configuration = match self.platform_window.take_input_handler() {
++        let (configuration, kind) = match self.platform_window.take_input_handler() {
+             Some(mut input_handler) => {
+                 let configuration = input_handler.text_input_configuration(self, cx);
++                let kind = input_handler.keyboard_kind(self, cx);
+                 self.platform_window.set_input_handler(input_handler);
+-                configuration
++                (configuration, kind)
+             }
+-            None => TextInputConfiguration::default(),
++            None => (TextInputConfiguration::default(), KeyboardKind::Text),
+         };
++        // quiet.md: the keyboard kind goes first, and a change of it alone sends the configuration
++        // again, for a platform that reloads its keyboard only on a new configuration
++        if self.last_keyboard_kind != kind {
++            self.platform_window.set_keyboard_kind(kind);
++            self.last_keyboard_kind = kind;
++            self.last_text_input_configuration = None;
++        }
+         if self.last_text_input_configuration.as_ref() != Some(&configuration) {
+             self.platform_window
+                 .set_text_input_configuration(configuration.clone());
 diff --git a/crates/gpui_platform_ios/src/ios/text_input.rs b/crates/gpui_platform_ios/src/ios/text_input.rs
-index cf72a35a405b48e62e5c6e222b68a492ad0ad917..7eea67dea0264969960c797c15fbf6cdb91cdc50 100644
+index cf72a35a405b48e62e5c6e222b68a492ad0ad917..1df31c2921223c86fd012e1de10dc0f37c4e2e5c 100644
 --- a/crates/gpui_platform_ios/src/ios/text_input.rs
 +++ b/crates/gpui_platform_ios/src/ios/text_input.rs
-@@ -238,7 +238,8 @@ define_class!(
+@@ -1,6 +1,6 @@
+ use super::window::{IosWindowState, WindowReference};
+ use gpui::{
+-    Autocapitalize, PlatformInputHandler, TextInputAction, TextInputConfiguration,
++    Autocapitalize, KeyboardKind, PlatformInputHandler, TextInputAction, TextInputConfiguration,
+     TextInputStateChange, px,
+ };
+ use objc2::rc::{Retained, Weak};
+@@ -114,6 +114,7 @@ pub(super) struct TextInputIvars {
+     input_field: Cell<Option<gpui::FocusId>>,
+     session: RefCell<Rc<()>>,
+     configuration: RefCell<TextInputConfiguration>,
++    keyboard_kind: Cell<KeyboardKind>,
+     delegate: RefCell<Weak<ProtocolObject<dyn UITextInputDelegate>>>,
+     marked_style: RefCell<Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>>>,
+     keyboard_desired: Cell<bool>,
+@@ -238,7 +239,8 @@ define_class!(
  
      unsafe impl UITextInputTraits for TextInputView {
          #[unsafe(method(keyboardType))]
 -        fn keyboard_type(&self) -> UIKeyboardType { UIKeyboardType::Default }
-+        // quiet.md: a digits-only field gets the number pad
-+        fn keyboard_type(&self) -> UIKeyboardType { if self.ivars().configuration.borrow().numeric { UIKeyboardType::NumberPad } else { UIKeyboardType::Default } }
++        // quiet.md: a digits-only field gets the number pad, an email field the email keyboard
++        fn keyboard_type(&self) -> UIKeyboardType { match self.ivars().keyboard_kind.get() { KeyboardKind::Number => UIKeyboardType::NumberPad, KeyboardKind::Email => UIKeyboardType::EmailAddress, KeyboardKind::Text => UIKeyboardType::Default } }
          #[unsafe(method(autocorrectionType))]
          fn autocorrection_type(&self) -> UITextAutocorrectionType {
              if self.ivars().configuration.borrow().autocorrect { UITextAutocorrectionType::Yes } else { UITextAutocorrectionType::No }
-@@ -925,6 +926,7 @@ pub(super) mod tests {
-             autocapitalize: Autocapitalize::Sentences,
-             suggestions: true,
-             input_action: TextInputAction::Search,
-+            numeric: false,
-         });
-         assert_eq!(view.autocorrectionType(), UITextAutocorrectionType::Yes);
-         assert_eq!(
+@@ -499,6 +501,7 @@ impl TextInputView {
+             input_field: Cell::new(None),
+             session: RefCell::new(Rc::new(())),
+             configuration: RefCell::new(TextInputConfiguration::default()),
++            keyboard_kind: Cell::new(KeyboardKind::Text),
+             delegate: RefCell::new(Weak::default()),
+             marked_style: RefCell::new(None),
+             keyboard_desired: Cell::new(false),
+@@ -655,6 +658,15 @@ impl TextInputView {
+         }
+     }
+ 
++    /// quiet.md: the keyboard kind, applied with the configuration that follows it
++    /// (`PlatformWindow::set_keyboard_kind`).
++    pub(super) fn set_keyboard_kind(&self, kind: KeyboardKind) {
++        if self.ivars().keyboard_kind.replace(kind) != kind {
++            self.ivars().configuration_changed.set(true);
++            self.refresh_keyboard();
++        }
++    }
++
+     pub(super) fn set_configuration(&self, configuration: &TextInputConfiguration) {
+         if *self.ivars().configuration.borrow() == *configuration {
+             return;
+diff --git a/crates/gpui_platform_ios/src/ios/window.rs b/crates/gpui_platform_ios/src/ios/window.rs
+index 0086cb9de5604f80caabc1a57ed78c526f1352f8..47eeb6944e0ea75a43679962dca64d13e5a135d5 100644
+--- a/crates/gpui_platform_ios/src/ios/window.rs
++++ b/crates/gpui_platform_ios/src/ios/window.rs
+@@ -928,6 +928,11 @@ impl PlatformWindow for IosWindow {
+         handler
+     }
+ 
++    // quiet.md: the keyboard a field asks for (patch 0065)
++    fn set_keyboard_kind(&mut self, kind: gpui::KeyboardKind) {
++        self.text_input_view.set_keyboard_kind(kind);
++    }
++
+     fn prompt(
+         &self,
+         _level: PromptLevel,

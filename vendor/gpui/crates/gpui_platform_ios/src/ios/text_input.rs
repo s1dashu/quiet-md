@@ -1,6 +1,6 @@
 use super::window::{IosWindowState, WindowReference};
 use gpui::{
-    Autocapitalize, PlatformInputHandler, TextInputAction, TextInputConfiguration,
+    Autocapitalize, KeyboardKind, PlatformInputHandler, TextInputAction, TextInputConfiguration,
     TextInputStateChange, px,
 };
 use objc2::rc::{Retained, Weak};
@@ -114,6 +114,7 @@ pub(super) struct TextInputIvars {
     input_field: Cell<Option<gpui::FocusId>>,
     session: RefCell<Rc<()>>,
     configuration: RefCell<TextInputConfiguration>,
+    keyboard_kind: Cell<KeyboardKind>,
     delegate: RefCell<Weak<ProtocolObject<dyn UITextInputDelegate>>>,
     marked_style: RefCell<Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>>>,
     keyboard_desired: Cell<bool>,
@@ -261,8 +262,8 @@ define_class!(
 
     unsafe impl UITextInputTraits for TextInputView {
         #[unsafe(method(keyboardType))]
-        // quiet.md: a digits-only field gets the number pad
-        fn keyboard_type(&self) -> UIKeyboardType { let c = self.ivars().configuration.borrow(); if c.numeric { UIKeyboardType::NumberPad } else if c.email { UIKeyboardType::EmailAddress } else { UIKeyboardType::Default } }
+        // quiet.md: a digits-only field gets the number pad, an email field the email keyboard
+        fn keyboard_type(&self) -> UIKeyboardType { match self.ivars().keyboard_kind.get() { KeyboardKind::Number => UIKeyboardType::NumberPad, KeyboardKind::Email => UIKeyboardType::EmailAddress, KeyboardKind::Text => UIKeyboardType::Default } }
         #[unsafe(method(autocorrectionType))]
         fn autocorrection_type(&self) -> UITextAutocorrectionType {
             if self.ivars().configuration.borrow().autocorrect { UITextAutocorrectionType::Yes } else { UITextAutocorrectionType::No }
@@ -557,6 +558,7 @@ impl TextInputView {
             input_field: Cell::new(None),
             session: RefCell::new(Rc::new(())),
             configuration: RefCell::new(TextInputConfiguration::default()),
+            keyboard_kind: Cell::new(KeyboardKind::Text),
             delegate: RefCell::new(Weak::default()),
             marked_style: RefCell::new(None),
             keyboard_desired: Cell::new(false),
@@ -711,6 +713,15 @@ impl TextInputView {
         // stale queued request to become first responder after focus was lost.
         unsafe {
             self.performSelector_withObject_afterDelay(sel!(reconcileTextInput), None, 0.0);
+        }
+    }
+
+    /// quiet.md: the keyboard kind, applied with the configuration that follows it
+    /// (`PlatformWindow::set_keyboard_kind`).
+    pub(super) fn set_keyboard_kind(&self, kind: KeyboardKind) {
+        if self.ivars().keyboard_kind.replace(kind) != kind {
+            self.ivars().configuration_changed.set(true);
+            self.refresh_keyboard();
         }
     }
 
@@ -984,8 +995,6 @@ pub(super) mod tests {
             autocapitalize: Autocapitalize::Sentences,
             suggestions: true,
             input_action: TextInputAction::Search,
-            numeric: false,
-            email: false,
         });
         assert_eq!(view.autocorrectionType(), UITextAutocorrectionType::Yes);
         assert_eq!(

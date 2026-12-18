@@ -929,6 +929,11 @@ impl PlatformWindow for IosWindow {
         handler
     }
 
+    // quiet.md: the keyboard a field asks for (patch 0065)
+    fn set_keyboard_kind(&mut self, kind: gpui::KeyboardKind) {
+        self.text_input_view.set_keyboard_kind(kind);
+    }
+
     fn prompt(
         &self,
         _level: PromptLevel,

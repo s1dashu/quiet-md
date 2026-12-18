@@ -740,6 +740,7 @@ pub(crate) struct State {
     input: RefCell<Option<PlatformInputHandler>>,
     epoch: Cell<u64>,
     config: RefCell<TextInputConfiguration>,
+    keyboard: Cell<gpui::KeyboardKind>,
     contacts: RefCell<HashMap<i32, (TouchId, Point<Pixels>)>>,
     next_contact: Cell<u64>,
     force_render: Cell<bool>,
@@ -766,6 +767,7 @@ impl State {
             input: RefCell::new(None),
             epoch: Cell::new(0),
             config: RefCell::new(TextInputConfiguration::default()),
+            keyboard: Cell::new(gpui::KeyboardKind::Text),
             contacts: RefCell::new(HashMap::new()),
             next_contact: Cell::new(0),
             force_render: Cell::new(false),
@@ -1068,6 +1070,8 @@ impl PlatformWindow for AndroidWindow {
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
         self.0.input.borrow_mut().take()
     }
+    // quiet.md: kept for `input_configuration`; the configuration that follows tells the activity
+    fn set_keyboard_kind(&mut self, kind: gpui::KeyboardKind) { self.0.keyboard.set(kind); }
     fn set_text_input_configuration(&mut self, config: TextInputConfiguration) {
         *self.0.config.borrow_mut() = config;
         self.0.host.call("inputConfigurationChanged", "()V", &[]);
@@ -1209,7 +1213,7 @@ impl PlatformWindow for AndroidWindow {
 }
 pub(crate) fn input_configuration() -> serde_json::Value {
     with_platform(|p| {
-        p.state().map(|s|{let c=s.config.borrow();serde_json::json!({"autocorrect":c.autocorrect,"suggestions":c.suggestions,"capitalize":format!("{:?}",c.autocapitalize),"action":format!("{:?}",c.input_action),"numeric":c.numeric,"email":c.email})}).unwrap_or_default()
+        p.state().map(|s|{let c=s.config.borrow();serde_json::json!({"autocorrect":c.autocorrect,"suggestions":c.suggestions,"capitalize":format!("{:?}",c.autocapitalize),"action":format!("{:?}",c.input_action),"numeric":s.keyboard.get()==gpui::KeyboardKind::Number,"email":s.keyboard.get()==gpui::KeyboardKind::Email})}).unwrap_or_default()
     })
 }
 impl AndroidPlatform {

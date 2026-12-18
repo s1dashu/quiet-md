@@ -1,5 +1,5 @@
 use crate::{
-    App, Bounds, ClipboardItem, Context, Entity, InputHandler, Pixels, TextInputConfiguration,
+    App, Bounds, ClipboardItem, Context, Entity, InputHandler, KeyboardKind, Pixels, TextInputConfiguration,
     UTF16Selection, Window,
 };
 use std::ops::Range;
@@ -135,6 +135,11 @@ pub trait EntityInputHandler: 'static + Sized {
         _cx: &mut Context<Self>,
     ) -> TextInputConfiguration {
         TextInputConfiguration::default()
+    }
+
+    /// quiet.md: see [`InputHandler::keyboard_kind`] for details
+    fn keyboard_kind(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> KeyboardKind {
+        KeyboardKind::Text
     }
 
     /// See [`InputHandler::text_input_editable_range`] for details
@@ -306,6 +311,10 @@ impl<V: EntityInputHandler> InputHandler for ElementInputHandler<V> {
     ) -> TextInputConfiguration {
         self.view
             .update(cx, |view, cx| view.text_input_configuration(window, cx))
+    }
+
+    fn keyboard_kind(&mut self, window: &mut Window, cx: &mut App) -> KeyboardKind {
+        self.view.update(cx, |view, cx| view.keyboard_kind(window, cx))
     }
 
     fn text_input_editable_range(

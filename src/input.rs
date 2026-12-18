@@ -744,8 +744,8 @@ fn compose(text: &mut String, sel: &Range<usize>, marked: Option<Range<usize>>, 
 
 impl EntityInputHandler for TextField {
     // a digits-only field (a sign-in code) asks a phone for its number keyboard, an email field for its email one
-    fn text_input_configuration(&mut self, _: &mut Window, _: &mut Context<Self>) -> TextInputConfiguration {
-        TextInputConfiguration { numeric: self.digits, email: self.email, ..Default::default() }
+    fn keyboard_kind(&mut self, _: &mut Window, _: &mut Context<Self>) -> gpui::KeyboardKind {
+        if self.digits { gpui::KeyboardKind::Number } else if self.email { gpui::KeyboardKind::Email } else { gpui::KeyboardKind::Text }
     }
 
     fn text_for_range(

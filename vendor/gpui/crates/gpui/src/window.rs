@@ -21,7 +21,7 @@ use crate::{
     RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
     SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
     SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
-    SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
+    KeyboardKind, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
     Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
@@ -1548,6 +1548,8 @@ pub struct Window {
     /// window, so that only actual changes are forwarded (reconfiguring a live
     /// input session can restart the IME connection).
     last_text_input_configuration: Option<TextInputConfiguration>,
+    /// quiet.md: the [`KeyboardKind`] most recently forwarded to the platform window.
+    last_keyboard_kind: KeyboardKind,
     focused_text_input: Option<FocusId>,
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
@@ -2760,6 +2762,7 @@ impl Window {
             element_opacity: 1.0,
             requested_autoscroll: None,
             last_text_input_configuration: None,
+            last_keyboard_kind: KeyboardKind::Text,
             focused_text_input: None,
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
@@ -6550,14 +6553,22 @@ impl Window {
     /// input handler the default configuration applies, so a field's
     /// preferences don't outlive its focus.
     fn apply_text_input_configuration(&mut self, cx: &mut App) {
-        let configuration = match self.platform_window.take_input_handler() {
+        let (configuration, kind) = match self.platform_window.take_input_handler() {
             Some(mut input_handler) => {
                 let configuration = input_handler.text_input_configuration(self, cx);
+                let kind = input_handler.keyboard_kind(self, cx);
                 self.platform_window.set_input_handler(input_handler);
-                configuration
+                (configuration, kind)
             }
-            None => TextInputConfiguration::default(),
+            None => (TextInputConfiguration::default(), KeyboardKind::Text),
         };
+        // quiet.md: the keyboard kind goes first, and a change of it alone sends the configuration
+        // again, for a platform that reloads its keyboard only on a new configuration
+        if self.last_keyboard_kind != kind {
+            self.platform_window.set_keyboard_kind(kind);
+            self.last_keyboard_kind = kind;
+            self.last_text_input_configuration = None;
+        }
         if self.last_text_input_configuration.as_ref() != Some(&configuration) {
             self.platform_window
                 .set_text_input_configuration(configuration.clone());

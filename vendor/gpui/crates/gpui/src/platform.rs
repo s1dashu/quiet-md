@@ -1340,6 +1340,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// element on web). Called only when the configuration changes, because
     /// reconfiguring a live input session can restart the IME connection.
     fn set_text_input_configuration(&mut self, _configuration: TextInputConfiguration) {}
+    /// quiet.md: the software keyboard the focused text region asks for ([`KeyboardKind`]). Called
+    /// when it changes, then [`Self::set_text_input_configuration`] follows, so a platform that
+    /// reloads its keyboard on a new configuration picks this up there.
+    fn set_keyboard_kind(&mut self, _kind: KeyboardKind) {}
     fn prompt(
         &self,
         level: PromptLevel,
@@ -2579,6 +2583,11 @@ impl PlatformInputHandler {
         self.handler.text_input_configuration(window, cx)
     }
 
+    /// quiet.md: see [`InputHandler::keyboard_kind`].
+    pub fn keyboard_kind(&mut self, window: &mut Window, cx: &mut App) -> KeyboardKind {
+        self.handler.keyboard_kind(window, cx)
+    }
+
     /// See [`InputHandler::text_input_editable_range`].
     pub fn text_input_editable_range(&mut self) -> Option<Range<usize>> {
         self.cx
@@ -2801,6 +2810,12 @@ pub trait InputHandler: 'static {
     ) -> TextInputConfiguration {
         TextInputConfiguration::default()
     }
+
+    /// quiet.md: the software keyboard this handler asks for ([`KeyboardKind`]), queried with
+    /// [`Self::text_input_configuration`].
+    fn keyboard_kind(&mut self, _window: &mut Window, _cx: &mut App) -> KeyboardKind {
+        KeyboardKind::Text
+    }
 }
 
 /// Platform text-assistance preferences for the focused text region.
@@ -2831,13 +2846,23 @@ pub struct TextInputConfiguration {
     pub suggestions: bool,
     /// The action advertised on a software keyboard's confirm ("enter") key.
     pub input_action: TextInputAction,
-    /// quiet.md: the field takes digits only (a sign-in code): software keyboards show their
-    /// number pad (iOS `UIKeyboardType::NumberPad`, Android `TYPE_CLASS_NUMBER`).
-    pub numeric: bool,
-    /// quiet.md: the field takes an email address: software keyboards show their email layout
-    /// (iOS `UIKeyboardType::EmailAddress`, Android `TYPE_TEXT_VARIATION_EMAIL_ADDRESS`, where a
-    /// Chinese input method types `.` rather than `。`).
-    pub email: bool,
+}
+
+/// quiet.md: which software keyboard the focused text region asks for. Kept out of
+/// [`TextInputConfiguration`] so code that builds that struct field by field (GPUI Kit's inputs)
+/// builds unchanged; [`InputHandler::keyboard_kind`] reports it and
+/// [`PlatformWindow::set_keyboard_kind`] receives it, right before the configuration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyboardKind {
+    /// The system's text keyboard.
+    #[default]
+    Text,
+    /// Digits only (a sign-in code): the number pad (iOS `UIKeyboardType::NumberPad`, Android
+    /// `TYPE_CLASS_NUMBER`).
+    Number,
+    /// An email address: the email layout (iOS `UIKeyboardType::EmailAddress`, Android
+    /// `TYPE_TEXT_VARIATION_EMAIL_ADDRESS`, where a Chinese input method types `.` rather than `。`).
+    Email,
 }
 
 /// Automatic capitalization applied by software keyboards.
