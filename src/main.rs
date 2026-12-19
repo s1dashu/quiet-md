@@ -404,6 +404,9 @@ fn main() {
     if let Some(rest) = std::env::args_os().nth(1).filter(|a| a == "--update-swap").map(|_| std::env::args_os().skip(2).collect::<Vec<_>>()) { std::process::exit(update::swap_main(&rest)) }
     #[cfg(any(target_os = "macos", windows))]
     if let Some(args) = cli_args() { quiet_cli::main(args) }
+    // 打印 and 下载为 › PDF's helper on Linux (printing/webkit.rs), started by the app.
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).is_some_and(|a| a == printing::webkit::FLAG) { std::process::exit(printing::webkit::helper_main(&std::env::args().skip(2).collect::<Vec<_>>())) }
     // `--self-test`: runs the built-in release checks in launches of its own.
     if let Some(code) = selftest::command() { std::process::exit(code) }
     logging::init();

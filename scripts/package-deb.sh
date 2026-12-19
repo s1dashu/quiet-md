@@ -26,6 +26,7 @@ install -Dm644 LICENSE "$root/usr/share/doc/quiet-md/copyright"
 install -Dm644 THIRD_PARTY.md "$root/usr/share/doc/quiet-md/THIRD_PARTY.md"
 # The libraries the programs link, as packages (dpkg-shlibdeps wants a debian/control beside them),
 # and those GPUI opens itself: Vulkan, xkbcommon for X11, Wayland's client and cursor.
+# WebKitGTK is only recommended: printing and PDF export open it when asked for (printing/webkit.rs).
 mkdir -p "$stage/debian" "$root/DEBIAN"
 printf 'Source: quiet-md\n\nPackage: quiet-md\nArchitecture: amd64\n' > "$stage/debian/control"
 linked=$(cd "$stage" && dpkg-shlibdeps --ignore-missing-info -O quiet-md/usr/bin/quiet_md quiet-md/usr/bin/quiet | sed -n 's/^shlibs:Depends=//p')
@@ -38,7 +39,7 @@ Architecture: amd64
 Maintainer: s1dashu <s1dashu@users.noreply.github.com>
 Installed-Size: $size
 Depends: $linked, libvulkan1, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libx11-data
-Recommends: fonts-noto-cjk
+Recommends: fonts-noto-cjk, libwebkit2gtk-4.1-0
 Section: editors
 Priority: optional
 Homepage: https://quiet.md

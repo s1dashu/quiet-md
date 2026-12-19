@@ -3,16 +3,20 @@
 //! straight to a file for PDF, or behind the system print panel for 打印.
 //! Windows: the same page in a hidden WebView2, then `PrintToPdf`, or the
 //! system print dialog followed by WebView2's `Print` to the chosen printer.
+//! Linux: the same page in the system's WebKitGTK, in a helper of its own (`webkit`).
 
 use gpui::*;
 use std::path::PathBuf;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::time::Duration;
 
-pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"));
+
+#[cfg(target_os = "linux")]
+pub mod webkit;
 
 pub enum Job {
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))] // No backend elsewhere.
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))] // No backend elsewhere.
     Pdf(PathBuf),
     Print,
 }
@@ -31,11 +35,25 @@ pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut 
         let html = if numbers { html.replacen("</head>", "<style>@page{@bottom-center{content:counter(page);font:9pt sans-serif;color:#737373}}</style></head>", 1) } else { html };
         webview2::run(html, title, job, parent, cx).await
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (title, parent); // GTK names the print job after the page's <title>; the dialog has no parent of ours.
+        let pdf = match job { Job::Pdf(p) => Some(p), Job::Print => None };
+        cx.background_executor().spawn(async move { webkit::run(&html, pdf.as_deref(), numbers) }).await
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = (html, title, job, numbers, parent, cx);
         Err(crate::l10n::tr("打印和导出 PDF 需要 macOS 或 Windows", "Printing and PDF export need macOS or Windows").into())
     }
+}
+
+/// Whether this system can print: Err with what's missing (Linux: WebKitGTK, asked of a helper).
+pub async fn ready(cx: &mut AsyncApp) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    { cx.background_executor().spawn(async { webkit::check() }).await }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = cx; Ok(()) }
 }
 
 #[cfg(target_os = "macos")]

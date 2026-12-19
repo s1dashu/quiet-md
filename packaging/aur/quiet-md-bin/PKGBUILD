@@ -11,6 +11,7 @@ url='https://quiet.md'
 license=(MIT)
 depends=(glibc libgcc fontconfig hicolor-icon-theme libx11 libxcb libxkbcommon libxkbcommon-x11 vulkan-icd-loader wayland xdg-utils)
 optdepends=('noto-fonts-cjk: CJK fonts'
+            'webkit2gtk-4.1: printing and PDF export'
             'xdg-desktop-portal: native file picker')
 provides=("quiet-md=$pkgver")
 conflicts=(quiet-md)

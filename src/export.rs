@@ -21,7 +21,7 @@ fn done(window: AnyWindowHandle, busy: &'static str, cx: &mut App) {
     crate::design::toast::dismiss_where(window, |tone, t| tone == ToastKind::Info && t == busy, cx);
 }
 
-/// Printing and PDF need macOS or Windows: says so in `window` when not.
+/// Printing and PDF need macOS, Windows or Linux: says so in `window` when not.
 fn supported(window: AnyWindowHandle, cx: &mut App) -> bool {
     if !printing::SUPPORTED { toast(window, ToastKind::Error, crate::l10n::tr("打印和导出 PDF 需要 macOS 或 Windows", "Printing and PDF export need macOS or Windows"), cx); }
     printing::SUPPORTED
@@ -33,9 +33,11 @@ pub(crate) fn pdf(doc: Option<(Document, Vec<String>)>, window: &mut Window, cx:
     if !supported(h, cx) { return }
     let Some((doc, subs)) = doc else { return };
     let name = file_name(&doc);
-    let path = save_path(&format!("{name}.pdf"), cx);
     let view = crate::platform::handle_of(window);
     cx.spawn(async move |cx| {
+        // What's missing (Linux: WebKitGTK) is said before the save panel, not after it.
+        if let Err(e) = printing::ready(cx).await { cx.update(|cx| toast(h, ToastKind::Error, &e, cx)); return }
+        let path = cx.update(|cx| save_path(&format!("{name}.pdf"), cx));
         let Some(mut path) = path.await else { return };
         // The save panel lets the name lose its `.pdf`; add it back, but never
         // replace a file the panel didn't ask about.
@@ -55,7 +57,9 @@ pub(crate) fn pdf(doc: Option<(Document, Vec<String>)>, window: &mut Window, cx:
         let _ = fdl_core::vfs::remove_file(&path);
         let res = printing::run(html, name, Job::Pdf(path.clone()), view, cx).await;
         let ok = matches!(res, Ok(true)) && path.fs_is_file();
-        cx.update(|cx| if ok { done(h, crate::l10n::text("正在导出文档"), cx) } else { toast(h, ToastKind::Error, crate::l10n::text("导出失败，请重试"), cx) });
+        // A failure with its own message (no WebView2, no WebKitGTK) says it.
+        let why = match res { Err(e) => e, _ => crate::l10n::text("导出失败，请重试").to_string() };
+        cx.update(|cx| if ok { done(h, crate::l10n::text("正在导出文档"), cx) } else { toast(h, ToastKind::Error, &why, cx) });
     })
     .detach();
 }
@@ -68,8 +72,9 @@ pub(crate) fn print(doc: Option<(Document, Vec<String>)>, window: &mut Window, c
     let name = file_name(&doc);
     let html = crate::html::to_html(&doc, &crate::html::Options { sub_pages: &subs, style: crate::themes::active() });
     let view = crate::platform::handle_of(window);
-    toast(h, ToastKind::Info, crate::l10n::text("文档打印中"), cx);
     cx.spawn(async move |cx| {
+        if let Err(e) = printing::ready(cx).await { cx.update(|cx| toast(h, ToastKind::Error, &e, cx)); return }
+        cx.update(|cx| toast(h, ToastKind::Info, crate::l10n::text("文档打印中"), cx));
         let res = printing::run(html, name, Job::Print, view, cx).await;
         cx.update(|cx| match res {
             Ok(_) => done(h, crate::l10n::text("文档打印中"), cx),
