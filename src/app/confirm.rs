@@ -404,7 +404,7 @@ impl Workspace {
                             .child(Checkbox::new(on))
                             .child(ui_text(match c { Confirm::OpenApp { scheme, .. } => crate::localized_format!("始终允许 {}: 链接", "Always allow {}: links", scheme).into(), _ => SharedString::from(crate::l10n::text("不再提示")) })), 6.)
                             // a checkbox: space ticks it, ↩ answers the dialog
-                            .space_only().on_click(cx.listener(|w, _, _, cx| {
+                            .space_only().kind(crate::design::focus::Kind::Check { on, partial: false }).on_click(cx.listener(|w, _, _, cx| {
                                 match &mut w.confirm {
                                     Some(Confirm::Refs { no_ask, .. }) => *no_ask = !*no_ask,
                                     Some(Confirm::OpenApp { always, .. }) => *always = !*always,

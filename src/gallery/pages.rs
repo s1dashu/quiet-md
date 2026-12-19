@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::design::{Badge, Button, ButtonSize, Card, Dialog, Field, FieldError, FieldGroup, Popover, RadioGroup, Item, Kbd, Label, MenuItem, MenuLabel, MenuSeparator, Radio, Segment, Segmented, Separator, Slider, Switch, Textarea, Toast, ToastTone, geo};
-use crate::design::focus::{Focusable, focusable};
+use crate::design::focus::{Focusable, Kind, focusable};
 
 type Cx<'a> = Context<'a, Gallery>;
 
@@ -13,10 +13,11 @@ const OPS: [&str; 6] = ["是", "不是", "包含", "不包含", "为空", "不�
 const FIELDS: [(&str, &str); 5] = [("ft-text", "Title"), ("ft-text", "Author"), ("ft-select", "Status"), ("ft-number", "Pages"), ("star", "Rating")];
 
 /// A checkbox to click.
-fn check(k: K, cx: &mut Cx, on: bool) -> Focusable { focusable(div().id(k).cursor_control().child(checkbox(on)), 6.).space_only().on_click(tap(cx, move |g, _, _| g.flip(k))) }
+fn check(k: K, cx: &mut Cx, on: bool) -> Focusable { focusable(div().id(k).cursor_control().child(checkbox(on)), 6.).space_only().kind(Kind::Check { on, partial: false }).on_click(tap(cx, move |g, _, _| g.flip(k))) }
 /// A switch to click.
 fn toggle(k: K, cx: &mut Cx, on: bool, enabled: bool) -> Focusable {
-    focusable(div().id(k).when(enabled, |d| d.cursor_control().on_click(tap(cx, move |g, _, _| g.flip(k)))).child(switch(k, on, enabled)), 10.).disabled(!enabled)
+    let f = focusable(div().id(k).when(enabled, |d| d.cursor_control()).child(switch(k, on, enabled)), 10.).disabled(!enabled).kind(Kind::Switch(on));
+    if enabled { f.on_click(tap(cx, move |g, _, _| g.flip(k))) } else { f }
 }
 /// A segmented control whose segments pick.
 fn segs(g: &Gallery, k: K, opts: &[&'static str], cx: &mut Cx) -> Segmented {
@@ -181,7 +182,7 @@ pub fn fields(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
 pub fn toggles(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
     let live = row()
         .child(item("Checkbox", div().flex().gap(px(16.)).child(check(("chk", 0), cx, g.is(("chk", 0)))).child(check(("chk", 1), cx, g.is(("chk", 1))))))
-        .child(item("带文字", focusable(div().id("chk-l").flex().items_center().gap(px(8.)).cursor_control().child(checkbox(g.is(("chk", 2)))).child(t("允许多选")), 6.).space_only().on_click(tap(cx, |g, _, _| g.flip(("chk", 2))))))
+        .child(item("带文字", focusable(div().id("chk-l").flex().items_center().gap(px(8.)).cursor_control().child(checkbox(g.is(("chk", 2)))).child(t("允许多选")), 6.).space_only().kind(Kind::Check { on: g.is(("chk", 2)), partial: false }).on_click(tap(cx, |g, _, _| g.flip(("chk", 2))))))
         .child(item("Switch", div().flex().gap(px(16.)).child(toggle(("sw", 0), cx, g.is(("sw", 0)), true)).child(toggle(("sw", 1), cx, g.is(("sw", 1)), true))))
         .child(item("Segmented（两段）", segs(g, ("seg", 0), &["A → Z", "Z → A"], cx).w(px(200.))))
         .child(item("Segmented（四段）", segs(g, ("seg", 1), &["低", "中等", "高", "超高"], cx).w(px(260.))))
@@ -189,7 +190,7 @@ pub fn toggles(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
             .child(Segment::new("seg-ic-0", "").icon("view-grid").selected(g.at(("seg-ic", 0)) == 0).on_click(tap(cx, |g, _, _| { g.pick.insert(("seg-ic", 0), 0); })))
             .child(Segment::new("seg-ic-1", "").icon("view-list").selected(g.at(("seg-ic", 0)) == 1).on_click(tap(cx, |g, _, _| { g.pick.insert(("seg-ic", 0), 1); })))))
         .child(item("RadioGroup（方向键选、空格选）", RadioGroup::new("rd-group").children((0..3).map(|i| focusable(div().id(("rd", i)).flex().items_center().gap(px(8.)).cursor_control()
-            .child(Radio::new(g.at(("rd", 0)) == i)).child(t(["仅文本", "所有内容", "带附件"][i])), 6.).picked(g.at(("rd", 0)) == i).space_only()
+            .child(Radio::new(g.at(("rd", 0)) == i)).child(t(["仅文本", "所有内容", "带附件"][i])), 6.).picked(g.at(("rd", 0)) == i).space_only().kind(Kind::Radio(g.at(("rd", 0)) == i))
             .on_click(tap(cx, move |g, _, _| { g.pick.insert(("rd", 0), i); }))))))
         .child(item("Swatch（选项、填色、画板颜色）", swatches(g, ("sw-c", 0), 10, 22., cx).w(px(200.))))
         .child(item("Slider（按下、拖动；Tab 到它后 ← → / Home / End）", slider(g, cx)))

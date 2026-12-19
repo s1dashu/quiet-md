@@ -85,5 +85,5 @@ pub fn desc(s: &'static str) -> Option<SharedString> { Some(s.into()) }
 /// A `Switch` that takes the click (the switch itself only draws).
 pub fn switch(id: impl Into<ElementId>, on: bool) -> crate::design::focus::Focusable {
     let id = id.into();
-    crate::design::focus::focusable(div().id(id.clone()).flex_none().flex().items_center().cursor_control().child(Switch::new(id, on)), 10.)
+    crate::design::focus::focusable(div().id(id.clone()).flex_none().flex().items_center().cursor_control().child(Switch::new(id, on)), 10.).kind(crate::design::focus::Kind::Switch(on))
 }

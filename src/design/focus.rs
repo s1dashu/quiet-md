@@ -280,11 +280,11 @@ pub fn trap<E: InteractiveElement>(e: E, scope: &FocusHandle) -> E {
 /// A focusable wrapper for a clickable box that draws a control the caller's box takes the click for
 /// (a `Switch`, a checkbox row): in the tab order, ↩ / space click it, the ring round it (`control`).
 #[derive(IntoElement)]
-pub struct Focusable { base: Stateful<Div>, r: f32, on: bool, off: bool, space: bool, pick: Option<Pick> }
+pub struct Focusable { base: Stateful<Div>, r: f32, on: bool, off: bool, space: bool, pick: Option<Pick>, kind: Option<Kind> }
 use super::base::element;
 element!(Focusable, parent);
 /// `e` with the focus of a control, corners `r` for its ring.
-pub fn focusable(e: Stateful<Div>, r: f32) -> Focusable { Focusable { base: e, r, on: false, off: false, space: false, pick: None } }
+pub fn focusable(e: Stateful<Div>, r: f32) -> Focusable { Focusable { base: e, r, on: false, off: false, space: false, pick: None, kind: None } }
 impl Focusable {
     /// The picked one of a `Roving` group (a radio that is on): its tab stop.
     pub fn picked(mut self, on: bool) -> Self { self.on = on; self }
@@ -295,14 +295,18 @@ impl Focusable {
     pub fn space_only(mut self) -> Self { self.space = true; self }
     /// Its click, which the arrow keys also run when they land on it in a group that picks.
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self { self.pick = Some(std::rc::Rc::new(f)); self }
+    /// The control it draws (a switch, a checkbox, a radio), to a screen reader: GPUI Kit's root for
+    /// it holds the focus and takes the click (`Kind`).
+    pub fn kind(mut self, k: Kind) -> Self { self.kind = Some(k); self }
 }
 impl RenderOnce for Focusable {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (space, mut base) = (self.space, self.base);
-        if let Some(f) = self.pick.clone() {
-            base = base.on_click(move |ev, window, cx| if !(space && by_enter(ev)) { f(ev, window, cx) });
-        }
-        let e = member(base, self.r, self.on, self.off, self.pick, window, cx);
+        let click: Option<Pick> = self.pick.clone().map(|f| std::rc::Rc::new(move |ev: &ClickEvent, window: &mut Window, cx: &mut App| if !(space && by_enter(ev)) { f(ev, window, cx) }) as Pick);
+        // GPUI Kit's root takes the click where there is one (not disabled: no focus to hold)
+        let kit = self.kind.filter(|_| !self.off).map(|k| (k, click.clone().unwrap_or_else(|| std::rc::Rc::new(|_: &ClickEvent, _: &mut Window, _: &mut App| {}))));
+        if kit.is_none() && let Some(f) = click { base = base.on_click(move |ev, window, cx| f(ev, window, cx)); }
+        let e = member_kit(base, self.r, false, self.on, self.off, self.pick, kit, window, cx);
         // not a "Button": a dialog's ↩ is its default here
         if space { e.key_context("Choice") } else { e }
     }
@@ -366,8 +370,22 @@ fn rove(key: &str, across: bool) -> Option<i32> {
 pub fn member(e: Stateful<Div>, r: f32, on: bool, off: bool, pick: Option<Pick>, window: &mut Window, cx: &mut App) -> Stateful<Div> { member_with(e, r, false, on, off, pick, window, cx) }
 /// `member` for a `bordered` control (a `Segment`): its edge turns `ring` with the ring.
 #[allow(clippy::too_many_arguments)]
-pub fn member_with(mut e: Stateful<Div>, r: f32, bordered: bool, on: bool, off: bool, pick: Option<Pick>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-    let Some(group) = GROUP.with(|c| c.borrow().clone()) else { return if off { e } else { control(e, r, bordered, false, window, cx) } };
+pub fn member_with(e: Stateful<Div>, r: f32, bordered: bool, on: bool, off: bool, pick: Option<Pick>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    member_kit(e, r, bordered, on, off, pick, None, window, cx)
+}
+/// `member_with` under GPUI Kit's root for the control (`kit`, its kind and click), which holds the
+/// focus in place of `e` (`Kind`).
+#[allow(clippy::too_many_arguments)]
+pub fn member_kit(mut e: Stateful<Div>, r: f32, bordered: bool, on: bool, off: bool, pick: Option<Pick>, kit: Option<(Kind, Pick)>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let Some(group) = GROUP.with(|c| c.borrow().clone()) else {
+        if off { return e }
+        let Some((kind, click)) = kit else { return control(e, r, bordered, false, window, cx) };
+        let Some(id) = e.interactivity().element_id.clone() else { return e };
+        let h = handle(&id, window, cx);
+        let stop = h.tab_stop;
+        let e = held(e.key_context("Button"), kind, &id, &h, stop, bordered, click);
+        return with_ring(e, &h, r, bordered, window);
+    };
     let Some(id) = e.interactivity().element_id.clone() else { return e };
     let h = handle(&id, window, cx);
     let at = { let mut g = group.borrow_mut(); g.now.push(Member { handle: h.clone(), on, off, pick }); g.now.len() - 1 };
@@ -382,7 +400,11 @@ pub fn member_with(mut e: Stateful<Div>, r: f32, bordered: bool, on: bool, off: 
     if off { return e }
     let shown = visible() && h.is_focused(window);
     let g2 = group.clone();
-    let mut e = e.track_focus(&h).key_context("Button")
+    let e = match kit {
+        Some((kind, click)) => held(e, kind, &id, &h, stop, bordered, click),
+        None => e.track_focus(&h),
+    };
+    let e = e.key_context("Button")
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_key_down(move |ev: &KeyDownEvent, window, cx| {
             let k = &ev.keystroke;
@@ -402,8 +424,43 @@ pub fn member_with(mut e: Stateful<Div>, r: f32, bordered: bool, on: bool, off: 
             cx.stop_propagation();
         });
     if !shown { return e }
+    with_ring(e, &h, r, bordered, window)
+}
+
+/// The ring round `e` while the keyboard has `h` (`member`'s).
+fn with_ring(mut e: Stateful<Div>, h: &FocusHandle, r: f32, bordered: bool, window: &Window) -> Stateful<Div> {
+    if !(visible() && h.is_focused(window)) { return e }
     let positioned = e.style().position.is_some();
-    e.when(!positioned, |d| d.relative()).when(bordered, |d| d.border_color(super::color::ring())).child(halo(r, bordered, super::color::focus_ring(), RING_W)).child(ring_mark(&h))
+    e.when(!positioned, |d| d.relative()).when(bordered, |d| d.border_color(super::color::ring())).child(halo(r, bordered, super::color::focus_ring(), RING_W)).child(ring_mark(h))
+}
+
+/// What a control our own box draws is (`Focusable::kind`, a `Segment`), to a screen reader and the
+/// keys: GPUI Kit's root for it (`gpui_base::{Switch, Checkbox, Radio, Tab}`, unstyled) lies over
+/// the box, the box's size, holding its focus (`h`, a tab stop when `stop`) and taking its click —
+/// a pointer's, and ↩ / space with the keys on it. A press takes no focus (`control`'s rule); the
+/// box keeps its look, its ring, its hover and its arrows (a `Roving` group's, on the way to it).
+#[derive(Clone, Copy)]
+pub enum Kind { Switch(bool), Check { on: bool, partial: bool }, Radio(bool), Tab(bool) }
+fn held(mut e: Stateful<Div>, kind: Kind, id: &ElementId, h: &FocusHandle, stop: bool, bordered: bool, click: Pick) -> Stateful<Div> {
+    let id = ElementId::from((id.clone(), "kit"));
+    let press = |_: &MouseDownEvent, window: &mut Window, _: &mut App| window.prevent_default();
+    let c = click.clone();
+    let root = match kind {
+        Kind::Switch(on) => gpui_base::Switch::new(id).checked(on).track_focus(h).tab_stop(stop).on_change(move |_, ev, window, cx| c(ev, window, cx))
+            .on_mouse_down(MouseButton::Left, press).absolute().inset_0().into_any_element(),
+        Kind::Check { on, partial } => gpui_base::Checkbox::new(id).checked(on).indeterminate(partial).track_focus(h).tab_stop(stop).on_change(move |_, ev, window, cx| c(ev, window, cx))
+            .on_mouse_down(MouseButton::Left, press).absolute().inset_0().into_any_element(),
+        Kind::Radio(on) => gpui_base::Radio::new(id).checked(on).track_focus(h).tab_stop(stop).on_change(move |_, ev, window, cx| c(ev, window, cx))
+            .on_mouse_down(MouseButton::Left, press).absolute().inset_0().into_any_element(),
+        // a tab outside Kit's tab list: the focus ours (a `Roving` group's), handed to it
+        Kind::Tab(on) => InteractiveElement::track_focus(gpui_base::Tab::new(id).selected(on).on_click(move |ev, window, cx| c(ev, window, cx)), &h.clone().tab_stop(stop))
+            .on_mouse_down(MouseButton::Left, press).absolute().inset_0().into_any_element(),
+    };
+    // over the border too, which the box's own click took
+    let root = if bordered { div().absolute().top(px(-1.)).left(px(-1.)).right(px(-1.)).bottom(px(-1.)).child(root).into_any_element() } else { root };
+    let positioned = e.style().position.is_some();
+    e = e.when(!positioned, |d| d.relative());
+    e.child(root)
 }
 
 #[cfg(test)]

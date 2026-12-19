@@ -181,10 +181,7 @@ impl Segment {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self { Segment { base: div().id(id), label: label.into(), icon: None, selected: false, disabled: false, pick: None } }
     /// Its click (a pointer's, or ↩ / space with the keyboard on it).
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        let f: super::focus::Pick = std::rc::Rc::new(f);
-        let g = f.clone();
-        self.base = self.base.on_click(move |ev, window, cx| g(ev, window, cx));
-        self.pick = Some(f);
+        self.pick = Some(std::rc::Rc::new(f));
         self
     }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
@@ -197,9 +194,12 @@ impl RenderOnce for Segment {
         let (g, on, t, ic, off, dark, line) = (geo(), self.selected, self.label, self.icon, self.disabled, crate::theme::dark(), LINE.with(|l| l.get()));
         let fg = if on { color::foreground() } else if dark { color::muted_foreground() } else { super::alpha(color::foreground(), 0.6) };
         let pick = self.pick;
+        // GPUI Kit's tab takes the click (`focus::Kind`); a disabled segment keeps the caller's
+        let kit = (!off).then(|| (super::focus::Kind::Tab(on), pick.clone().unwrap_or_else(|| std::rc::Rc::new(|_: &ClickEvent, _: &mut Window, _: &mut App| {}))));
+        let base = match (&pick, off) { (Some(f), true) => { let f = f.clone(); self.base.on_click(move |ev, window, cx| f(ev, window, cx)) } _ => self.base };
         // `has-data-[icon=inline-start]:pl-1.5`
         let pl = if ic.is_some() && !t.is_empty() { 6. } else { 8. };
-        under(self.base, |d| {
+        under(base, |d| {
             let d = d.flex_1().h(px(g.seg_h - 2. * g.seg_pad - 1.)).pl(px(pl)).pr(px(8.)).flex().items_center().justify_center().gap(px(6.)).rounded(px(g.button_r)).border_1().border_color(gpui::transparent_black())
                 .whitespace_nowrap().text_size(px(g.text)).text_color(fg).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_control())
                 .when_some(ic, |d, n| d.child(icon(&n, 16., fg))).when(!t.is_empty(), |d| d.child(label(t)));
@@ -207,7 +207,7 @@ impl RenderOnce for Segment {
                 else if line { d.relative().child(div().absolute().left_0().right_0().bottom(px(-5.)).h(px(2.)).bg(color::foreground())) }
                 else if dark { d.bg(super::alpha(color::input(), 0.3)).border_color(color::input()) } else { d.bg(color::background()).shadow(shadow::sm()) };
             // after the picked border, so the keyboard's `ring` border wins
-            super::focus::member_with(d, g.button_r, true, on, off, pick, window, cx)
+            super::focus::member_kit(d, g.button_r, true, on, off, pick, kit, window, cx)
         })
     }
 }
@@ -333,23 +333,28 @@ pub(crate) fn slider_key(key: &str, shift: bool, v: f32, step: f32) -> Option<f3
 pub const SLIDER_THUMB: f32 = 16.;
 impl RenderOnce for Slider {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (v, mixed, off) = (self.value, self.mixed, self.disabled);
-        // the keys: the box takes the focus, the thumb shows the ring
+        let (v, mixed, off, up) = (self.value, self.mixed, self.disabled, self.vertical);
+        // the keys: GPUI Kit's slider root over the box takes the focus (a slider to a screen reader,
+        // its value, and its keys: the arrows a step, Page Up and Down ten, Home and End), the thumb
+        // shows the ring; ⇧ with an arrow, ten steps, is ours
         let mut ringed = false;
+        let mut kit = None;
         if let (Some((step, f)), false) = (self.keys.take(), off) && let Some(id) = self.base.interactivity().element_id.clone() {
             let h = super::focus::handle(&id, window, cx);
             ringed = super::focus::showing(&id, window, cx);
-            self.base = self.base.track_focus(&h).key_context("Slider")
+            kit = Some(kit_slider(&id, &h, v, step, up, f.clone(), window, cx));
+            self.base = self.base.key_context("Slider")
                 .on_key_down(move |ev: &KeyDownEvent, window, cx| {
                     let m = &ev.keystroke.modifiers;
-                    if m.platform || m.control || m.alt || m.function { return }
+                    // Kit's take the keys without ⇧
+                    if m.platform || m.control || m.alt || m.function || !m.shift { return }
                     let Some(to) = slider_key(ev.keystroke.key.as_str(), m.shift, v, step) else { return };
                     if (to - v).abs() > f32::EPSILON || mixed { f(to, window, cx); }
                     super::focus::show(window);
                     cx.stop_propagation();
                 });
         }
-        let (t, up) = (SLIDER_THUMB, self.vertical);
+        let t = SLIDER_THUMB;
         let halo = BoxShadow { color: color::focus_ring(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(4.), inset: false };
         let mut thumb_sh = shadow::sm_rest();
         let mut hover_sh = vec![halo];
@@ -367,8 +372,28 @@ impl RenderOnce for Slider {
         // upright, the track stretches the box's height
         under(self.base, |d| d.relative().flex().justify_center().when(!up, |d| d.items_center()).group(group).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_control())
             .when(up, |d| d.w(px(t)).min_h(px(160.))).when(!up, |d| d.w_full().h(px(t)))
-            .child(track).child(thumb))
+            .child(track).child(thumb).children(kit))
     }
+}
+
+/// GPUI Kit's slider root (`gpui_base::Slider`, unstyled) over a slider with keys, the box's size:
+/// it holds the focus (`h`), says the value, and its keys and a screen reader's increment, decrement
+/// and set move it in `step`s, handed to `f`. Its state (`SliderState`, 0–1) follows `v`.
+#[allow(clippy::too_many_arguments)]
+fn kit_slider(id: &ElementId, h: &FocusHandle, v: f32, step: f32, up: bool, f: SliderChange, window: &mut Window, cx: &mut App) -> AnyElement {
+    use gpui_base::slider::{SliderEvent, SliderState};
+    let to: std::rc::Rc<std::cell::RefCell<SliderChange>> = window.use_keyed_state((id.clone(), "kit-to"), cx, |_, _| std::rc::Rc::new(std::cell::RefCell::new(f.clone()))).read(cx).clone();
+    *to.borrow_mut() = f;
+    let state = window.use_keyed_state((id.clone(), "kit-slider"), cx, |_, _| SliderState::new().min(0.).max(1.).step(step).default_value(v));
+    // heard once, for as long as the slider is drawn
+    let to2 = to.clone();
+    let st = state.clone();
+    window.use_keyed_state((id.clone(), "kit-heard"), cx, move |window, cx| cx.subscribe_in(&st, window, move |_, _, ev: &SliderEvent, window, cx| {
+        if let SliderEvent::Change(x) = ev { let f = to2.borrow().clone(); f(x.end(), window, cx) }
+    }));
+    if (state.read(cx).value().end() - v).abs() > f32::EPSILON { state.update(cx, |s, cx| s.set_value(v, window, cx)); }
+    let root = gpui_base::Slider::new(&state).track_focus(h).absolute().inset_0();
+    if up { root.vertical().into_any_element() } else { root.into_any_element() }
 }
 
 #[cfg(test)]

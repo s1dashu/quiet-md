@@ -15,7 +15,7 @@
 - 选择框的触发框（`Field::select`）是控件：Tab 能到，↩ / 空格打开。设置页的下拉（`design::Select`：主题、界面语言、偏好）打开后焦点留在触发框上（鼠标点开也给它焦点，不显示焦点环），↑ ↓ 由触发框自己的按键处理选行（主题边选边预览），↩ / 空格选中并关上，Esc 关上，焦点都还在触发框。字体的下拉带搜索框，另算。
 - 外层的按键处理用掉了 ↩ / 空格（下拉里选中了一行）时调 `focus::eat_key_up`：同一下松键不再点到焦点所在的控件（GPUI 的键盘点击在松键时触发，否则刚关上的下拉又被点开）。
 - 外面有裁剪（`overflow_hidden`）的一排控件，裁剪框四周各让出 `focus::RING_W` 再用负外边距收回，位置不变、焦点环不被切（面包屑）。
-- 只负责画的控件（`Switch`、`Checkbox`、`Radio`）由调用方接点击的那一层拿焦点：用 `focus::focusable(div().id(…)…, 圆角)` 包起来，↩ / 空格就是点它，焦点环画在这一层外面。复选框和单选的行加 `.space_only()`：照 Base UI 只认空格，↩ 交给外面（对话框的默认动作，如确认框的「不再提示」）。点击用 `Focusable::on_click` 接，不要挂在里面的 div 上。
+- 只负责画的控件（`Switch`、`Checkbox`、`Radio`）由调用方接点击的那一层拿焦点：用 `focus::focusable(div().id(…)…, 圆角)` 包起来，↩ / 空格就是点它，焦点环画在这一层外面。复选框和单选的行加 `.space_only()`：照 Base UI 只认空格，↩ 交给外面（对话框的默认动作，如确认框的「不再提示」）。点击用 `Focusable::on_click` 接，不要挂在里面的 div 上。再用 `.kind(focus::Kind::Switch(开)` / `Check { on, partial }` / `Radio(选中))` 说明它画的是什么：GPUI Kit 的对应根（`gpui_base::Switch` / `Checkbox` / `Radio`，无样式）铺在这一层上，拿焦点、接点击，读屏读出开关、复选框、单选和它的状态；样子、焦点环、悬停和方向键仍是这一层的。`Segment` 自己就铺 Kit 的 `Tab`，带键的 `Slider` 铺 Kit 的滑块根（方向键、Page Up / Down、Home / End 和读屏的增减由它接，⇧ 加方向键十步是我们的）。
 
 ## 一组一个停靠点（`focus::Roving`）
 

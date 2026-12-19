@@ -1447,7 +1447,7 @@ impl Render for ChoiceHost {
         let spy = |at: &At| { let at = at.clone(); canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().inset_0() };
         let switch = super::rows::switch("contract-switch", self.sw).on_click(cx.listener(|h: &mut Self, _, _, cx| { h.sw = !h.sw; cx.notify() }));
         let check = super::focus::focusable(div().id("contract-check").relative().child(super::Checkbox::new(self.ck)).child(spy(&self.at[1])), 6.)
-            .space_only().on_click(cx.listener(|h: &mut Self, _, _, cx| { h.ck = !h.ck; cx.notify() }));
+            .space_only().kind(super::focus::Kind::Check { on: self.ck, partial: false }).on_click(cx.listener(|h: &mut Self, _, _, cx| { h.ck = !h.ck; cx.notify() }));
         let mut seg = super::Segmented::new("contract-seg");
         for (i, l) in ["aa", "bb", "cc"].iter().enumerate() {
             seg = seg.child(super::Segment::new(("contract-seg", i), *l).selected(self.seg == i).on_click(cx.listener(move |h: &mut Self, _, _, cx| { h.seg = i; cx.notify() })));
