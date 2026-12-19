@@ -1657,6 +1657,21 @@ impl Editor {
         .detach();
     }
 
+    fn lb_copy(&mut self, cx: &mut Context<Self>) {
+        let Some(lb) = &self.img.lightbox else { return };
+        if let Some(d) = &lb.diagram {
+            let img = d.image.as_ref().clone();
+            match crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+                Some(f) => *f = crate::clipboard::FakeClipboard { images: vec![img.clone()], ..Default::default() },
+                None => cx.write_to_clipboard(gpui::ClipboardItem::new_image(&img)),
+            }
+            self.toast_kind(ToastKind::Success, crate::l10n::text("已复制图片"), cx);
+            return;
+        }
+        let Some(&id) = lb.ids.get(lb.ix) else { return };
+        if self.copy_image(id, cx) { self.toast_kind(ToastKind::Success, crate::l10n::text("已复制图片"), cx); }
+    }
+
     /// Decodes the rotated pixels of the current image off the main thread.
     fn lb_ensure_rotated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(lb) = &mut self.img.lightbox else { return };
@@ -1925,6 +1940,7 @@ impl Editor {
             })
             .child(sep())
             .when(lb.diagram.is_none(), |d| d.child(tool("lb-rotate", "rotate-ccw-square", crate::l10n::text("旋转"), true, |e, _, cx| e.lb_rotate(cx))))
+            .child(tool("lb-copy", "copy", crate::l10n::text("复制"), true, |e, _, cx| e.lb_copy(cx)))
             .child(tool("lb-download", "download", crate::l10n::text("下载"), true, |e, _, cx| e.lb_download(cx)));
         // Touch: fingers zoom; the pill keeps to pointers.
         let pill = div().absolute().bottom(px(20.)).left_0().w(px(vw)).flex().justify_center().opacity(if touch { 0. } else { chrome }).when(!touch, |d| d.child(pill));

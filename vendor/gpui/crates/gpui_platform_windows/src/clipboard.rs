@@ -273,13 +273,15 @@ fn is_image_format(format: u32) -> bool {
 fn write_string(item: &ClipboardString) -> Result<()> {
     // CF_UNICODETEXT is null-terminated, so replace embedded NUL characters with spaces.
     let text = item.text.replace('\0', " ").replace("\r\n", "\n");
-    // Windows applications expect CRLF line endings in CF_UNICODETEXT.
-    let wide: Vec<u16> = text
-        .replace('\n', "\r\n")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect_vec();
-    set_clipboard_bytes(&wide, CF_UNICODETEXT.0 as u32)?;
+    if !text.is_empty() {
+        // Windows applications expect CRLF line endings in CF_UNICODETEXT.
+        let wide: Vec<u16> = text
+            .replace('\n', "\r\n")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect_vec();
+        set_clipboard_bytes(&wide, CF_UNICODETEXT.0 as u32)?;
+    }
 
     if let Some(metadata) = item.metadata.as_ref() {
         let hash_bytes = ClipboardString::text_hash(&text).to_ne_bytes();
@@ -381,9 +383,10 @@ fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
 
 fn read_string() -> Option<ClipboardEntry> {
     // Normalize to LF so that apps the same line endings on every platform.
-    let text = get_clipboard_string(CF_UNICODETEXT.0 as u32)?.replace("\r\n", "\n");
+    let text = get_clipboard_string(CF_UNICODETEXT.0 as u32).unwrap_or_default().replace("\r\n", "\n");
     let metadata = read_clipboard_metadata(&text);
     let html = read_clipboard_html();
+    if text.is_empty() && metadata.is_none() && html.is_none() { return None; }
     Some(ClipboardEntry::String(ClipboardString { text, metadata, html }))
 }
 
