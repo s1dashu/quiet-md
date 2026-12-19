@@ -83,7 +83,7 @@ impl Render for AssetsPage {
         let dir = fdl_core::library_paths::assets_in(&p.root);
         let foot = div().flex_none().px(px(24.)).py(px(12.)).border_t_1().border_color(color::border()).flex().items_center().gap(px(8.))
             .child(div().flex_1().text_size(px(12.)).text_color(color::muted_foreground())
-                .child(tr("文件保存在这个文件夹的 .assets 里，跟着文件夹走。", "The files are kept in this folder's .assets and travel with it.")))
+                .child(tr("文件保存在这个文件夹的 .assets 里，或文档旁的「文档名.assets」里，跟着文件夹走。", "The files are kept in this folder's .assets, or in a “name.assets” beside their document, and travel with it.")))
             .when(crate::local_files::can_reveal() && dir.exists(), |d| d.child(Button::ghost("ap-reveal").sized(ButtonSize::Sm).icon("folder").label(crate::local_files::show_in_files())
                 .on_click(move |_, _, cx| cx.reveal_path(&dir))))
             .when(n_unused > 0, |d| d.child(Button::outline("ap-remove").sized(ButtonSize::Sm)

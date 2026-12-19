@@ -35,6 +35,17 @@ pub fn legacy(root: &Path) -> bool {
 /// Whether the library at `root` is still laid out as before real folders.
 pub fn flat_at(root: &Path) -> bool { !root.join(INTERNAL).join("format.json").fs_is_file() && legacy(root) }
 
+/// Whether folder `name` is a page's own pictures and attachments (`<name>.assets`, store/doc_assets.rs;
+/// Typora names a Markdown file's so too): never shown in a folder, as `.assets` is not, and always
+/// synced. Not `.assets` itself, the top-level folder's.
+pub fn is_assets_dir(name: &str) -> bool { name.len() > 7 && !name.starts_with('.') && name.get(name.len() - 7..).is_some_and(|e| e.eq_ignore_ascii_case(".assets")) }
+
+/// A file the asset sweep names (`Store::unused_assets_at`: `x.png` in `.assets/`, or `工作/周报.assets/x.png`
+/// in a page's own folder) as its path from the top-level folder.
+pub fn asset_path(name: &str) -> String {
+    if name.split('/').rev().skip(1).any(is_assets_dir) { name.to_string() } else { format!("{ASSETS}/{name}") }
+}
+
 /// Where images and attachments are in library `root`.
 pub fn assets_in(root: &Path) -> PathBuf { root.join(if flat_at(root) { "assets" } else { ASSETS }) }
 

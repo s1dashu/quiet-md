@@ -265,10 +265,11 @@ fn info_props_and_convert() {
     ok(&lib, &["props", "Plan", "--icon", "📝", "--cover", pic.to_str().unwrap(), "--width", "wide", "--reading", "on", "--refs", "off"]);
     let p = json(&lib, &["props", "Plan"]);
     assert_eq!((p["icon"].as_str(), p["width"].as_str(), p["reading"].as_bool(), p["refs"].as_bool()), (Some("📝"), Some("wide"), Some(true), Some(false)), "{p}");
-    // A loaded page holds its pictures as paths on this system (`\` on Windows); the file writes `.assets/…`, checked below.
-    assert!(std::path::Path::new(p["cover"]["src"].as_str().unwrap()).components().any(|c| c.as_os_str() == ".assets"), "{p}");
+    // A loaded page holds its pictures as paths on this system (`\` on Windows), beside it in its own folder
+    // (图片存放位置 › 跟随文档); the file writes `Plan.assets/…`, checked below.
+    assert!(std::path::Path::new(p["cover"]["src"].as_str().unwrap()).components().any(|c| c.as_os_str() == "Plan.assets"), "{p}");
     let xml = std::fs::read_to_string(lib.join("Plan.xml")).unwrap();
-    assert!(xml.contains("icon=\"📝\"") && xml.contains("cover=\".assets/"), "{xml}");
+    assert!(xml.contains("icon=\"📝\"") && xml.contains("cover=\"Plan.assets/"), "{xml}");
     assert_eq!(fails(&lib, &["props", "Plan", "--icon", "word"]).0, "bad_args");
     // An icon is lost as Markdown: --force says go ahead.
     assert_eq!(fails(&lib, &["convert", "Plan", "--to", "md"]).0, "confirm");

@@ -1580,8 +1580,9 @@ impl Editor {
             return;
         }
         let mut blocks = vec![];
+        let dir = self.files_dir(cx);
         for p in paths {
-            match super::image::image_block_from_file(p) {
+            match super::image::image_block_from_file_in(&dir, p) {
                 Ok(mut b) => { self.size_new_image(&mut b); blocks.push(b) }
                 Err(msg) => self.toast(msg, cx),
             }
@@ -1595,7 +1596,7 @@ impl Editor {
 
     /// A picked picture: its copy in the assets keeps its name, as a dropped one's does.
     fn insert_image_file(&mut self, p: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
-        let mut b = match super::image::image_block_from_file(p) {
+        let mut b = match super::image::image_block_from_file_in(&self.files_dir(cx), p) {
             Ok(b) => b,
             Err(msg) => return self.toast(msg, cx),
         };
@@ -2803,9 +2804,10 @@ impl Editor {
             None if !plain && internal.is_none() && rich_target => crate::clipboard::clipboard_html(item.as_ref()),
             None => None,
         };
+        let dir = self.files_dir(cx);
         let html = html.filter(|_| !plain && rich_target).map(|h| {
             let mut b = keep(crate::paste::html_to_blocks(&h));
-            super::image::localize_pasted_images(&mut b);
+            super::image::localize_images_in(&dir, &mut b);
             b
         });
         let html = if plain || !rich_target { None } else { crate::paste::rich_paste(html, text.as_deref(), image.is_some()).map(keep).filter(|b| !b.is_empty()) };
@@ -2827,11 +2829,13 @@ impl Editor {
             if let Some(s) = text.filter(|s| !s.is_empty()) {
                 self.core.paste_text(&s);
             }
-        } else if let Some(b) = internal {
+        } else if let Some(mut b) = internal {
+            // what another page keeps beside it comes with copies of its own (store/doc_assets.rs)
+            self.adopt_pasted_files(&mut b, cx);
             self.core.paste_blocks(b);
         } else if let Some(svg) = text.as_deref().filter(|t| rich_target && super::image::is_svg_text(t)) {
             // SVG code (ChatGPT's 复制 on an SVG block): the picture it draws (#648); ⌘⇧V keeps the code.
-            match super::image::image_block_from(svg.trim().as_bytes(), "svg") {
+            match super::image::image_block_from(&dir, svg.trim().as_bytes(), "svg") {
                 Ok(mut b) => { self.size_new_image(&mut b); self.core.paste_blocks(vec![b, Block::text("")]) }
                 Err(msg) => self.toast(msg, cx),
             }
@@ -2850,7 +2854,7 @@ impl Editor {
         } else if let Some(images) = image.filter(|_| rich_target && !originals) {
             let mut blocks = Vec::new();
             for img in images {
-                match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&bytes, ext)) {
+                match super::image::clipboard_image_data(img).and_then(|(bytes, ext)| super::image::image_block_from(&dir, &bytes, ext)) {
                     Ok(mut b) => { self.size_new_image(&mut b); blocks.push(b) }
                     Err(msg) => self.toast(msg, cx),
                 }
@@ -2876,7 +2880,7 @@ impl Editor {
             if let Some(files) = files {
                 let mut blocks = Vec::new();
                 for file in files {
-                    match super::image::image_block_from_file(&file) {
+                    match super::image::image_block_from_file_in(&dir, &file) {
                         Ok(mut b) => { self.size_new_image(&mut b); blocks.push(b) }
                         Err(msg) => self.toast(msg, cx),
                     }

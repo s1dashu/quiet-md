@@ -53,7 +53,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet revert CHANGE | --batch ID       undo a change, or an agent's whole round, as a new change
   quiet trash [purge NAME…|empty] | quiet untrash NAME…   the trash
   quiet import PATH… [--in FOLDER]       files, a folder of notes, 思源笔记
-  quiet settings [--trash-days N] [--history-limit N]   a top-level folder's settings
+  quiet settings [--trash-days N] [--history-limit N] [--pictures beside|top]   a top-level folder's settings
   quiet assets [clean [NAME…]]           pictures and files no document uses
 
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
@@ -483,10 +483,12 @@ skipped; or 思源笔记 (a workspace, its data folder, a notebook, a .sy.zip),
 several notebooks inside one folder, each database a 数据表 (related ones in
 one file), with a report of what changed form (siyuan in the JSON: degraded,
 block_refs, broken_refs, tables, table_losses, databases …)."),
-    (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N] [--set KEY=VALUE]…
+    (&["settings"], "quiet settings [--in FOLDER] [--trash-days N] [--history-limit N] [--pictures beside|top] [--set KEY=VALUE]…
 
 设置 › 文档库 for each top-level folder (or the one --in names): how many days
-the trash keeps things (1–30), how many versions each document keeps (1–30).
+the trash keeps things (1–30), how many versions each document keeps (1–30),
+and where new pictures go (图片存放位置): beside, in each document's own
+<name>.assets folder (the default), or top, in the folder's .assets.
 Also shows where 快速笔记 go (the app's preference; set it in the app), and
 设置 › 编辑, which --set changes (the app takes it when it next comes forward):
   backspace_to_title, cjk_spacing, markdown_shortcuts, auto_pair,
@@ -501,7 +503,8 @@ and 设置 › 网络与隐私 › 发送崩溃报告 (Send crash reports): cras
 e.g. quiet settings --set code_wrap=on --set code_indent=2"),
     (&["assets"], "quiet assets | quiet assets clean [NAME…]
 
-清理未使用的图片和附件: the files in .assets no document uses, with sizes;
+清理未使用的图片和附件: the files in .assets and in the documents' own
+<name>.assets folders that no document uses, with sizes;
 clean moves them (or the ones named) out, as the app does."),
     (&["info"], "quiet info ITEM
 

@@ -107,11 +107,13 @@ impl Session {
     }
 
     /// Settings › 文档库, per top-level folder: 自动删除 days of the 回收站 (the app sets them on
-    /// every top-level folder at once) and 版本历史's versions kept per document. Read, or set at commit.
+    /// every top-level folder at once), 版本历史's versions kept per document and 图片存放位置
+    /// (`pictures`: beside, each document's own `<name>.assets/`, or top, the folder's `.assets/`). Read, or set at commit.
     pub(crate) fn settings(&mut self, a: &Value) -> R<Value> {
         let only = match arg(a, "folder") { Some(f) => match self.landing(Some(f))? { (k, None) => Some(k), _ => return Err(fail("usage", "settings belong to a top-level folder")).map_err(|f| f.hint("--in one of the folders `quiet ls` lists")) }, None => None };
         let days = a.get("trash_days").and_then(Value::as_u64);
         let keep = a.get("history_limit").and_then(Value::as_u64);
+        let beside = match arg(a, "pictures") { None => None, Some("beside") => Some(true), Some("top") => Some(false), Some(x) => return Err(fail("bad_args", format!("pictures {x:?}: beside or top"))) };
         if let Some(d) = days && !(1..=fdl_core::api::library::store::TRASH_DAYS).contains(&d) { return Err(fail("bad_args", format!("trash days: 1 to {}", fdl_core::api::library::store::TRASH_DAYS))); }
         let (lo, hi) = (fdl_core::api::library::versions::clamp_limit(0), fdl_core::api::library::versions::clamp_limit(u32::MAX));
         if let Some(n) = keep && !(lo as u64..=hi as u64).contains(&n) { return Err(fail("bad_args", format!("history limit: {lo} to {hi} versions"))); }
@@ -119,8 +121,9 @@ impl Session {
         let mut list = vec![];
         for k in &keys {
             let st = self.lib(k)?.settings();
-            list.push(json!({ "folder": self.top_name(k), "key": k, "trash_days": st.trash_days(), "history_limit": st.history_limit() }));
-            if days.is_some() || keep.is_some() { self.pending.push(Pending::Settings { top: k.clone(), trash_days: days, history_limit: keep.map(|n| n as u32) }); }
+            let pictures = if self.lib(k)?.assets_beside() { "beside" } else { "top" };
+            list.push(json!({ "folder": self.top_name(k), "key": k, "trash_days": st.trash_days(), "history_limit": st.history_limit(), "pictures": pictures }));
+            if days.is_some() || keep.is_some() || beside.is_some() { self.pending.push(Pending::Settings { top: k.clone(), trash_days: days, history_limit: keep.map(|n| n as u32), pictures_beside: beside }); }
         }
         let prefs = read_prefs();
         let quick = prefs.get("quick_note_folder").and_then(Value::as_str).filter(|k| !k.is_empty());
@@ -185,7 +188,7 @@ impl Session {
         let mut out = vec![];
         let mut by_top: Vec<(String, Vec<String>)> = vec![];
         for (k, name, size) in unused.into_iter().filter(|(_, n, _)| want.as_ref().is_none_or(|w| w.contains(&n.as_str()))) {
-            out.push(json!({ "path": self.full_path(&k, &format!("{}/{name}", fdl_core::api::library::library_paths::ASSETS)), "size": size }));
+            out.push(json!({ "path": self.full_path(&k, &fdl_core::api::library::library_paths::asset_path(&name)), "size": size }));
             match by_top.iter_mut().find(|(t, _)| *t == k) { Some((_, l)) => l.push(name), None => by_top.push((k, vec![name])) }
         }
         for (top, names) in by_top { self.pending.push(Pending::CleanAssets { top, names }); }
@@ -377,19 +380,20 @@ pub(crate) fn import_file(store: &mut Store, top: &Path, path: &Path, parent: Op
             if let Some(dir) = path.parent() { fdl_core::api::convert::markdown::wiki_images(&mut doc.blocks, dir, root); }
             // Its pictures copied in, as the app's 导入 does.
             let assets = fdl_core::api::library::library_paths::assets_in(top);
-            let mut n = 0;
+            let mut copied = vec![];
             let mut failed = None;
             crate::blocks::each_block(&mut doc.blocks, &mut |b| {
                 let fdl_core::api::doc::model::BlockKind::Image { src, .. } = &mut b.kind else { return };
-                let Some((from, to)) = picture_copy(top, &assets, src, n) else { return };
-                n += 1;
+                let Some((from, to)) = picture_copy(top, &assets, src, copied.len()) else { return };
                 match to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::copy(&from, &to)) {
-                    Ok(_) => *src = to.to_string_lossy().into_owned(),
+                    Ok(_) => { *src = to.to_string_lossy().into_owned(); copied.push(to); }
                     Err(e) => { failed.get_or_insert(format!("{}: {e}", from.display())); }
                 }
             });
             if let Some(e) = failed { return Err(fail("io", e)); }
+            // then beside the page, when its pictures go there (`Store::settle_files`)
             store.create_markdown_in(&doc, fdl_core::api::convert::markdown::front_matter(text).0, parent)
+                .and_then(|id| store.settle_files(&id, &copied).map(|_| id))
         }
         FileKind::DocxXml => store.import_into(path, parent),
         FileKind::Csv => {

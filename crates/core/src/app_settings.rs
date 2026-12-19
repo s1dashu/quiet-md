@@ -138,7 +138,13 @@ pub struct Settings {
     pub local_history: Option<bool>,
     /// 回收站's 自动删除: days a deleted page waits (1–`TRASH_DAYS`). None is `TRASH_DAYS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trash_days: Option<u32>,    /// The main window's tabs and split panes, as the app writes them (`src/tabs.rs`).
+    pub trash_days: Option<u32>,
+    /// 图片存放位置 (#833): new pictures and attachments go beside their page, in its own folder
+    /// (`<name>.assets/`, store/doc_assets.rs); `Some(false)`: in the top-level folder's `.assets/`, as
+    /// before. None is beside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets_beside: Option<bool>,
+    /// The main window's tabs and split panes, as the app writes them (`src/tabs.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tabs: Option<serde_json::Value>,
     /// The main window's sidebar as it was left: the folders open in it, the top-level folders and

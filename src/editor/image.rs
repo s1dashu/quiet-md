@@ -2143,6 +2143,7 @@ impl Editor {
     /// Files dropped or pasted, at `target`: pictures become image blocks, anything else an attachment after them.
     /// `side`: beside the target picture (true: on its left), the pictures in a row with it.
     pub(super) fn insert_files(&mut self, paths: &[PathBuf], target: Option<(BlockId, DropPlace)>, side: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.files_dir(cx);
         let (pics, others): (Vec<&PathBuf>, Vec<&PathBuf>) = paths.iter().partition(|p| {
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
             takes(&ext)
@@ -2150,7 +2151,7 @@ impl Editor {
         let mut blocks = vec![];
         let mut err = None;
         for p in pics {
-            match image_block_from_file(p) {
+            match image_block_from_file_in(&dir, p) {
                 Ok(b) => blocks.push(b),
                 Err(e) => err = Some(e),
             }
@@ -2271,6 +2272,18 @@ impl Editor {
         cx.notify();
     }
 
+    /// Where this page's new pictures and attachments go: beside it or in the top-level folder's
+    /// `.assets/` (设置 › 文档库 › 图片存放位置; `Store::assets_dir_for`), asked as they come in.
+    pub(crate) fn files_dir(&self, cx: &App) -> PathBuf {
+        cx.try_global::<crate::shared_store::SharedStore>().map_or_else(Store::assets_dir, |s| s.assets_dir_for(&self.doc_id))
+    }
+
+    /// Pictures and attachments pasted from another page (`blocks`) that are in that page's own
+    /// folder (`周报.assets/`), copied into this one's, so each page keeps what it shows.
+    pub(crate) fn adopt_pasted_files(&self, blocks: &mut Vec<Block>, cx: &App) {
+        if let Some(s) = cx.try_global::<crate::shared_store::SharedStore>() { s.adopt_files(&self.doc_id, blocks); }
+    }
+
     /// Points this document's pasted web images at their downloaded copies,
     /// copying a download into the assets folder the first time (not an undo
     /// step: the undo history is relinked too). Saves like any other edit.
@@ -2281,12 +2294,13 @@ impl Editor {
         let mut srcs = std::collections::HashSet::new();
         self.core.doc.for_each_block(|b| if let BlockKind::Image { src, .. } = &b.kind && src.starts_with("http") { srcs.insert(src.clone()); });
         let mut changed = false;
+        let dir = self.files_dir(cx);
         pasted.retain_mut(|(url, copy)| {
             if !srcs.contains(url.as_str()) { return true }
             if copy.is_none() {
                 let Some(cached) = cached_remote(url) else { return true };
                 // Not an image we can keep (too big, odd format): it stays a link.
-                let Some(p) = adopt_file(&cached) else { return false };
+                let Some(p) = adopt_file(&cached, &dir) else { return false };
                 *copy = Some(p);
             }
             let to = copy.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
@@ -2330,9 +2344,9 @@ fn looks_svg(bytes: &[u8]) -> bool {
 }
 
 /// A downloaded remote image (no extension in the cache) as a new asset.
-fn adopt_file(cached: &Path) -> Option<PathBuf> {
+fn adopt_file(cached: &Path, dir: &Path) -> Option<PathBuf> {
     let bytes = fdl_core::vfs::read(cached).ok()?;
-    if looks_svg(&bytes) { return store_image(&bytes, "svg").ok() }
+    if looks_svg(&bytes) { return store_image_in(dir, &bytes, "svg", None).ok() }
     let ext = match image::guess_format(&bytes).ok()? {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpg",
@@ -2341,7 +2355,7 @@ fn adopt_file(cached: &Path) -> Option<PathBuf> {
         image::ImageFormat::Bmp => "bmp",
         _ => return None,
     };
-    store_image(&bytes, ext).ok()
+    store_image_in(dir, &bytes, ext, None).ok()
 }
 
 /// Some image hosts refuse requests that don't look like a browser — 知乎's
@@ -2462,7 +2476,7 @@ fn decode_rotated(path: &Path, crop: [f32; 4], rot: u8) -> Option<Arc<RenderImag
 
 /// A new image block for pasted or picked bytes, stored in the assets
 /// folder (format, size and pixel checks on upload).
-pub(super) fn image_block_from(bytes: &[u8], ext: &str) -> Result<Block, &'static str> { image_block_named(&Store::assets_dir(), bytes, ext, None) }
+pub(super) fn image_block_from(assets: &Path, bytes: &[u8], ext: &str) -> Result<Block, &'static str> { image_block_named(assets, bytes, ext, None) }
 
 /// `image_block_from` for a file that has a name of its own, which its copy keeps.
 /// The picture copied into `assets`, as an image block.
@@ -2478,9 +2492,7 @@ fn image_block_named(assets: &Path, bytes: &[u8], ext: &str, name: Option<&str>)
     Ok(b)
 }
 
-pub(crate) fn image_block_from_file(p: &Path) -> Result<Block, &'static str> { image_block_from_file_in(&Store::assets_dir(), p) }
-
-/// `image_block_from_file`, copied into `assets`.
+/// A picked or dropped picture file, copied into `assets` (`Editor::files_dir`), as an image block.
 pub(crate) fn image_block_from_file_in(assets: &Path, p: &Path) -> Result<Block, &'static str> {
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
     if !p.fs_is_file() || !takes(&ext) {
@@ -2527,11 +2539,8 @@ pub fn cached_remote(url: &str) -> Option<PathBuf> {
     Some(Store::assets_dir().join("remote").join(remote_name(url))).filter(|p| p.fs_is_file())
 }
 
-/// Pasted HTML images: `data:` URIs and local files become owned assets;
-/// unreadable ones are dropped. Remote images stay remote.
-pub(crate) fn localize_pasted_images(blocks: &mut Vec<Block>) { localize_images_in(&Store::assets_dir(), blocks) }
-
-/// `localize_pasted_images` into `assets` (an import's library's).
+/// Pasted HTML images: `data:` URIs and local files become owned assets in `assets`
+/// (`Editor::files_dir`, an import's library's); unreadable ones are dropped. Remote images stay remote.
 pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
     use base64::Engine;
     blocks.retain_mut(|b| {

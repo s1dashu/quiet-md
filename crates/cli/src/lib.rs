@@ -348,6 +348,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
         ("settings", _) => {
             put(&mut v, "folder", a.get("in"));
             put(&mut v, "trash_days", num("trash-days")); put(&mut v, "history_limit", num("history-limit"));
+            put(&mut v, "pictures", a.get("pictures"));
             if !a.all("set").is_empty() { v["set"] = json!(a.all("set")); }
             "settings"
         }

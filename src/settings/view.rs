@@ -995,6 +995,10 @@ impl SettingsView {
                 row(tr("插入图片的对齐方式", "Alignment of new pictures"), desc(tr("拖入、粘贴或选取的图片插入时的位置。之后仍可在图片工具条上改。", "Where a dropped, pasted or picked picture sits. You can still change it from the picture's toolbar.")),
                     segmented("pref-image-align", &[tr("居中", "Center"), tr("靠左", "Left")], usize::from(p.image_align == "left"),
                         |w, i, cx| w.set_pref(|p| p.image_align = if i == 1 { "left".into() } else { String::new() }, cx), cx)).into_any_element(),
+                // #833: each top-level folder keeps it (merged meta), set on all at once
+                row(tr("图片存放位置", "Where pictures are kept"), desc(tr("新插入的图片和附件放在文档旁的「文档名.assets」文件夹里，随文档移动、复制和删除；或统一放在顶层文件夹的 .assets 里。已有的图片不搬动。", "New pictures and attachments go in a “name.assets” folder beside their document, and move, copy and get deleted with it; or all in the top-level folder’s .assets. Pictures already there stay where they are.")),
+                    segmented("pref-assets-beside", &[tr("跟随文档", "With the document"), tr("顶层文件夹", "Top-level folder")], usize::from(!self.store.assets_beside()),
+                        |w, i, cx| { if let Err(e) = w.store.set_assets_beside(i == 0) { log::warn!("图片存放位置: {e}"); } cx.notify(); }, cx)).into_any_element(),
             ]))
             .child(group("group-comments", Some(tr("评论", "Comments")), vec![
                 row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "When needed: documents don’t open the pane on their own; the Comments button in the top bar opens it. Rest the pointer on commented text for a quick look.")),

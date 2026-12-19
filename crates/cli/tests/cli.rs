@@ -474,21 +474,28 @@ fn pictures_from_outside_are_copied_in_at_commit() {
     let md = format!("![a chart]({})", png.display());
     // A dry run copies nothing; a script may not reach outside the library.
     ok(&lib, &["insert", "Plan", "--md", &md, "--dry-run"]);
-    let assets = fdl_core::api::library::library_paths::assets_in(&lib);
-    let count = || std::fs::read_dir(&assets).map(|d| d.count()).unwrap_or(0);
-    assert_eq!(count(), 0);
+    // (beside the document, in its own folder: 图片存放位置 › 跟随文档)
+    let count = |dir: &str| std::fs::read_dir(lib.join(dir)).map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count()).unwrap_or(0);
+    assert_eq!(count("Plan.assets") + count(".assets"), 0);
     let o = script(&lib, &format!("lib.doc('Plan').append({md:?})"), &[]);
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[sandbox]"));
     let out = ok(&lib, &["insert", "Plan", "--md", &md]);
-    assert!(out.contains("copied picture .assets/"), "{out}");
-    assert_eq!(count(), 1);
+    assert!(out.contains("copied picture Plan.assets/"), "{out}");
+    assert_eq!((count("Plan.assets"), count(".assets")), (1, 0));
     let xml = std::fs::read_to_string(lib.join("Plan.xml")).unwrap();
     assert!(!xml.contains(src.to_str().unwrap()), "the document points at the copy, not the original");
+    assert!(xml.contains("src=\"Plan.assets/"), "{xml}");
     // Imported Markdown brings its pictures along.
     std::fs::write(src.join("note.md"), "# Note\n\n![](chart.png)\n").unwrap();
     ok(&lib, &["import", src.join("note.md").to_str().unwrap()]);
-    assert_eq!(count(), 2);
-    assert!(!std::fs::read_to_string(lib.join("note.md")).unwrap().contains(src.to_str().unwrap()));
+    assert_eq!((count("note.assets"), count(".assets")), (1, 0));
+    let note = std::fs::read_to_string(lib.join("note.md")).unwrap();
+    assert!(!note.contains(src.to_str().unwrap()) && note.contains("](note.assets/"), "{note}");
+    // 图片存放位置 › 顶层文件夹: the folder's .assets, as before.
+    ok(&lib, &["settings", "--pictures", "top"]);
+    assert!(ok(&lib, &["settings"]).contains("pictures in its .assets"));
+    ok(&lib, &["insert", "Plan", "--md", &md]);
+    assert_eq!((count("Plan.assets"), count(".assets")), (1, 1));
 }
 
 #[test]

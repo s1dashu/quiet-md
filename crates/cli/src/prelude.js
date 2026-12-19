@@ -121,7 +121,7 @@ globalThis.lib = {
   info(path) { return __call("info", { doc: path }); },
   // every page's open (or o.status: solved, all) comments in a folder, the library's without one
   comments(folder, o = {}) { if (typeof folder === "object" && folder) { o = folder; folder = o.folder; } return __call("comments", { folder, status: o.status }).documents; },
-  settings(s = {}) { return __call("settings", { folder: s.folder ?? s.in, trash_days: s.trashDays, history_limit: s.historyLimit }); },
+  settings(s = {}) { return __call("settings", { folder: s.folder ?? s.in, trash_days: s.trashDays, history_limit: s.historyLimit, pictures: s.pictures }); },
   unusedAssets() { return __call("assets").unused; },
   call: __call,
 };

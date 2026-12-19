@@ -10,9 +10,10 @@ The sidebar mirrors the filesystem. Folders are directories and each document is
 Quiet.md/
 ├── Work/
 │   ├── Weekly report.xml   DocxXML document
+│   ├── Weekly report.assets/  Its own pictures and attachments (below), not shown as a folder
 │   └── Proposal.md         Markdown document
 ├── Notes.xml
-├── .assets/                Pasted or inserted images and attachments, with previews in .assets/thumbs
+├── .assets/                Images and attachments from before, or with 图片存放位置 set to 顶层文件夹; previews in .assets/thumbs
 └── .quiet/                 Application data
     ├── format.json         {"format": 6}, the layout version (library_paths::FORMAT)
     ├── meta/<device id>/   Attached metadata, a folder per device (below): device.json and shards 00.json … 3f.json
@@ -35,7 +36,7 @@ Quiet.md/
 
 A document's right-click menu converts it between the two formats (`Store::convert`). The new file takes the old one's name, with a numbered suffix if that name is taken, and keeps the document's ID, so its place, settings and history stay with it. The old body is saved as a version and the old file goes to the trash as a separate page. Mentions, links and `[[…]]` naming the old file follow it to the new one, as for a rename. A folder's own document (`Plan/Plan.xml`) stays DocxXML; its child pages can each be converted on their own. Before converting to Markdown, the app lists what the file can't keep (`markdown::losses`, checked against what the writer and reader actually do). Going the other way, the front matter goes over as the page's `<properties>`.
 
-The scanner recursively finds the files a folder shows (below), including files added in Finder. It skips names beginning with a dot, including `.quiet`, `.assets`, `.git` and `.obsidian`. Window dimensions belong to the device and live in local application data. Standalone whiteboards use official Excalidraw JSON and take their title from the filename. Older versions skip this extension. The write lock allows multiple app instances. It is local to the computer, in the application data folder (`quiet-md/locks/<library id>.lock`, the id in `format.json`, so every copy of the app and the CLI opening the folder share it), and is held briefly for each write: a lock inside the library would only sync to other devices and lock nothing there. A FORMAT 4 library also takes `.quiet/.lock`, which older versions use.
+The scanner recursively finds the files a folder shows (below), including files added in Finder. It skips names beginning with a dot, including `.quiet`, `.assets`, `.git` and `.obsidian`, and a page's own folder of pictures (any folder named `<name>.assets`, below). Window dimensions belong to the device and live in local application data. Standalone whiteboards use official Excalidraw JSON and take their title from the filename. Older versions skip this extension. The write lock allows multiple app instances. It is local to the computer, in the application data folder (`quiet-md/locks/<library id>.lock`, the id in `format.json`, so every copy of the app and the CLI opening the folder share it), and is held briefly for each write: a lock inside the library would only sync to other devices and lock nothing there. A FORMAT 4 library also takes `.quiet/.lock`, which older versions use.
 
 ### What a folder shows
 
@@ -76,6 +77,19 @@ Quiet.md/
 - **Existing libraries.** The FORMAT 2 and FORMAT 4 migrations turned pages with child pages into exactly this shape (`migrate::pages_to_folders`), so those pages have their children again.
 
 The same mapping (a page with children ⇄ a folder with its own document) is meant for importing and exporting Feishu wikis and for the command line.
+
+### A page's own pictures and attachments
+
+A picture or attachment inserted into a page goes into a folder beside it named after its file, as Typora names a Markdown file's (#833, `store/doc_assets.rs`): `Work/Weekly report.xml` keeps them in `Work/Weekly report.assets/`, a 正文 `Plan/Plan.xml` in `Plan/Plan.assets/`. When another page in the same folder has the same name with another extension (`Weekly report.md` beside `Weekly report.xml`), each takes its full file name (`Weekly report.xml.assets/`); a folder by the short name such a pair already has stays where it is and is still read. Inside, names are those of the top-level `.assets/` (`<uuid>.png`, `<8 hex>-name.png`, `files/<uuid>/<name>`), and paths to them follow the rules below (from the library in DocxXML, from the file in Markdown: `Weekly report.assets/x.png`).
+
+- Only documents (DocxXML and Markdown) keep one. A 画板's pictures, a 数据表 embedded in a page and its attachments, the thumbnails and the copies of pictures from the web stay in the top-level `.assets/`.
+- A folder named `<name>.assets` is never listed, as `.assets` is not, and is always synced, whatever files it holds (`library_files::synced`).
+- It goes with its page: a move, rename, conversion or a child page made (`relocate`) moves it, and what any page shows from it is rewritten for where it is. The 回收站 keeps it as `.quiet/trash/<id>.assets/` (copied there instead when another page still shows something in it), restoring puts it back beside the page under its name then, and 彻底删除 removes it. Moving to another top-level folder copies what the page shows into its folder there, and removes the old folder unless another page still shows something in it.
+- 创建副本, 从模板新建 and a paste from another page take copies of what they show from another page's own folder into their own (`Store::adopt_into`). What they show from the top-level `.assets/` is everyone's and stays as it is.
+- Reading, a source not found where it is written that goes through a `<name>.assets/` folder is looked for in the page's own folder (`Store::own_file_instead`): a page copied from another library or folder with its folder, renamed in the Finder, or an older version of it brought back.
+- 图片存放位置 (设置 › 编辑 › 图片, per top-level folder: `assets_beside` in its merged meta, absent for 跟随文档) set to 顶层文件夹 puts new ones in the top-level `.assets/`, as before. The command line and the importers copy into `.assets/` first and then beside the page (`Store::settle_files`).
+- Older versions read these paths as any other (DocxXML from the library, Markdown from the file), so FORMAT did not change; they show a `<name>.assets` folder as any folder (hidden while it holds only pictures a page shows), and moving a page there leaves its folder behind (the paths still lead to it).
+- Pictures already in the top-level `.assets/` are not moved.
 
 ### Links and images
 
@@ -319,7 +333,7 @@ Each file in `.quiet/history/<id>/` contains the on-disk body **before** a save,
 - **Counts.** The drawer shows lines added and removed from a line-level LCS of adjacent snapshots (`diff`). The oldest version has no predecessor and is labeled accordingly.
 - **Compatibility.** Older builds ignore the history directory and read the index and body normally. The layout needs no `library_paths::FORMAT` bump. Saving in an older build simply stops updating history.
 - **Identity.** Snapshots use the document's runtime ID from the index. Renaming or moving a document preserves history. Deleting the index assigns new IDs and detaches previous snapshots.
-- **Assets.** The app currently retains `.assets/`, so historical references remain usable. Any future garbage collector must scan all snapshots, trashed documents and recovery copies.
+- **Assets.** The app currently retains `.assets/` and the pages' own folders, so historical references remain usable. 检查未使用资源 (`Store::unused_assets_at`) lists the files of both, those in a page's own folder by their path from the top (`Work/Weekly report.assets/x.png`), and scans all snapshots, trashed documents and recovery copies before it offers any.
 
 ## Save failures and recovery
 

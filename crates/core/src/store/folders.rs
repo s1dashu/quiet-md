@@ -162,6 +162,8 @@ impl Store {
             self.create_markdown_in(&doc, &front, parent)?
         } else { self.create_from_in(&doc, parent)? };
         if let Some(w) = m.width { self.set_width(&new, w)?; }
+        // What it shows from the original's own folder, copied into the copy's (store/doc_assets.rs).
+        if let Err(e) = self.adopt_files(&new) { self.warnings.push(format!("未能复制文档的图片：{e}")); }
         copies.push((id.to_string(), new.clone()));
         Ok(new)
     }

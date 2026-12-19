@@ -170,6 +170,9 @@ impl Store {
         // From the source's top: where what moved went, in the target (also a file in a moved folder that no entry names).
         let moved = |p: &str| if p == m.rel { Some(rel.clone()) } else if m.folder.is_some() { p.strip_prefix(&prefix).map(|r| format!("{rel}/{r}")) } else { None };
         let (src_top, dst_top) = (self.top_dir.clone(), to.top_dir.clone());
+        // A page's own pictures (store/doc_assets.rs) go into its own folder there; a folder's are in it.
+        let own = if m.folder.is_none() { self.own_dir_of(id) } else { None };
+        let own_prefix = own.as_ref().map(|d| format!("{d}/"));
 
         // The pages that move, read here (links as ids, pictures as paths on this computer) to be written there.
         let docs: Vec<(String, String, Document)> = ids.iter().filter(|k| { let c = &self.index[*k]; c.folder.is_none() && c.kind.is_doc() })
@@ -228,7 +231,16 @@ impl Store {
                 let at = Path::new(src);
                 if !at.fs_is_absolute() { return None }
                 let rel = crate::paths::portable_in(at, &src_top)?;
-                let new = match moved(&rel) { Some(r) => { changed |= !markdown && r != rel; dst_top.join(r) } None => { changed = true; to.copy_asset(at, &mut assets)? } };
+                let new = match moved(&rel) {
+                    Some(r) => { changed |= !markdown && r != rel; dst_top.join(r) }
+                    None => {
+                        changed = true;
+                        match own_prefix.as_deref().and_then(|p| rel.strip_prefix(p)) {
+                            Some(rest) => to.copy_file_into(at, &to.assets_dir_for(&k), rest, &mut assets)?,
+                            None => to.copy_asset(at, &mut assets)?,
+                        }
+                    }
+                };
                 Some(new.to_string_lossy().into_owned())
             });
             changed |= doc.doc_links().iter().any(|l| self.index.contains_key(&l.target));
@@ -284,6 +296,8 @@ impl Store {
         for (k, out) in &written {
             if let Err(e) = write_atomic(&to.path(k), out.as_bytes()) { to.warnings.push(format!("未能更新文档中的链接（{}）：{e}", new_rel[k])); }
         }
+        // Its own pictures were copied over: here they go, unless a page here still shows them.
+        if let Some(d) = &own { self.drop_own_dir(id, d); }
         // 数据表's 笔记 cells, paths from the table's file: those of a moved table that leave
         // the moved folder, and those of a table left behind that point into it.
         for (k, now) in new_rel.iter().filter(|(k, _)| crate::table::sqlite::available() && to.index.get(*k).is_some_and(|c| c.folder.is_none() && c.kind == DocKind::Table)) {

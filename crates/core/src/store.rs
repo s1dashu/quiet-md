@@ -247,6 +247,9 @@ impl Settings {
     /// No longer than `TRASH_DAYS`: devices forget a purged page's record after that many days (meta.rs).
     pub fn trash_days(&self) -> u64 { self.trash_days.map_or(TRASH_DAYS, |d| (d as u64).clamp(1, TRASH_DAYS)) }
     pub fn set_trash_days(&mut self, n: u64) { self.trash_days = (n.clamp(1, TRASH_DAYS) != TRASH_DAYS).then_some(n.clamp(1, TRASH_DAYS) as u32); }
+    /// `assets_beside`: whether a page's new pictures and attachments go beside it (store/doc_assets.rs).
+    pub fn assets_beside(&self) -> bool { self.assets_beside != Some(false) }
+    pub fn set_assets_beside(&mut self, on: bool) { self.assets_beside = (!on).then_some(false); }
 }
 
 /// A document in the 回收站, as kept in `.quiet/trash/index.json`.
@@ -584,6 +587,7 @@ mod subdocs;
 mod across;
 mod reid;
 mod guide_import;
+mod doc_assets;
 mod lock;
 pub use lock::{Locked, LockedBy};
 pub use across::Place;
@@ -1098,14 +1102,18 @@ impl Store {
             else if !p.parent().is_some_and(|d| d.fs_is_dir()) { anyhow::bail!("{} cannot be reached", p.display()) }
         }
 
-        let listed = match crate::vfs::read_dir(crate::library_paths::assets_in(&root)) {
-            Ok(rd) => rd,
-            // A library that never took an image has no asset folder: nothing to list.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-            Err(e) => return Err(e.into()),
-        };
         // An entry that cannot be read is skipped: it is then never offered.
         let mut sizes: Vec<(String, u64)> = vec![];
+        // The top-level folder's asset folder, then each page's own (`工作/周报.assets/`, store/doc_assets.rs),
+        // whose files are named from the top (`工作/周报.assets/x.png`).
+        let own = if flat { vec![] } else { crate::asset_users::own_asset_dirs(&root) };
+        for (prefix, dir) in std::iter::once((String::new(), crate::library_paths::assets_in(&root))).chain(own.iter().map(|d| (format!("{d}/"), root.join(d)))) {
+        let listed = match crate::vfs::read_dir(&dir) {
+            Ok(rd) => rd,
+            // A library that never took an image has no asset folder: nothing to list.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
         for e in listed.flatten() {
             let Ok(meta) = e.metadata() else { continue };
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
@@ -1118,7 +1126,7 @@ impl Store {
                     if id.starts_with('.') || !d.file_type().is_ok_and(|t| t.fs_is_dir()) { continue }
                     for f in crate::vfs::read_dir(d.path())?.flatten() {
                         let (Ok(m), Some(n)) = (f.metadata(), f.file_name().to_str().map(str::to_string)) else { continue };
-                        if m.is_file() && !n.starts_with('.') { sizes.push((format!("files/{id}/{n}"), m.len())) }
+                        if m.is_file() && !n.starts_with('.') { sizes.push((format!("{prefix}files/{id}/{n}"), m.len())) }
                     }
                 }
             }
@@ -1131,12 +1139,17 @@ impl Store {
             // too); SQLite's own files beside one are never offered.
             if name.ends_with(".sqlite") { pages.push(e.path()) }
             if ["-journal", "-wal", "-shm"].iter().any(|s| name.ends_with(s)) { continue }
-            sizes.push((name, meta.len()));
+            sizes.push((format!("{prefix}{name}"), meta.len()));
+        }
         }
         // Read, one still only in iCloud would be downloaded (#406).
         if let Some(p) = pages.iter().find(|p| crate::vfs::is_dataless(p)) { anyhow::bail!("{} is not downloaded from iCloud", p.display()) }
         // What a reference must hold: the name, or an attachment's `<id>`.
-        let key = |name: &str| -> String { name.strip_prefix("files/").and_then(|r| r.split('/').next()).unwrap_or(name).to_string() };
+        let key = |name: &str| -> String {
+            let parts: Vec<&str> = name.split('/').collect();
+            let n = parts.len();
+            if n >= 3 && parts[n - 3] == "files" { parts[n - 2].to_string() } else { parts[n - 1].to_string() }
+        };
         let mut used = std::collections::HashSet::new();
         // An open editor's sources are paths (`.assets/a b.png`), already in the
         // form the block holds them; a name is what the asset folder lists, and
@@ -1262,13 +1275,23 @@ impl Store {
         let mut moved = 0;
         for name in names {
             if name.contains('\\') || name.starts_with('.') { continue }
-            let parts: Vec<&str> = name.split('/').collect();
+            let mut parts: Vec<&str> = name.split('/').collect();
+            // in a page's own folder (`工作/周报.assets/x.png`, store/doc_assets.rs): from there, kept under its path
+            let own = parts[..parts.len() - 1].iter().rposition(|p| crate::library_paths::is_assets_dir(p));
+            let (base, kept) = match own {
+                Some(k) if parts[..=k].iter().all(|p| !p.is_empty() && !p.starts_with('.') && *p != "..") => {
+                    let at: Vec<&str> = parts.drain(..=k).collect();
+                    (at.iter().fold(root.to_path_buf(), |p, s| p.join(s)), at.iter().fold(gone.clone(), |p, s| p.join(s)))
+                }
+                Some(_) => continue,
+                None => (from.clone(), gone.clone()),
+            };
             let (sub, name) = match parts.as_slice() {
-                [n] => (vec![], *n),
+                [n] if !n.starts_with('.') => (vec![], *n),
                 ["files", id, n] if !id.is_empty() && !id.starts_with('.') && !n.starts_with('.') => (vec!["files", *id], *n),
                 _ => continue,
             };
-            let (from, gone) = sub.iter().fold((from.clone(), gone.clone()), |(f, g), s| (f.join(s), g.join(s)));
+            let (from, gone) = sub.iter().fold((base, kept), |(f, g), s| (f.join(s), g.join(s)));
             let src = from.join(name);
             if !src.fs_is_file() { continue }
             if crate::vfs::create_dir_all(&gone).is_err() { break }
@@ -2303,18 +2326,22 @@ impl Store {
         let tops = || tops.get_or_init(|| self.library_tops(id));
         let assets = std::cell::OnceCell::new();
         let assets = || assets.get_or_init(|| tops().iter().map(|t| crate::library_paths::assets_in(t)).collect::<Vec<PathBuf>>());
-        let here = |src: &str| -> Option<PathBuf> {
+        // (the path, and whether it is in the page's own folder: found there instead, store/doc_assets.rs)
+        let here = |src: &str| -> Option<(PathBuf, bool)> {
             if src.is_empty() || src.contains("://") || src.starts_with("data:") { return None }
             if !crate::paths::is_absolute_anywhere(src) {
                 // As `image_path_in` has read them: a folder in it, no scheme.
                 if !(src.contains(['/', '\\']) && !src.contains(':')) { return None }
                 let at: Vec<PathBuf> = tops().iter().map(|t| crate::paths::resolve(src, t)).collect();
-                return at.iter().find(|p| p.fs_exists() || crate::vfs::lazy(p)).or(at.first()).cloned();
+                if let Some(p) = at.iter().find(|p| p.fs_exists() || crate::vfs::lazy(p)) { return Some((p.clone(), false)) }
+                if let Some(p) = at.first().and_then(|p| self.own_file_instead(id, p)) { return Some((p, true)) }
+                return at.first().map(|p| (p.clone(), false));
             }
             if Path::new(src).fs_is_absolute() && Path::new(src).fs_exists() { return None }
-            tops().iter().find_map(|t| in_assets(t, src))
+            if Path::new(src).fs_is_absolute() && let Some(p) = self.own_file_instead(id, Path::new(src)) { return Some((p, true)) }
+            tops().iter().find_map(|t| in_assets(t, src)).map(|p| (p, false))
         };
-        doc.map_sources(|src| here(src).filter(|p| !assets_only || assets().iter().any(|a| p.starts_with(a))).map(|p| p.to_string_lossy().into_owned()));
+        doc.map_sources(|src| here(src).filter(|(p, own)| *own || !assets_only || assets().iter().any(|a| p.starts_with(a))).map(|(p, _)| p.to_string_lossy().into_owned()));
     }
 
     /// `doc` with its library's own files written relative to it with `/`
@@ -2671,7 +2698,7 @@ impl Store {
         anyhow::ensure!(!self.flat, "旧格式的文档库没有真实文件夹");
         let left: Vec<String> = moves.iter().filter_map(|(id, _)| self.index.get(id)?.parent.clone()).collect();
         let mut new_rel: HashMap<String, String> = HashMap::new();
-        let mut dirs: Vec<(String, &str)> = vec![];
+        let mut dirs: Vec<(String, String)> = vec![];
         for (id, to) in moves {
             let m = self.index.get(id).ok_or_else(|| anyhow::anyhow!("文档或文件夹不存在"))?;
             anyhow::ensure!(!m.local(), "单独打开的文件只能复制进文件夹");
@@ -2681,10 +2708,16 @@ impl Store {
                 for (k, c) in &self.index {
                     if let Some(rest) = c.rel.strip_prefix(&prefix) && !c.local() { new_rel.insert(k.clone(), format!("{to}/{rest}")); }
                 }
-                dirs.push((prefix, to));
+                dirs.push((prefix, to.clone()));
             }
             new_rel.insert(id.clone(), to.clone());
         }
+        // A page's own pictures go where it goes (store/doc_assets.rs), moved after it: what points
+        // into them, from the page or elsewhere, is written for where they go, as for a folder moved
+        // (before the folders, which they may be in).
+        let folders = dirs.clone();
+        let own = self.own_dir_moves(moves);
+        dirs.splice(0..0, own.iter().map(|(from, to)| (format!("{from}/"), to.clone())));
         // Documents whose links may change: the moved ones (links out of
         // them are relative to where they are) and those mentioning one.
         let affected: HashSet<&str> = new_rel.keys().map(String::as_str).collect();
@@ -2781,6 +2814,7 @@ impl Store {
             }
             done.push((from, dest));
         }
+        self.move_own_dirs(&own, &folders);
         for (k, rel) in &new_rel { if let Some(m) = self.index.get_mut(k) { m.rel = rel.clone(); } }
         // Files of kinds this build does not know went with their folders.
         self.foreign = std::mem::take(&mut self.foreign).into_iter()
@@ -4005,12 +4039,17 @@ impl Store {
         self.write_trash(&trash)?;
         self.trash = trash;
         let mut failed = None;
+        let going: HashSet<String> = items.iter().map(|(id, _)| id.clone()).collect();
+        let going: HashSet<&str> = going.iter().map(String::as_str).collect();
         for (n, ((id, _), target)) in items.iter().zip(&targets).enumerate() {
             let before = if record { self.file_state(id) } else { None };
             let from = self.path(id);
             let folder = self.index.get(id).is_some_and(|m| m.folder.is_some());
             if folder && from.fs_is_dir() { links::pin(&from); }
+            // its own pictures go along (store/doc_assets.rs), read while it is still listed
+            let own = if folder { None } else { self.own_dir_of(id) };
             if (!folder || from.fs_is_dir()) && let Err(e) = crate::vfs::rename(&from, target) { failed = Some((n, e)); break; }
+            if let Some(own) = &own { self.trash_own_dir(id, own, &going); }
             if !folder { crate::versions::move_to_trash(&self.history_base(), id); }
             self.index.remove(id);
             self.loaded.borrow_mut().remove(id);
@@ -4267,6 +4306,7 @@ impl Store {
                 if let Err(e) = self.doc_file(id).and_then(|p| write_atomic(&p, out.as_bytes())) { self.warnings.push(format!("未能更新恢复文档中的链接：{e}")); }
             }
         }
+        self.untrash_own_dir(id);
         self.save_index()?;
         self.record_file_change(id, None);
         if outside { self.warnings.push(FROM_OUTSIDE.into()); }
@@ -4302,6 +4342,9 @@ impl Store {
                 continue;
             }
             for k in self.trash_group(id) {
+                // its own pictures (store/doc_assets.rs): gone with it
+                let own = self.trashed_own_dir(&k);
+                if own.fs_is_dir() && let Err(e) = crate::vfs::remove_dir_all(&own) { self.warnings.push(format!("未能删除文档的图片文件夹：{e}")); }
                 let p = self.trash_path(&k);
                 let removed = if p.fs_is_dir() { crate::vfs::remove_dir_all(&p) } else { crate::vfs::remove_file(&p) };
                 match removed {
@@ -4322,7 +4365,7 @@ impl Store {
     /// `<id>.<a kind's extension>`, or a folder `<id>`.
     fn unrecorded_trash(&self, id: &str) -> Vec<PathBuf> {
         crate::vfs::read_dir(self.internal().join("trash")).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| {
-            p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n == id || (DocKind::of_name(n).is_some() && stem_of(n) == id))
+            p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n == id || n == format!("{id}.assets") || (DocKind::of_name(n).is_some() && stem_of(n) == id))
         }).collect()).unwrap_or_default()
     }
 
@@ -4625,6 +4668,7 @@ impl Store {
             s.history_limit = m.get(meta::FOLDER_ITEM, "history_limit").and_then(|v| v.as_u64()).map(|n| n as u32);
             s.local_history = m.get(meta::FOLDER_ITEM, "local_history").and_then(|v| v.as_bool());
             s.trash_days = m.get(meta::FOLDER_ITEM, "trash_days").and_then(|v| v.as_u64()).map(|n| n as u32);
+            s.assets_beside = m.get(meta::FOLDER_ITEM, "assets_beside").and_then(|v| v.as_bool());
             s.scroll_top = m.items.keys().filter_map(|id| Some((id.clone(), serde_json::from_value(m.get(id, "scroll")?.clone()).ok()?))).collect();
         }
         s
@@ -4653,6 +4697,7 @@ impl Store {
             if was.history_limit != s.history_limit { changes.push((meta::FOLDER_ITEM.to_string(), "history_limit".to_string(), serde_json::to_value(s.history_limit)?)); }
             if was.local_history != s.local_history { changes.push((meta::FOLDER_ITEM.to_string(), "local_history".to_string(), serde_json::to_value(s.local_history)?)); }
             if was.trash_days != s.trash_days { changes.push((meta::FOLDER_ITEM.to_string(), "trash_days".to_string(), serde_json::to_value(s.trash_days)?)); }
+            if was.assets_beside != s.assets_beside { changes.push((meta::FOLDER_ITEM.to_string(), "assets_beside".to_string(), serde_json::to_value(s.assets_beside)?)); }
             for (id, v) in &s.scroll_top { if was.scroll_top.get(id) != Some(v) { changes.push((id.clone(), "scroll".into(), serde_json::to_value(v)?)); } }
             for id in was.scroll_top.keys() { if !s.scroll_top.contains_key(id) { changes.push((id.clone(), "scroll".into(), serde_json::Value::Null)); } }
             if changes.is_empty() { return Ok(()) }

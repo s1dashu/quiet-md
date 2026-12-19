@@ -85,7 +85,7 @@ pub(crate) enum Pending {
     /// 彻底删除 from the 回收站 of `top`.
     Purge { top: String, id: String, title: String },
     /// Settings › 文档库 of top-level folder `top`.
-    Settings { top: String, trash_days: Option<u64>, history_limit: Option<u32> },
+    Settings { top: String, trash_days: Option<u64>, history_limit: Option<u32>, pictures_beside: Option<bool> },
     /// Settings › 编辑 (and the like): fields of the app's preferences.json, `quiet settings --set`.
     Prefs(Vec<(&'static str, Value)>),
     Version { id: String, what: VersionOp },
@@ -576,7 +576,7 @@ impl Session {
             "trash_purge" => self.trash_purge(a),
             "settings" => self.settings(a),
             "version_save" | "version_label" | "version_delete" | "version_copy" => self.version_op(op, a),
-            "assets" => { let l = self.unused_assets()?; Ok(json!({ "unused": l.iter().map(|(k, n, size)| json!({ "path": self.full_path(k, &format!("{}/{n}", fdl_core::api::library::library_paths::ASSETS)), "name": n, "size": size })).collect::<Vec<_>>() })) }
+            "assets" => { let l = self.unused_assets()?; Ok(json!({ "unused": l.iter().map(|(k, n, size)| json!({ "path": self.full_path(k, &fdl_core::api::library::library_paths::asset_path(n)), "name": n, "size": size })).collect::<Vec<_>>() })) }
             "assets_clean" => self.assets_clean(a),
             "info" => self.doc_info(a),
             "props" => self.props(a),
@@ -1166,7 +1166,7 @@ impl Session {
         for top in tops {
             let assets = self.full_path(&top, fdl_core::api::library::library_paths::ASSETS);
             match Store::unused_assets_at(self.top_dir(&top), live.remove(&top).unwrap_or_default(), vec![]) {
-                Ok(list) => for (name, size) in list { issues.push(json!({ "path": format!("{assets}/{name}"), "code": "unused_asset", "message": format!("not used by any document ({size} bytes)") })); },
+                Ok(list) => for (name, size) in list { issues.push(json!({ "path": self.full_path(&top, &fdl_core::api::library::library_paths::asset_path(&name)), "code": "unused_asset", "message": format!("not used by any document ({size} bytes)") })); },
                 Err(e) => issues.push(json!({ "path": assets, "code": "assets_unchecked", "message": format!("{e:#}") })),
             }
         }
@@ -1177,6 +1177,14 @@ impl Session {
 
     /// Write what changed: documents first, then creations, folders, renames,
     /// moves and trashing in the order asked. `dry`: only say what would happen.
+    /// Pictures copied in that went on beside their page (`Store::settle_files`): reported where they are.
+    fn report_settled(&self, report: &mut [Value], settled: &[(PathBuf, PathBuf)]) {
+        for (from, to) in settled {
+            let (was, now) = (self.in_top(from), self.in_top(to));
+            for r in report.iter_mut().filter(|r| r["action"] == "copied picture" && r["path"] == json!(was)) { r["path"] = json!(now); }
+        }
+    }
+
     pub fn commit(&mut self, dry: bool) -> R<Value> {
         let mut report = vec![];
         for d in self.docs.iter().filter(|d| d.dirty && d.id.is_some()) {
@@ -1195,10 +1203,14 @@ impl Session {
             for p in &self.pending { if let Some(v) = self.describe(p) { report.push(v); } }
             return Ok(json!(report));
         }
+        // Copied into the top-level folder's `.assets/`, then beside each page that shows them when its
+        // pictures go there (设置 › 文档库 › 图片存放位置; `Store::settle_files`).
+        let mut copied = vec![];
         for (from, to) in std::mem::take(&mut self.assets) {
             if let Some(dir) = to.parent() { std::fs::create_dir_all(dir)?; }
             std::fs::copy(&from, &to).map_err(|e| fail("io", format!("{}: {e}", from.display())))?;
             report.push(json!({ "path": self.in_top(&to), "action": "copied picture", "source": from.display().to_string() }));
+            copied.push(to);
         }
         for i in 0..self.docs.len() {
             if !(self.docs[i].dirty && self.docs[i].id.is_some()) { continue; }
@@ -1207,6 +1219,9 @@ impl Session {
             if self.docs[i].keep_version { let _ = store.save_version_now(&id); }
             // changed since it was read (the app saved meanwhile): the two are merged, neither written over
             store.save_editor(&id, &self.docs[i].doc).map_err(|e| crate::fail::Fail::at(e, &self.docs[i].path))?;
+            let settled = store.settle_files(&id, &copied).map_err(|e| crate::fail::Fail::at(e, &self.docs[i].path))?;
+            self.report_settled(&mut report, &settled);
+            let store = lib_in(&mut self.tops, &self.docs[i].top)?;
             let disk = store.file_path(&id).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
             let d = &mut self.docs[i];
             let before = std::mem::replace(&mut d.rev, rev_of(&disk));
@@ -1228,6 +1243,9 @@ impl Session {
                         ("board", _) => store.create_board_in(&d.title, fdl_core::api::board::whiteboard::board_of(&d.doc).unwrap_or(&Default::default()), parent.as_deref()),
                         _ => store.create_from_in(&d.doc, parent.as_deref()),
                     }.map_err(crate::fail::Fail::from)?;
+                    let settled = store.settle_files(&id, &copied).map_err(crate::fail::Fail::from)?;
+                    self.report_settled(&mut report, &settled);
+                    let store = lib_in(&mut self.tops, &top)?;
                     let disk = store.file_path(&id).and_then(|f| std::fs::read(f).ok()).unwrap_or_default();
                     self.refresh();
                     let e = self.entry_by_id(&id).cloned();
@@ -1346,13 +1364,15 @@ impl Session {
                     crate::library::write_prefs(&set).map_err(|e| fail("io", format!("preferences: {e:#}")))?;
                     report.push(json!({ "path": "preferences", "action": "settings saved", "changes": set.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>() }));
                 }
-                Pending::Settings { top, trash_days, history_limit } => {
+                Pending::Settings { top, trash_days, history_limit, pictures_beside } => {
                     let store = self.lib(&top)?;
                     let mut st = store.settings();
                     if let Some(d) = trash_days { st.set_trash_days(d); }
                     if let Some(n) = history_limit { st.set_history_limit(n); }
+                    if let Some(b) = pictures_beside { st.set_assets_beside(b); }
                     store.save_settings(&st).map_err(crate::fail::Fail::from)?;
-                    report.push(json!({ "path": self.top_name(&top), "action": "settings saved", "changes": [format!("trash days {}, versions kept {}", st.trash_days(), st.history_limit())] }));
+                    let pictures = if st.assets_beside() { "beside each document" } else { "in the folder's .assets" };
+                    report.push(json!({ "path": self.top_name(&top), "action": "settings saved", "changes": [format!("trash days {}, versions kept {}, pictures {pictures}", st.trash_days(), st.history_limit())] }));
                 }
                 Pending::Version { id, what } => {
                     let path = self.entry_by_id(&id).map(|e| self.label(e)).unwrap_or_default();
@@ -1450,7 +1470,7 @@ impl Session {
             Pending::RestoreTable { id, version } => json!({ "path": rel(id), "action": "would restore version", "to": version }),
             Pending::Purge { top, title, .. } => json!({ "path": self.full_path(top, title), "action": "would delete for good" }),
             Pending::Prefs(set) => json!({ "path": "preferences", "action": "would save settings", "changes": set.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>() }),
-            Pending::Settings { top, trash_days, history_limit } => json!({ "path": self.top_name(top), "action": "would save settings", "changes": ([trash_days.map(|d| format!("trash days {d}")), history_limit.map(|n| format!("versions kept {n}"))].into_iter().flatten().collect::<Vec<_>>()) }),
+            Pending::Settings { top, trash_days, history_limit, pictures_beside } => json!({ "path": self.top_name(top), "action": "would save settings", "changes": ([trash_days.map(|d| format!("trash days {d}")), history_limit.map(|n| format!("versions kept {n}")), pictures_beside.map(|b| format!("pictures {}", if b { "beside each document" } else { "in the folder's .assets" }))].into_iter().flatten().collect::<Vec<_>>()) }),
             Pending::Version { id, what } => match what {
                 VersionOp::Save(l) => json!({ "path": rel(id), "action": "would save a version", "to": l }),
                 VersionOp::Label(n, l) => json!({ "path": rel(id), "action": "would name version", "to": format!("{n} “{}”", l.clone().unwrap_or_default()) }),

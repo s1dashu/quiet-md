@@ -289,11 +289,11 @@ pub fn quick_look(p: &Path) {
     });
 }
 
-/// A new attachment for `p`, copied into `assets/files/<uuid>/<name>`.
-fn file_block_from_path(p: &Path) -> Option<Block> {
+/// A new attachment for `p`, copied into `<assets>/files/<uuid>/<name>` (`Editor::files_dir`).
+fn file_block_from_path(assets: &Path, p: &Path) -> Option<Block> {
     let name = p.file_name()?.to_string_lossy().to_string();
     let size = fdl_core::vfs::metadata(p).ok().filter(|m| m.fs_is_file())?.len();
-    let dir = Store::assets_dir().join("files").join(uuid::Uuid::new_v4().to_string());
+    let dir = assets.join("files").join(uuid::Uuid::new_v4().to_string());
     fdl_core::vfs::create_dir_all(&dir).ok()?;
     let dest = dir.join(&name);
     fdl_core::vfs::copy(p, &dest).ok()?;
@@ -991,7 +991,8 @@ impl Editor {
     pub(super) fn import_files(&mut self, paths: Vec<PathBuf>, target: Option<(BlockId, DropPlace)>, window: &mut Window, cx: &mut Context<Self>) {
         // A Markdown file keeps no attachments (dropped images still come in as images).
         if self.markdown { return; }
-        let task = cx.background_executor().spawn(async move { paths.iter().map(|p| file_block_from_path(p)).collect::<Vec<_>>() });
+        let assets = self.files_dir(cx);
+        let task = cx.background_executor().spawn(async move { paths.iter().map(|p| file_block_from_path(&assets, p)).collect::<Vec<_>>() });
         cx.spawn_in(window, async move |this, cx| {
             let blocks = task.await;
             let _ = this.update_in(cx, |e, window, cx| {

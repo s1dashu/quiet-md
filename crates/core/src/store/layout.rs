@@ -149,6 +149,8 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
                 continue;
             }
             if name.starts_with('.') { continue; }
+            // A page's own pictures (`周报.assets/`), as `.assets/` is: not a folder of notes.
+            if crate::library_paths::is_assets_dir(&name) && kind.fs_is_dir() { continue; }
             // Links to folders are not followed: a link to a parent would never end.
             let child = join_rel(rel, &name);
             if kind.fs_is_dir() {

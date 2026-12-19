@@ -163,7 +163,7 @@ pub fn text(op: &str, v: &Value) -> String {
         "path" => o += &format!("{}\n", s(v, if s(v, "print") == "relative" { "relative" } else { "file" })),
         "trash_purge" => for t in list(v, "purge") { o += &format!("deleting for good: {}/{}  ({})\n", s(t, "folder"), s(t, "title"), s(t, "id")); },
         "settings" => {
-            for f in list(v, "folders") { o += &format!("{}  trash kept {} days, {} versions kept per document\n", s(f, "folder"), s(f, "trash_days"), s(f, "history_limit")); }
+            for f in list(v, "folders") { o += &format!("{}  trash kept {} days, {} versions kept per document, pictures {}\n", s(f, "folder"), s(f, "trash_days"), s(f, "history_limit"), if s(f, "pictures") == "top" { "in its .assets" } else { "beside each document" }); }
             if v["quick_note_folder"].is_string() { o += &format!("quick notes go to {}\n", s(v, "quick_note_folder")); }
             for part in ["editing", "privacy"] {
                 let Some(e) = v[part].as_object() else { continue };

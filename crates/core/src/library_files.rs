@@ -46,6 +46,8 @@ pub fn synced(path: &str) -> bool {
         [".quiet", ..] => false,
         [".assets", "thumbs", ..] => false,
         [".assets", _, ..] => true,
+        // A page's own pictures and attachments (`周报.assets/`, store/doc_assets.rs), all of them, as `.assets/`'s.
+        _ if parts[..parts.len() - 1].iter().any(|p| crate::library_paths::is_assets_dir(p)) => !parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
         [.., ".obsidian", "app.json"] => !parts[..parts.len() - 2].iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)),
         _ => !parts.iter().any(|p| p.starts_with('.') || crate::shown::skips_name(p)) && (is_document(name) || crate::shown::is_attachment(name)),
     }

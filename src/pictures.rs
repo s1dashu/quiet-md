@@ -712,10 +712,8 @@ pub(crate) fn clipboard_image_data(img: &gpui::Image) -> Result<(std::borrow::Co
     Ok((std::borrow::Cow::Borrowed(&img.bytes), ext))
 }
 
-/// Checks picked or pasted image bytes and copies them into the assets folder.
-pub(crate) fn store_image(bytes: &[u8], ext: &str) -> Result<PathBuf, &'static str> { store_image_named(bytes, ext, None) }
-
-/// `store_image`; an image with a `name` (a picked or dropped file) is kept
+/// Checks picked or pasted image bytes and copies them into the top-level folder's `.assets/` (a
+/// 画板's pictures; a page's go where `Editor::files_dir` says, `store_image_in`); an image with a `name` (a picked or dropped file) is kept
 /// as `<8 hex>-<name>.<ext>`, so its name survives in the library and in the
 /// copy beside a Markdown file. A pasted one is just `<uuid>.<ext>`.
 pub(crate) fn store_image_named(bytes: &[u8], ext: &str, name: Option<&str>) -> Result<PathBuf, &'static str> { store_image_in(&Store::assets_dir(), bytes, ext, name) }
