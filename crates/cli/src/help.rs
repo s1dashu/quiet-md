@@ -57,7 +57,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet assets [clean [NAME…]]           pictures and files no document uses
 
   quiet folders [add PATH | remove NAME | rename NAME NEW | order NAME…]   the sidebar's top-level folders
-  quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block (stays behind; --focus to come forward)
+  quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block (keeps your keyboard; --focus to switch)
   quiet window front|fullscreen|center|size WxH|move X,Y|maximize|minimize|status   Quiet's window
   quiet render DOC[#REF] --png [--width N] [--theme dark] [--section]   draw it into a PNG, as Quiet shows it
   quiet sync login [--email]|logout|status|check|devices|on F|off F|now [F]|mirror [URL]|list-remote|clone LIB DEST|history DOC|restore DOC V|export DEST
@@ -823,10 +823,11 @@ Shows the document in Quiet, scrolled to the block REF names and with that
 block selected (REF as `quiet read` takes it: #3~k7f2, #2.1 or a heading's
 text), a folder's page (a top-level folder's name opens its own), or the
 trash (after `quiet rm`, say). `quiet new … --open` opens what it made. Quiet
-is launched if it isn't running. It does not take the keyboard or come in
-front: Quiet shows it where it is (started behind other windows if it wasn't
-running), so whatever the user is typing in stays where it is. --focus brings
-Quiet to the front; use it only when the user asks to switch to Quiet. It goes through a quietmd:// link, which only
+is launched if it isn't running. It does not take the keyboard: Quiet's
+window comes up in front on a screen the user isn't working on (设置 › Agent
+picks another screen, this one, or switching in the background), and the app
+they are typing in keeps the keyboard. --focus switches to Quiet; use it only
+when the user asks to. It goes through a quietmd:// link, which only
 navigates: it prints the link; --dry-run prints it without opening it. The
 link goes to the installed Quiet (a development preview does not take them). With
 --library DIR, that folder must be open in Quiet (`quiet folders add`).

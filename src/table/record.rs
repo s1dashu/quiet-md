@@ -242,7 +242,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
                 commit(v, true, window, cx);
                 v.record.menu = None;
                 notes::remove_records(v, vec![rid], window, cx);
-            }))))).with_priority(5));
+            }))))).with_priority(crate::design::layer::PAGE));
 
     if modal {
         // 飞书's record dialog: the page dimmed, the record centred (781×675 in a 1161×795 window, measured)
@@ -256,7 +256,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, r: &Rec
                     .child(head)
                     .child(crate::design::Separator::new())
                     .child(div().id("tb-rec-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-rec-body")).px(px(40.)).pb(px(24.)).child(list).child(crate::design::scroll::bar_corners("tb-rec-body", &crate::design::scroll::handle("tb-rec-body"), 0., crate::design::geo().dialog_r)))
-                    .children(menu)))).with_priority(4).into_any_element();
+                    .children(menu)))).with_priority(crate::design::layer::LIFT).into_any_element();
     }
     let panel = div().id("tb-record").relative().flex_none().w(px(notes::panel_w(v))).h_full().flex().flex_col().bg(Theme::bg_body()).border_l_1().border_color(line());
     // a 笔记 cell's note: the note alone, under a page's head

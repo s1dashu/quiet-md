@@ -125,7 +125,7 @@ impl RenderOnce for Toggle {
                 .when(pressed, |d| d.bg(on))
                 .when(!disabled, |d| d.cursor_control().hover(move |s| s.bg(if pressed { on } else { hover })))
                 .when(disabled, |d| d.opacity(0.5))
-                .when_some(ic, |d, (n, ed)| d.child(if ed { crate::editor_ui::icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
+                .when_some(ic, |d, (n, ed)| d.child(if ed { crate::design::base::editor_icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
                 .when_some(lab, |d, s| d.child(label(s)));
             // in the tab order with its ring; disabled, out of it (as Button)
             match member {
@@ -283,13 +283,13 @@ pub fn block_handle(key: u64, glyph: Option<Svg>, w: f32, open: bool) -> Statefu
     let d = div().id(("handle", key)).occlude().flex();
     // Narrow (`w` < 24, Feishu's `.narrow-margin`): no type glyph, the grip alone.
     if w < HANDLE_GLYPH_W && glyph.is_some() {
-        return d.child(seg(0, w).child(crate::editor_ui::icon("grip-vertical", 12., color::muted_foreground())));
+        return d.child(seg(0, w).child(crate::design::base::editor_icon("grip-vertical", 12., color::muted_foreground())));
     }
     match glyph {
         None => d.child(seg(0, w).child(icon("plus", 12., color::foreground()))),
         Some(g) => d.child(seg(0, w)
             .child(div().flex_none().w(px(HANDLE_GLYPH_W)).h_full().flex().items_center().justify_center().child(g))
-            .child(div().flex_1().h_full().flex().items_center().justify_center().child(crate::editor_ui::icon("grip-vertical", 12., color::muted_foreground())))),
+            .child(div().flex_1().h_full().flex().items_center().justify_center().child(crate::design::base::editor_icon("grip-vertical", 12., color::muted_foreground())))),
     }
 }
 /// The handle's height and its type glyph's half (the grip's half is the rest of its 42).

@@ -1,4 +1,5 @@
-# The 15,000-note vault with gen_gallery.py's Gallery/ (and a Data/ folder, docs/PERFORMANCE.md "Folder pages").
+# The 15,000-note vault with gen_gallery.py's Gallery/ (and a Data/ folder, docs/PERFORMANCE.md "Folder pages"): on any other library
+# it stops at `row Gallery` (exit 3). tools/perf/hover_cards.py makes that library and runs this, one binary or several, and sums up the frames.
 # Run with FDL_FRAMES=1 and sample the main thread meanwhile: the pointer goes between two album cards every 400 ms.
 move 5 5
 wait 5000

@@ -18,6 +18,13 @@ use gpui::{prelude::FluentBuilder, *};
 use std::collections::{HashMap, HashSet};
 
 /// The folder's history the drawer reads who made each cloud version from, and undoes with (`history_ops`).
+mod drawer;
+pub(crate) use drawer::{Act, OnAct, banner, drawer};
+mod versions;
+pub(crate) use versions::{CloudReads, Versions};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use drawer::ask;
+
 #[cfg(not(target_family = "wasm"))]
 pub type Past = std::sync::Arc<fdl_core::history_ops::Hist>;
 #[cfg(target_family = "wasm")]
@@ -107,11 +114,6 @@ pub struct VersionRename {
     pub(crate) _subs: Vec<Subscription>,
 }
 
-/// Whether a top-level folder's menus offer 版本历史 (`history_folder`): the desktop, for a folder that
-/// syncs (its history is the cloud's until the folder keeps its own, history-and-sync.md §5).
-pub(crate) fn folder_history_offered(key: &str, cx: &App) -> bool {
-    UNDO && cx.has_global::<crate::cloud::Cloud>() && crate::cloud::Cloud::folder(key, cx).is_some()
-}
 
 pub(crate) fn day_key(secs: u64) -> (i64, u32, u32) {
     let (y, m, d, _, _) = crate::time::civil(secs);
@@ -178,6 +180,7 @@ pub(crate) fn cloud_row(id: impl Into<ElementId>, time: String, text: String, on
 }
 
 /// A folder's change in its 版本历史 drawer: the time, who, and the file it touched or how many.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn change_row(id: impl Into<ElementId>, time: String, who: String, what: String, on: bool) -> Stateful<Div> {
     div().id(id).flex_none().mx(px(dmenu::PAD)).h(px(48.)).px(px(8.))
         .flex().flex_row().items_center().gap(px(10.)).rounded(px(crate::design::G.menu_row_r))
@@ -191,6 +194,7 @@ pub(crate) fn change_row(id: impl Into<ElementId>, time: String, who: String, wh
 }
 
 /// A file of the change selected, under its row (a click opens that page at the change).
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn change_file_row(id: impl Into<ElementId>, path: &str) -> Stateful<Div> {
     div().id(id).flex_none().mx(px(dmenu::PAD)).h(px(30.)).pl(px(58.)).pr(px(8.))
         .flex().items_center().gap(px(6.)).rounded(px(crate::design::G.menu_row_r)).hover(|s| s.bg(Theme::fill_hover())).cursor_default()

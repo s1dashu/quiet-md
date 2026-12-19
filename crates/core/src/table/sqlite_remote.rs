@@ -1,6 +1,8 @@
 //! The 数据表 file in the web build, which has no SQLite. In an agent's panel the panel's server
 //! does the work on the real file, with `sqlite.rs` itself (`set_remote`; integrations/codex/PANEL.md,
 //! "数据表"): the same calls, each a request that returns when the file is read or written.
+//! With `web-sqlite` (the new web client, webapp/packages/table) and no panel server, SQLite runs
+//! here, in wasm: `sqlite.rs` itself (`sqlite_local`) over the library's files (`sqlite_vfs`).
 //! Anywhere else there is no way to the file: `available()` is false and every call fails
 //! (`is_table_file` says yes, as the web build's listing always did).
 
@@ -22,8 +24,16 @@ static REMOTE: Mutex<Option<Remote>> = Mutex::new(None);
 static KIND: Mutex<Option<HashMap<PathBuf, (u64, Option<(u64, u64)>, bool)>>> = Mutex::new(None);
 
 pub fn set_remote(r: Remote) { *REMOTE.lock().unwrap() = Some(r); }
-/// Whether table files can be read and written here (an agent's panel).
-pub fn available() -> bool { REMOTE.lock().unwrap().is_some() }
+/// Whether table files can be read and written here (an agent's panel, or SQLite in wasm).
+pub fn available() -> bool { cfg!(feature = "web-sqlite") || REMOTE.lock().unwrap().is_some() }
+
+/// SQLite in wasm, when no panel server does the work: `$e` with `local` the module.
+macro_rules! local {
+    ($e:expr) => {
+        #[cfg(feature = "web-sqlite")]
+        if REMOTE.lock().unwrap().is_none() { super::sqlite_vfs::install(); #[allow(unused_imports)] use super::sqlite_local as local; return $e; }
+    };
+}
 
 /// A save made over a stamp the file no longer has (`save_over`): nothing was written.
 #[derive(Debug)]
@@ -41,7 +51,9 @@ fn call(op: &str, path: &Path, q: &[(&str, &str)], body: &[u8]) -> Result<Vec<u8
 fn count(b: Vec<u8>) -> usize { String::from_utf8_lossy(&b).trim().parse().unwrap_or(0) }
 
 /// Make the file (an error if it is there already) and write `base` to it.
-pub fn create(path: &Path, base: &Base) -> Result<()> { call("create", path, &[], &wire::encode(base, &Dirty::default())).map(drop) }
+pub fn create(path: &Path, base: &Base) -> Result<()> {
+    local!(local::create(path, base));
+    call("create", path, &[], &wire::encode(base, &Dirty::default())).map(drop) }
 
 /// Write what `dirty` says changed (`sqlite::save`).
 pub fn save(path: &Path, base: &Base, dirty: &Dirty) -> Result<()> { save_over(path, base, dirty, None) }
@@ -50,15 +62,19 @@ pub fn save(path: &Path, base: &Base, dirty: &Dirty) -> Result<()> { save_over(p
 /// error is a `Changed`.
 pub fn save_over(path: &Path, base: &Base, dirty: &Dirty, seen: Option<u64>) -> Result<()> {
     if dirty.is_clean() { return Ok(()); }
+    local!({ let now = local::stamp(path); if seen.is_some() && now.is_some() && now != seen { Err(anyhow::Error::new(Changed(now))) } else { local::save(path, base, dirty) } });
     let seen = seen.map_or_else(|| "*".to_string(), |s| s.to_string());
     call("save", path, &[("base", &seen)], &wire::encode(base, dirty)).map(drop)
 }
 
 /// The file's `sqlite::stamp`.
-pub fn stamp(path: &Path) -> Option<u64> { call("stamp", path, &[], &[]).ok().and_then(|b| String::from_utf8(b).ok()?.trim().parse().ok()) }
+pub fn stamp(path: &Path) -> Option<u64> {
+    local!(local::stamp(path));
+    call("stamp", path, &[], &[]).ok().and_then(|b| String::from_utf8(b).ok()?.trim().parse().ok()) }
 
 /// Whether `path` is a 数据表 file (`sqlite::is_table_file`), asked again only when the file changed.
 pub fn is_table_file(path: &Path) -> bool {
+    local!(local::is_table_file(path));
     if !available() { return true }
     let now = (crate::vfs::metadata(path).map_or(0, |m| m.len()), crate::vfs::file_times(path));
     if let Some(&(len, at, yes)) = KIND.lock().unwrap().as_ref().and_then(|k| k.get(path)) && (len, at) == now { return yes }
@@ -70,13 +86,18 @@ pub fn is_table_file(path: &Path) -> bool {
 pub fn load(path: &Path) -> Result<Base> { load_marked(path).map(|(base, _)| base) }
 
 /// `sqlite::load_marked`: the base and the rows the file has to be told about.
-pub fn load_marked(path: &Path) -> Result<(Base, Dirty)> { wire::decode(&call("load", path, &[], &[])?) }
+pub fn load_marked(path: &Path) -> Result<(Base, Dirty)> {
+    local!(local::load_marked(path));
+    wire::decode(&call("load", path, &[], &[])?) }
 
 /// `sqlite::all_text`.
-pub fn all_text(path: &Path) -> Result<String> { Ok(String::from_utf8_lossy(&call("text", path, &[], &[])?).into_owned()) }
+pub fn all_text(path: &Path) -> Result<String> {
+    local!(local::all_text(path));
+    Ok(String::from_utf8_lossy(&call("text", path, &[], &[])?).into_owned()) }
 
 /// `sqlite::rewrite_notes`: the file's 笔记 cells come here, the new paths go back.
 pub fn rewrite_notes(path: &Path, f: impl Fn(&str) -> Option<String>) -> Result<usize> {
+    local!(local::rewrite_notes(path, f));
     let hrefs: Vec<String> = serde_json::from_slice(&call("notes", path, &[], &[])?)?;
     let map: HashMap<String, String> = hrefs.into_iter().filter_map(|h| f(&h).map(|n| (h, n))).collect();
     if map.is_empty() { return Ok(0) }
@@ -84,4 +105,6 @@ pub fn rewrite_notes(path: &Path, f: impl Fn(&str) -> Option<String>) -> Result<
 }
 
 /// `sqlite::replace_text`.
-pub fn replace_text(path: &Path, from: &str, to: &str) -> Result<usize> { Ok(count(call("replace", path, &[("from", from), ("to", to)], &[])?)) }
+pub fn replace_text(path: &Path, from: &str, to: &str) -> Result<usize> {
+    local!(local::replace_text(path, from, to));
+    Ok(count(call("replace", path, &[("from", from), ("to", to)], &[])?)) }

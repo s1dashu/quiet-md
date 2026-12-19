@@ -28,14 +28,14 @@ pub enum FieldSize {
 /// in the dark, the pointer's fill (`input/50`); open, it looks as it does shut (the list takes the
 /// keyboard, so the trigger has no ring).
 #[derive(IntoElement)]
-pub struct Field { base: Stateful<Div>, size: FieldSize, focused: bool, select: bool, disabled: bool, invalid: bool, children: Vec<AnyElement> }
+pub struct Field { base: Stateful<Div>, size: FieldSize, focused: bool, select: bool, disabled: bool, invalid: bool, handle: Option<FocusHandle>, children: Vec<AnyElement> }
 element!(Field);
 impl ParentElement for Field {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) { self.children.extend(elements) }
 }
 
 impl Field {
-    pub fn new(id: impl Into<ElementId>) -> Self { Field { base: div().id(id), size: FieldSize::Default, focused: false, select: false, disabled: false, invalid: false, children: vec![] } }
+    pub fn new(id: impl Into<ElementId>) -> Self { Field { base: div().id(id), size: FieldSize::Default, focused: false, select: false, disabled: false, invalid: false, handle: None, children: vec![] } }
     /// A select's trigger: the field's box with a chevron at the end.
     pub fn select(id: impl Into<ElementId>) -> Self { let mut f = Self::new(id); f.select = true; f }
     /// A select showing `value` (the small one, as in a panel line).
@@ -48,6 +48,9 @@ impl Field {
     /// A select whose list is open: as shadcn's trigger, no change to the box (kept so callers can say).
     pub fn open(self, _on: bool) -> Self { self }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    /// A select's trigger with the focus its owner keeps (`Select`, which gives it the keys when the
+    /// pointer opens it), not one of its own.
+    pub fn focus(mut self, h: FocusHandle) -> Self { self.handle = Some(h); self }
     /// The value is wrong (`aria-invalid`).
     pub fn invalid(mut self, on: bool) -> Self { self.invalid = on; self }
 }
@@ -57,7 +60,7 @@ impl RenderOnce for Field {
         let g = geo();
         let h = match self.size { FieldSize::Default => g.field_h, FieldSize::Sm => g.field_sm_h };
         let r = match self.size { FieldSize::Default => g.field_r, FieldSize::Sm => g.field_sm_r };
-        let (focused, select, off, bad, children) = (self.focused, self.select, self.disabled, self.invalid, self.children);
+        let (focused, select, off, bad, handle, children) = (self.focused, self.select, self.disabled, self.invalid, self.handle, self.children);
         let slot = Slot::default();
         Scoped(slot.clone(), under(self.base, |d| {
             let d = d.flex_none().h(px(h)).pl(px(g.field_px)).pr(px(if select { 8. } else { g.field_px })).flex().items_center().gap(px(6.)).rounded(px(r)).border_1()
@@ -67,7 +70,7 @@ impl RenderOnce for Field {
             // a text field takes the I-beam over its whole box, its padding too, not only over the text inside
             let d = d.when(!select && !off, |d| d.cursor(CursorStyle::IBeam));
             // a select's trigger is a control: Tab reaches it, ↩ / space open it, the ring round it
-            let d = if select && !off { super::focus::control(d, r, true, false, window, cx) } else { d };
+            let d = match handle { _ if !select || off => d, Some(h) => super::focus::control_with(d, h, r, true, false, window), None => super::focus::control(d, r, true, false, window, cx) };
             d.children(children)
                 .when(select, |d| d.child(icon("chevron-down", 16., color::muted_foreground()).ml_auto()))
         }).into_any_element())

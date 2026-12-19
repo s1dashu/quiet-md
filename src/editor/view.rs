@@ -14,7 +14,7 @@ use crate::store::PageWidth;
 use fdl_core::editor::json::{JsonFormat, JsonFormatError};
 use gpui::*;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -66,7 +66,7 @@ pub enum EditorEvent {
     /// A note edited in a 数据库's record panel was saved: its row follows.
     NoteSaved(Box<crate::table::NoteSaved>),
     /// A pick on a cloud sync conflict bar: the record it settles and what to keep.
-    CloudPick(std::path::PathBuf, crate::cloud::Keep),
+    CloudPick(std::path::PathBuf, crate::editor::conflict_bar::Keep),
 }
 
 /// A child page shown by 子页面列表 blocks.
@@ -204,9 +204,16 @@ pub struct Editor {
     pub(super) item_keys: Vec<u64>,
     /// Everything `item_keys` was built from, hashed (`sync_items`).
     pub(super) items_key: Option<u64>,
+    /// `item_keys` before the rows' editor-state nonces, and the generation and seed they were
+    /// listed at: typing then hashes only the rows it typed in (`sync_items`).
+    pub(super) items_base: (Option<(u64, u64)>, Vec<u64>),
+    /// The top-level blocks' ids as `items` were listed for (`splice_rows`).
+    pub(super) items_tops: Vec<BlockId>,
     /// Scroll request applied once this frame's layout is known.
     pub(super) reveal: Option<(super::render::Reveal, u8)>,
     pub(super) frame: super::render::Frame,
+    /// The blocks holding more than words (`render::Rich`), for `plain_since`.
+    pub(super) rich: super::render::Rich,
     /// Wrapped rows per hard line of code blocks (last frame).
     pub(super) code_rows: HashMap<BlockId, Vec<usize>>,
     /// Slash / "+" menu list (keyboard selection is kept in view).
@@ -330,12 +337,18 @@ pub struct Editor {
     /// Child pages of the open document (kept current by the workspace).
     pub sub_pages: Vec<SubPage>,
     pub(super) cat_entries: Rc<Vec<super::catalogue::CatEntry>>,
+    /// The rows `cat_entries` are on are to be found once the rows are listed (`settle_cat_items`).
+    pub(super) cat_stale: bool,
     /// The `[TOC]` lines (toc.rs), and the `core.generation` they were found at.
     pub(super) tocs: (Option<u64>, Vec<BlockId>),
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
-    /// The outline's measured width, and the generation and UI font it was measured for.
-    pub(super) cat_width: (Option<(u64, &'static str)>, f32),
+    /// The outline's measured width, and the UI font it was measured for (None: its labels changed).
+    pub(super) cat_width: (Option<&'static str>, f32),
+    /// Each outline label's semibold width as last measured, by label and size, for the UI font in
+    /// `.0`: an edit measures only the labels it changed (shaping every heading of a long
+    /// document took most of a keystroke).
+    pub(super) cat_text_w: (&'static str, rustc_hash::FxHashMap<(SharedString, u32), f32>),
     /// The outline row with a formula under the pointer: its rich label takes the hover colour.
     pub(super) cat_hover: Option<BlockId>,
     /// A heading being dragged in the outline (#582), and the rows as last drawn.
@@ -429,9 +442,12 @@ pub struct Editor {
     pub history_drawer: bool,
     /// Blocks this snapshot added or rewrote, tinted while 显示改动 is on.
     pub diff_marks: Option<std::collections::HashMap<BlockId, fdl_core::changes::Change>>,
-    /// Cloud sync's conflict bars over this document (`cloud::ui::conflict`), which show the other
+    /// Fills an embedding app puts behind blocks (`set_block_fills`), drawn where 显示改动's are
+    /// and ahead of them; none by default, which leaves the page as it was.
+    pub(super) block_fills: std::collections::HashMap<BlockId, Hsla>,
+    /// Cloud sync's conflict bars over this document (`conflict_bar`), which show the other
     /// side, and where each sits as last placed (`cloud_place`).
-    pub cloud_bars: Vec<crate::cloud::ui::conflict::Bar>,
+    pub cloud_bars: Vec<crate::editor::conflict_bar::Bar>,
     pub cloud_open: std::collections::HashSet<usize>,
     pub(super) cloud_place: CloudPlace,
     /// The 文档信息 row under the title.
@@ -459,8 +475,24 @@ impl EventEmitter<EditorEvent> for Editor {}
 pub struct CloudPlace { pub key: Option<(u64, u64)>, pub at: rustc_hash::FxHashMap<BlockId, Vec<(usize, bool)>>, pub head: Vec<usize>, pub bars: u64, pub stale: rustc_hash::FxHashSet<usize> }
 
 impl Editor {
+    /// A fill behind each of these blocks, for an app that embeds the editor to mark blocks its own
+    /// way (who last changed each, say): set the whole map each time, an empty one clears them.
+    /// They sit where 版本历史's 显示改动 tints do and win over them; blocks the document no longer
+    /// has are ignored. Only the paint changes: no layout, no edit, no undo step.
+    // Nothing in Quiet calls these: they are for apps that build the editor in as a library.
+    #[allow(dead_code)]
+    pub fn set_block_fills(&mut self, fills: std::collections::HashMap<BlockId, Hsla>, cx: &mut Context<Self>) {
+        if fills == self.block_fills { return }
+        self.block_fills = fills;
+        cx.notify();
+    }
+
+    /// The fills `set_block_fills` gave.
+    #[allow(dead_code)]
+    pub fn block_fills(&self) -> &std::collections::HashMap<BlockId, Hsla> { &self.block_fills }
+
     /// New conflict bars for this document (none: they all go).
-    pub fn set_cloud_bars(&mut self, bars: Vec<crate::cloud::ui::conflict::Bar>, cx: &mut Context<Self>) {
+    pub fn set_cloud_bars(&mut self, bars: Vec<crate::editor::conflict_bar::Bar>, cx: &mut Context<Self>) {
         if bars == self.cloud_bars { return }
         self.cloud_bars = bars;
         self.cloud_open.clear();
@@ -473,7 +505,7 @@ impl Editor {
         let Some(b) = self.cloud_bars.first() else { return };
         // not back to where it was left (阅读位置, on its first frame), as a find hit does
         self.restore_top = None;
-        match crate::cloud::ui::conflict::locate(&self.core.doc, &b.place).filter(|_| crate::cloud::ui::conflict::found(&self.core.doc, &b.place)) {
+        match crate::editor::conflict_bar::locate(&self.core.doc, &b.place).filter(|_| crate::editor::conflict_bar::found(&self.core.doc, &b.place)) {
             Some((id, _)) => self.scroll_to_block(id, cx),
             // over the title (the head, a whole file, a place edited since): the page's very top
             None => { self.reveal = None; self.list.scroll_to(gpui::ListOffset { item_ix: 0, offset_in_item: px(0.) }); cx.notify() }
@@ -492,8 +524,8 @@ impl Editor {
             self.cloud_place.stale.clear();
             for (i, b) in self.cloud_bars.iter().enumerate() {
                 // edited since, its blocks gone: over the title, saying so (`conflict::found`)
-                if !crate::cloud::ui::conflict::found(&self.core.doc, &b.place) { self.cloud_place.stale.insert(i); self.cloud_place.head.push(i); continue }
-                match crate::cloud::ui::conflict::locate(&self.core.doc, &b.place) {
+                if !crate::editor::conflict_bar::found(&self.core.doc, &b.place) { self.cloud_place.stale.insert(i); self.cloud_place.head.push(i); continue }
+                match crate::editor::conflict_bar::locate(&self.core.doc, &b.place) {
                     Some((id, after)) => self.cloud_place.at.entry(id).or_default().push((i, after)),
                     None => self.cloud_place.head.push(i),
                 }
@@ -513,11 +545,11 @@ impl Editor {
         let can_edit = true;
         let mut col = div().w_full().flex().flex_col();
         for i in list {
-            let bar = &crate::cloud::ui::conflict::Bar { stale: self.cloud_place.stale.contains(&i), ..self.cloud_bars[i].clone() };
+            let bar = &crate::editor::conflict_bar::Bar { stale: self.cloud_place.stale.contains(&i), ..self.cloud_bars[i].clone() };
             let record = bar.record.clone();
-            let pick = cx.listener(move |_: &mut Editor, keep: &crate::cloud::Keep, _, cx| cx.emit(EditorEvent::CloudPick(record.clone(), *keep)));
+            let pick = cx.listener(move |_: &mut Editor, keep: &crate::editor::conflict_bar::Keep, _, cx| cx.emit(EditorEvent::CloudPick(record.clone(), *keep)));
             let fold = cx.listener(move |e: &mut Editor, _: &(), _, cx| { if !e.cloud_open.remove(&i) { e.cloud_open.insert(i); } cx.notify(); });
-            col = col.child(crate::cloud::ui::conflict::bar_el(format!("cloud-bar-{}-{i}", cx.entity_id()), bar, self.cloud_open.contains(&i), can_edit,
+            col = col.child(crate::editor::conflict_bar::bar_el(format!("cloud-bar-{}-{i}", cx.entity_id()), bar, self.cloud_open.contains(&i), can_edit,
                 move |keep, window, cx| pick(&keep, window, cx), move |window, cx| fold(&(), window, cx)));
         }
         Some(col.into_any_element())
@@ -651,6 +683,9 @@ impl Editor {
             items: vec![],
             item_keys: vec![],
             items_key: None,
+            items_base: (None, vec![]),
+            items_tops: vec![],
+            rich: Default::default(),
             reveal: None,
             frame: Default::default(),
             code_rows: HashMap::new(),
@@ -723,9 +758,11 @@ impl Editor {
             cat_float: false,
             sub_pages: vec![],
             cat_entries: Rc::default(),
+            cat_stale: false,
             tocs: Default::default(),
             cat_generation: None,
             cat_width: (None, 0.),
+            cat_text_w: Default::default(),
             cat_hover: None,
             cat_drag: None,
             cat_rows: vec![],
@@ -770,6 +807,7 @@ impl Editor {
             locked: false,
             history_drawer: false,
             diff_marks: None,
+            block_fills: Default::default(),
             cloud_bars: vec![],
             cloud_open: Default::default(),
             cloud_place: Default::default(),
@@ -1766,22 +1804,32 @@ impl Editor {
 
     /// True when every selected character has the mark (toolbar active state).
     pub fn mark_active(&self, get: fn(&Marks) -> bool) -> bool {
+        // blocks selected whole, or a selection in one block: no need of the page's units (listed for
+        // every button of the toolbar, they took a frame ~5 ms in a million characters)
+        if let Some(whole) = self.whole_blocks() {
+            let mut any = false;
+            for id in whole {
+                if id == TITLE || !self.core.block(id).is_some_and(|b| b.kind.has_text()) || self.core.is_hidden(id) { continue }
+                let Some(t) = self.core.text_of(id) else { continue };
+                any = true;
+                if !t.all_marks(0..t.len(), get) { return false }
+            }
+            return any;
+        }
+        if self.core.sel.anchor.block == self.core.sel.head.block {
+            let (s, e) = self.core.ordered();
+            let id = s.block;
+            return id != TITLE && !self.core.is_hidden(id) && s.offset < e.offset
+                && self.core.text_of(id).is_some_and(|t| t.all_marks(s.offset..e.offset, get));
+        }
         let us = self.core.units();
-        let whole: Option<HashSet<BlockId>> = self.whole_blocks().map(|v| v.into_iter().collect());
+        let (s, e) = self.core.ordered_in(&us);
+        let (Some(si), Some(ei)) = (us.iter().position(|u| u.id == s.block), us.iter().position(|u| u.id == e.block)) else { return false };
         let mut any = false;
-        for u in us.iter().filter(|u| u.text && u.id != TITLE) {
+        for (i, u) in us.iter().enumerate().take(ei + 1).skip(si).filter(|(_, u)| u.text && u.id != TITLE) {
             let Some(t) = self.core.text_of(u.id) else { continue };
-            let r = if let Some(whole) = &whole {
-                if !whole.contains(&u.id) {
-                    continue;
-                }
-                0..t.len()
-            } else {
-                match self.core.range_in(u.id, &us) {
-                    Some(r) if !r.is_empty() => r,
-                    _ => continue,
-                }
-            };
+            let r = (if i == si { s.offset } else { 0 })..(if i == ei { e.offset } else { t.len() });
+            if r.is_empty() { continue }
             any = true;
             if !t.all_marks(r, get) {
                 return false;
@@ -1845,7 +1893,7 @@ impl Editor {
         let rtl = self.core.text_of(s.head.block).is_some_and(|t| {
             let o = s.head.offset.min(t.text.len());
             let start = t.text[..o].rfind('\n').map_or(0, |i| i + 1);
-            crate::rich_text::bidi::rtl_line(t.text[start..].split('\n').next().unwrap_or(""))
+            crate::bidi::rtl_line(t.text[start..].split('\n').next().unwrap_or(""))
         });
         let right = right != rtl;
         if !extend && !s.is_collapsed() {
@@ -1898,7 +1946,7 @@ impl Editor {
 
     fn move_v_in(&mut self, down: bool, extend: bool, vim: bool) {
         let h = self.core.sel.head;
-        let us = self.core.units();
+        let us = self.core.units_near(h.block);
         let Some(i) = us.iter().position(|u| u.id == h.block) else { return };
         let cache = self.cache.clone();
         let cache = cache.borrow();
@@ -3043,7 +3091,7 @@ impl Editor {
         let ids = self.core.selected_blocks();
         let (Some(first), Some(last)) = (ids.first().copied(), ids.last().copied()) else { return };
         // Swap with the sibling before / after the selected range.
-        let Some(path) = core::find_path(&self.core.doc.blocks, if down { last } else { first }) else { return };
+        let Some(path) = self.core.path(if down { last } else { first }) else { return };
         let siblings: Vec<BlockId> = match core::parent_path(&path) {
             None => self.core.doc.blocks.iter().map(|b| b.id).collect(),
             Some(pp) => match core::block_at(&self.core.doc.blocks, pp) {

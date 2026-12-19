@@ -55,8 +55,8 @@ impl RenderOnce for CardHeader {
         let mut d = self.base;
         let caller = std::mem::take(d.style());
         let mut d = d.w_full().px(px(pad)).flex().flex_col().gap(px(4.))
-            .child(div().text_size(px(title)).line_height(px(title * 1.5)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(crate::ui::ui_para(self.title)))
-            .when_some(self.description, |d, s| d.child(div().text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::muted_foreground()).child(crate::ui::ui_para(s))));
+            .child(div().text_size(px(title)).line_height(px(title * 1.5)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(crate::design::ui_text::ui_para(self.title)))
+            .when_some(self.description, |d, s| d.child(div().text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::muted_foreground()).child(crate::design::ui_text::ui_para(s))));
         d.style().refine(&caller);
         d
     }
@@ -131,7 +131,7 @@ impl RenderOnce for Item {
             let mut d = d.w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_col().gap(px(14.))
                 .child(div().w_full().flex().flex_col().gap(px(4.))
                     .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).truncate().child(label(title)))
-                    .when_some(description, |d, s| d.child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::ui::ui_para(s)))))
+                    .when_some(description, |d, s| d.child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::design::ui_text::ui_para(s)))))
                 .child(div().w_full().flex().flex_col().children(actions));
             d.style().refine(&caller);
             return d;
@@ -142,7 +142,7 @@ impl RenderOnce for Item {
         let mut d = d.w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_wrap().items_center().justify_between().gap(px(14.))
             .child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(200.)).min_w_0().flex().flex_col().gap(px(4.))
                 .child(div().text_size(px(g.text)).line_height(px(g.text * 1.375)).text_color(color::foreground()).truncate().child(label(title)))
-                .when_some(description, |d, s| d.child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::ui::ui_para(s)))))
+                .when_some(description, |d, s| d.child(div().text_size(px(g.text)).line_height(px(g.text * 1.5)).text_color(color::muted_foreground()).child(crate::design::ui_text::ui_para(s)))))
             .child(div().flex_none().max_w_full().flex().items_center().gap(px(8.)).children(actions));
         d.style().refine(&caller);
         d

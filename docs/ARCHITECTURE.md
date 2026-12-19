@@ -29,7 +29,7 @@ main.rs — window
 | Editing engine | `editor/core.rs`, `editor/table_ops.rs` | Typing, deletion, merging, indentation, conversion, dragging, tables, folding, inline objects and undo. Lives in `fdl_core` for unit testing and fuzzing without GPUI. |
 | Editor view | `editor/view.rs` and other `editor/*` modules | Translates keyboard and pointer events into Core calls and handles overlays, menus and block interactions. |
 | Rendering | `editor/render.rs`, `editor/text.rs` | Reads blocks and creates GPUI elements. `text.rs` draws rich text. |
-| Application | `app.rs` and other top-level modules | Sidebar, folder pages, search, trash, document tree, import, export and printing. Uses `Store` for disk I/O. |
+| Application | `app.rs` and `src/app/` (the shell); the other top-level modules (the features) | The shell is the window: its panes, tabs and open page, and the library session. Each feature (the sidebar, folder pages, search, trash, history, import and export, printing…) holds its own state and asks the shell for what only the window does (see Layering). Disk I/O goes through `Store`. |
 
 ## Layering
 
@@ -37,20 +37,61 @@ Code is arranged in layers, and a module uses only the layers below it (and its 
 
 | Layer | Modules |
 |---|---|
-| Core: foundations | `time`, `lang`, `paths`, `vfs`, `disk` (atomic writes, files still only in iCloud), `app_dirs` (Quiet's own folders, `local_data_dir`), `device` (this computer), `journal`, `hash`, `order_key`, `file_ids`, `provenance`, `emoji`, `natural`… |
-| Core: entities | `model` (the document, its 评论 threads too), `doc_kind` (what a file holds, by its name), `feishu_link` (what a folder and its pages keep of their 飞书 connection), `table_model` (a 数据表's data), `board_model` (a 画板's), `object_model` (the objects sync and history store), `library_paths` (where things are in a library folder), `comments`, `props`, `block_ref`, `app_url`… |
+| Core: foundations | `time`, `lang`, `paths`, `vfs`, `disk` (atomic writes, files still only in iCloud), `app_dirs` (Quiet's own folders, `local_data_dir`), `proxy` (the route out: the environment's, Settings' or the system's proxy), `device` (this computer), `journal`, `hash`, `order_key`, `file_ids`, `provenance`, `emoji`, `natural`, `highlight` (code blocks' tokens)… |
+| Core: entities | `model` (the document, its 评论 threads too), `doc_kind` (what a file holds, by its name), `feishu_link` (what a folder and its pages keep of their 飞书 connection), `table_model` (a 数据表's data), `board_model` (a 画板's), `object_model` (the objects sync and history store), `library_paths` (where things are in a library folder), `app_settings` (this computer's 应用级设置: where they're kept, which library a run opens, `Settings`, `FolderLook`, `PageWidth`; below the store, which re-exports them, so the preferences, shortcuts and themes don't reach it), `comments`, `props`, `block_ref`, `app_url`… |
 | Core: the board engine | `board` |
 | Core: formats, bytes ⇄ model | `markdown`, `docxml`, `comment_sidecar`, `whiteboard`, `paste`, `diff`, `merge` (three-way merge of documents)… |
 | Core: engines, side by side | `editor` (with `editor::find`), `table` |
-| Core: the library on disk | `store` (with its parts in `store/`), `objects`, `writers`, `meta`, `pins`, `shown`, `library_files`, `links` (links to files), `merge_file`, `conflict_record`, `zip_export`, `siyuan`, `clip_html`… |
+| Core: the library on disk | `store` (with its parts in `store/`), `search` (the library's search: terms, filters, hits), `objects`, `writers`, `meta`, `pins`, `shown`, `library_files`, `links` (links to files), `merge_file`, `conflict_record`, `zip_export`, `siyuan`, `clip_html`… |
 | Core: sync and history | `remote`, `sync_base`, `history_ops`, `git_export`, `mirror`… |
 | Core: the door | `api`: what the CLI and the web build use, by use case (`api::library`, `doc`, `session`, `table`, `board`, `convert`, `sync`, `render`, `util`). It names each item it lets through, never a whole module of the core, and nothing outside the core reaches past it: `crates/cli/tests/api_only.rs` checks both, for the CLI and `crates/web-sync`. |
-| App: the bottom | `l10n` (the language and its strings), `prefs` (preferences), `shell` (the window's commands and shared words) |
-| App: the design system | `design`, `ui`, `theme`, `themes`, `input`, `fonts`… |
-| App: features, side by side | the editor view, the data table, the board, the sidebar and folders, sync, files (import, export, printing), phone and web, the agent panel |
-| App: the shell | `app` (`Workspace`), `main`, `settings`, `update`, `tray`… |
+| App: the bottom | `l10n` (the language and its strings), `prefs` (preferences), `shell` (the window's commands and shared words), `platform`, `assets`, `urls` (what a link is and how it opens), `pictures` (decoding images), `clipboard`, `bidi`, `agent_context`, `local_files`… |
+| App: the design system | `design` (with its settings rows, tooltips and interface text), `ui`, `editor_ui`, `theme`, `themes`, `input`, `fonts`, `rich_text`… |
+| App: data | `shared_store` (the library the windows share), `page_order` (how pages sort, the same in folder pages and the sidebar) |
+| App: views, from the bottom up | the board, the editor view, the data table and the folder table |
+| App: features, side by side | files (import, export), the sidebar and folders, sync, phone and web, the agent panel |
+| App: the shell | `app` (`Workspace`, its parts in `src/app/`), `main`, `web`, `settings`, `update`, `tray`, `reminders`, `releases`, `changelog`… |
 
 A use pointing up a layer (red in the matrix), or across between engines side by side, makes a cycle: change one module and the others in it may need changing too. The core has none: no use up a layer and no cycle between its modules, layer or not (`largest_cycle_core` is 1). Where a module must hear from one above it in the same layer, it takes a hook the upper one sets: `writers::on_flush`, which `objects::enable` sets so that the folder's history hears of each batch of writes. A feature that needs the window to do something sends it a command (an action in `shell.rs`, or an event the shell subscribes to); it doesn't call `Workspace`. A preference change reaches the window through `prefs::on_apply`, which the shell registers (`settings::install`).
+
+Each feature owns its state and talks to the shell only that way. Where it must ask the window for something, it declares what it needs and the shell answers, set once at the start (`main.rs`, `start`): `cloud::on_ask` (`cloud::Ask`, answered by `app::cloud::answer`), `editor::HOST` and `table::notes::HOST` (`Workspace::host_views`), `update::HOST` (`app::update::host`), `tray::HANDLE`, `cloud::SYNCED`, `external_link::on_follow`, `history::CloudReads`, `prefs::Looks`. Where phone, web and desktop differ, a feature asks `platform` rather than testing the target itself, where it can.
+
+### The shell and the features
+
+The window is `Workspace` (`app.rs`). `impl Workspace` is written only in the shell's own files, listed in `tools/dsm/dsm.py` as `SHELL_FILES` and `src/app/session/`; `--check` counts a block anywhere else (`workspace_impls_in_features`, a ceiling at none that no baseline lifts) and any module outside the shell that names `app::Workspace` (`workspace_outside_shell`). The shell does what only the window can:
+
+- putting the window together and laying it out: the sidebar sliding in and out (`app/sidebar_slide.rs`), the panes and tabs (`app/tabs.rs`, swapping each tab's state in and out), the open page and its header (`app/page.rs`), keyboard regions and focus (`app/regions.rs`, `app/focus.rs`), zoom, 置顶, reopening where it was (`app/restore.rs`), its confirmation dialog (`app/confirm.rs`), the quick-note windows (`app/quick_note.rs`), a phone's folder pages (`app/phone.rs`: the rows and cards it is given, what its buttons and gestures ask; the gestures, the drawer and the drawing are `phone`'s and `phone_nav`'s), following preferences and switching to 设置 (`app/settings.rs`), what only the window does with a page's versions (`app/versions.rs`);
+- the library session (`app/session.rs`, `src/app/session/`): the rows every window shares (`Entries`) and the changes the window makes to the library itself, made and followed in one place: making, moving, renaming and deleting pages and folders and their 撤销, bringing files in, adding and removing top-level folders, writing the open page first (`Ask::WhenSaved`);
+- answering what the features ask.
+
+The library session is part of the shell, not an entity of its own: it is the window's hold on the library it has open, and every change it makes moves the window too (the rows, the open page, its tabs, 撤销). As an entity, each feature's request would go through the window and on to it, twice for the same thing, and it would gain nothing in the layering, as the shell is already above every feature.
+
+A feature (the sidebar's tree, a folder's page, search, the trash, 版本历史, the document menu, 设置's pages, cloud sync's interface…) is a top-level module of its own, in one of two shapes:
+
+- **an entity** holding its state (`sidebar_tree::Sidebar`, `folder_page::FolderPage`, `search::SearchDialog`, `trash::TrashPage`, `history::Versions`, `settings::view::SettingsView`, `sidebar_batch::Batch`…), which the window keeps, draws and reads through `read` / `update`, and which asks it through an event (`shell::Ask`, or its own, such as `SearchAsk`);
+- **functions** that draw from a snapshot the window reads when drawing, their rows asking through the feature's own `Act` (`docmenu::{Shown, Act, menu, sheet}`, `folder_tops::{Menu, Act, menu}`, `history::{drawer, Act}`, `sidebar_tree::{row_menu, footer}`); the shell answers in one method (`doc_act`, `tops_act`, `history_act`…). What the window shows of the library, such as the rows, is handed in as a parameter when drawn (`&Entries`), never held by the feature.
+
+The conventions for asking:
+
+- `Act` is a feature's own enum of what its rows and buttons ask, one variant per thing the window does, carrying the ids it needs (never a `Workspace` or a callback). The feature takes `OnAct = Rc<dyn Fn(Act, &mut Window, &mut App)>` and wires each control with a small `ask(to, Act::…)`; the shell builds `to` from its own weak handle and answers in one `*_act` method, closing the menu where the original did.
+- `shell::Ask` is the window's shared vocabulary, for what more than one feature asks (open a page, show a toast, change the library through `Ask::WhenSaved`); an entity emits it as an event (`EventEmitter<Ask>`), a function sends it with `shell::ask`.
+- A snapshot (`docmenu::Shown`, `folder_tops::Menu`) is plain data the window reads when drawing, rebuilt each frame; a part only something above the feature can draw (cloud sync's rows in a folder's menu) is handed in as built elements.
+- A hook is a `fn` pointer or a small struct of them, set once at the start, for what a feature reads from above (`history::CloudReads`, `prefs::Looks`); without one (in tests) the feature behaves as if that part weren't there.
+
+A feature drawn by a function and not answered by an `Act` (a menu row, a toast's button) asks through `shell::ask` (`shell::Ask`); a change it makes to the library goes through `Ask::WhenSaved`, which runs it once the open page is written and follows what it returns (`shell::Changed`: the rows listed again, the page it made opened, its files kept for 撤销).
+
+A refactor may leave the code in between for a while; such a place says so with `// 过渡: …` and what it waits for. `--check` counts them (`transitional`) and fails on one, whatever the baseline: a step that needs one stays on its branch until it is gone.
+
+### Where new code goes
+
+- **A new feature, or a part of one**: a top-level module in `src/` (a file, or a folder with `mod.rs` or `name.rs`) holding its own state and drawing itself, in the layer of `dsm.py`'s `LAYERS` that fits it (a new name may need adding to that layer's pattern). It uses only the layers below it and its own; what it needs from above or from the window it gets as a parameter, a hook set at the start, or by asking (`shell::Ask`, its `Act`, an event).
+- **What the window does for it**: in the shell, beside what is there: a method answering the feature's `Act` or event in `src/app/` (a file of the window's own, added to `SHELL_FILES`) or, for a change to the library, in `src/app/session/`.
+- **The document, its formats, editing, the library on disk, sync**: `crates/core`, which knows nothing of GPUI; the CLI and the web build reach it only through `api`.
+- `python3 tools/dsm/dsm.py --check` tells you if something went the wrong way: a use up a layer, a cycle, `impl Workspace` outside the shell, a `过渡` left behind, the propagation cost at its ceiling.
+
+A use against the layering that is meant, and that no hook would make simpler, is listed in `EXCEPTIONS` at the top of `dsm.py` with its reason. There is one: a document embeds data tables (`editor/datatable.rs`) and a table opens its records' notes as documents (记录详情, `table/notes.rs`), one view inside the other both ways. Exceptions are drawn in the matrix but counted neither as uses up a layer nor as cycles.
+
+The app has no use up a layer and no cycle (`largest_cycle_app` is 1). The propagation cost has a ceiling of 20%: `--check` fails at or above it whatever the baseline.
 
 `python3 tools/dsm/dsm.py` prints the numbers (uses up a layer, the largest cycle in the app and in core, the propagation cost: how much of the code a change reaches on average) and the worst pairs; `--module app/x` lists what uses a module and what it uses; `--svg FILE` draws the matrix. `scripts/check.sh` (when Rust or the tool changed) and CI's quick job run `--check`, a ratchet against `tools/dsm/baseline.json`: the counts may only go down, and it names any new use up a layer. After lowering them, write the new baseline with `--update` in the same commit. The patterns that sort modules into layers are at the top of `dsm.py`: a new top-level module goes into one.
 
@@ -188,24 +229,27 @@ Whiteboard and history modules in core:
 | `prefs.rs` | Preferences: the data (`Preferences`), reading and writing `preferences.json` and the top-level folder's look, and the switches read on every key and frame (`vim`, `typewriter`, `feishu`…); what a change does in the window is `settings::effects`, registered with `settings::install` before anything reads them |
 | `shell.rs` | The window's shared words, at the bottom for the features: the commands (GPUI actions such as `NewDoc`, `ToggleSidebar`) a feature dispatches instead of calling `Workspace`, what the main pane shows (`View`), the save state, a row's menu, a drop to import. The header's sizes (`HEADER_H`…) are `design`'s |
 | `settings.rs` | 设置: the settings view, one page per category, and what a preference change does in the window (theme, fonts, menus) |
-| `app.rs` | `Workspace`, the two-pane window, open/create/save/delete actions, save state and reminder scheduling |
+| `app.rs` (with `app/`) | The shell: `Workspace`, the window, its panes and tabs, the open page and its save state (see The shell and the features); `src/app/session/` is the library session; the other files in `src/app/` answer the features' hooks (`app/cloud/`, `app/update.rs`, `app/reminders.rs`, `app/tray.rs`, `app/web_state.rs`…) |
+| `page_order.rs` | How pages sort (`Order`, `PageSort`, `SortDir`, a folder's own sort) and 最近访问时间's visits held still on screen: the folder pages and the sidebar's tree sort by it |
+| `urls.rs` / `pictures.rs` | What a link is and how it opens (URL rules, `follow`); decoding and storing pictures (raster, SVG, the board's) |
 | `entries.rs` | `Entries`, the window's pages and folders: read as a slice, changed only through `set` / `edit` / `take`, which move its `generation`; the sidebar's rows and the folder page's cards are rebuilt when it moves |
 | `shared_store.rs` | The `TopFolders` the windows share: each call goes to the top-level folder a document is in; each folder, one or many, shows as a row of the sidebar tree and a card on a folder page (`top_row`) |
 | `html.rs` / `printing.rs` / `transfer.rs` | HTML/PDF export, printing and import/export UI |
 | `clipboard.rs` | System clipboard HTML (macOS `public.html`, Windows CF_HTML, Linux `text/html`), our copies' clipboard item, and the simulated clipboard in script mode |
 | `tree_writes.rs` | Sidebar drops, renames and a file name following its title: shown at once, written off the window's thread, one at a time and by id (see the last section) |
-| `sidebar.rs` / `tree.rs` | Sidebar and document tree, including child pages (a folder's own document, see FORMAT.md and core's `subdocs.rs`) and Move to |
+| `sidebar_tree/` / `tree.rs` | The sidebar's tree (`sidebar_tree::Sidebar`: open folders, folded sections, keyboard cursor, drop target and the rows' motion; its row menu and foot) and the document tree, including child pages (a folder's own document, see FORMAT.md and core's `subdocs.rs`) and Move to |
 | `folder_page.rs` (with `folder_header.rs`, `thumb_style.rs`, `thumb_text.rs`) / `folder_card.rs` / `trash.rs` | A folder's page (header, cards or list, thumbnails), its folder cards and dragging into them, and the trash |
 | `masonry/` | A folder page's 瀑布流: the folder's pictures (listed off the main thread, `scan.rs`) and pages in columns by each card's shape (`layout.rs`), only the cards near the view built, each riding a spring to its place; subfolders as tiles or chips above; the picture viewer that grows out of a card and back (`viewer.rs`). Each folder's view and settings are this computer's (`folder-views.json` in the settings folder) |
+| `folder_tops.rs` | The top-level folders as the sidebar draws them: a top-level folder's row menu and the sidebar and main area with none open; adding, removing and renaming them is the library session's (`app/session/top_folders.rs`) |
 | `templates.rs` | 新建 › 从模板新建 (the 新建 menu's submenu, the templates of the parent's top-level folder) and 存为模板 in the More and row menus |
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |
 | `theme.rs` | `craft` scale, semantic `Theme::*` colors, named display colors, type scale and note panel dimensions |
-| `design/` | Quiet's design system (shadcn/ui: Nova's colours, Vega's geometry). `mod.rs` holds the tokens (neutral ramp, semantic colours with light and dark values, option colours, radii, sizes, type, the shadows' elevation ladder); `button`, `menu`, `field`, `control`, `badge`, `dialog`, `card`, `toast` (each window's stack of toasts) the components, all shown live in the 组件库 panel (`gallery/`, `quiet_md --components`). Used across the app's controls, menus and dialogs (`table/style.rs` forwards to it for the 数据库); `focus` the keyboard's focus (rings, Tab order, dialogs' and menus' traps, focus given back; design/FOCUS.md) |
+| `design/` | Quiet's design system (shadcn/ui: Nova's colours, Vega's geometry). `mod.rs` holds the tokens (neutral ramp, semantic colours with light and dark values, option colours, radii, sizes, type, the shadows' elevation ladder); `button`, `menu`, `field`, `control`, `badge`, `dialog`, `card`, `toast` (each window's stack of toasts) the components, all shown live in the 组件库 panel (`gallery/`, `quiet_md --components`). Used across the app's controls, menus and dialogs (`table/style.rs` forwards to it for the 数据库); `focus` the keyboard's focus (rings, Tab order, dialogs' and menus' traps, focus given back; design/FOCUS.md); `layer` the ladder overlays are painted on, from the document's own popups (`DOC`) through menus, dialogs, what is dragged over them and full-window viewers to toasts and the window's resize edges (`EDGE`): an overlay names its step (`deferred(…).with_priority(layer::MENU)`), a higher one paints over a lower, and a number written anywhere else fails `tools/dsm/dsm.py --check` |
 | `regions.rs` | The window's parts for the keyboard: F6 / ⇧F6 between the sidebar, the header and the page, Esc back to the document |
 | `page_keys.rs` | A folder page's cards or rows from the keyboard: one tab stop, a cursor item, arrows by the grid's rows and columns, ↩ / Space to open, F2, ⇧F10 |
-| `tree_keys.rs` | The sidebar's tree from the keyboard: a cursor row, ↑ ↓ Home End, → ← to open, shut and climb, ↩ / Space to open, F2 to rename, ⇧F10 for the row's menu |
-| `ui.rs` / `input.rs` | Shared menu shells and rows, white pill buttons, hints and single-line input |
+| `tree_keys.rs` (answered in `app/session/tree_keys.rs`) | The sidebar's tree from the keyboard: a cursor row, ↑ ↓ Home End, → ← to open, shut and climb, ↩ / Space to open, F2 to rename, ⇧F10 for the row's menu |
+| `ui.rs` / `input.rs` | Shared menu shells and rows, white pill buttons, hints and single-line input (tooltips and interface text are in `design/`, re-exported here) |
 | `spelling/` | 拼写和语法检查 through the system's checker: NSSpellChecker (spelling and grammar) on macOS, ISpellChecker on Windows, Enchant or Hunspell (loaded at run time) on Linux, UITextChecker on iOS, the system's spell checker service on Android (`Spelling.kt`); the language a paragraph is checked in, the user's words (`spelling-words.txt` in the settings folder) and Settings › 编辑 › 拼写和语法. The web build has none (its text is drawn on a canvas, which browsers do not spell check) |
 | `highlight.rs` | Code highlighting |
 | `mermaid.rs` | Mermaid code blocks drawn as diagrams: pele-rs (`vendor/pele-rs`, pure Rust, no dependencies) writes the SVG on a background thread, coloured from the Theme tokens, text measured by GPUI's resvg, laid out for the text column's width; cached in memory by source, theme and width |
@@ -249,7 +293,7 @@ User titles, body text, attachment names and saved button labels are user conten
 
 ## Undo for folders and file operations
 
-Folders are `Meta::folder` index entries. Only folders can be parents. Core's `store/folders.rs` handles legacy tree migration, hierarchy checks and sibling order. The app's `folders.rs`, `sidebar_drag.rs` and `folder_card.rs` implement folder pages, dragging and animation; a top-level folder's heading drags among the others (`TopFolders::arrange`, folders.json), and `pin_drag.rs` drags 置顶's rows (core's `pins.rs`).
+Folders are `Meta::folder` index entries. Only folders can be parents. Core's `store/folders.rs` handles legacy tree migration, hierarchy checks and sibling order. The app's `folders.rs`, `sidebar_drag.rs` and `folder_card.rs` implement folder pages, dragging and animation, and `sidebar_tree.rs` is the sidebar's tree as an entity of its own (its open folders, keyboard cursor and drop target, its rows stepped and laid out each frame; a page's row menu, the 批量操作 menu and toolbar, the section headings and the foot with who is signed in, each asking the window through an Act enum; `sidebar_tree/host_rows.rs` is where an app embedding Quiet adds a group of rows after the folders, its rows handed back to it when clicked); a top-level folder's heading drags among the others (`TopFolders::arrange`, folders.json), and `pin_drag.rs` drags 置顶's rows (core's `pins.rs`).
 
 Create, duplicate, rename, move, delete and restore operations have their own undo history. Under the write lock, the store records successful file operations so changes from other instances stay outside the current operation. After an asynchronous drop or rename reaches disk, the actual record replaces the preview record. Undo checks file state and hierarchy and reads current content from disk, leaving older body snapshots out of file-operation undo. When a management action changes a title, it adjusts caret boundaries in the editor and its history snapshots.
 

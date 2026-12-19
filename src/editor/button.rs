@@ -538,7 +538,7 @@ impl Editor {
         let y = if below + h > vh - 8. { f32::from(a.top()) - 4. - h } else { below };
         out.push(
             deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(a.left(), px(y))).child(list.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())))
-                .with_priority(2)
+                .with_priority(crate::design::layer::MENU)
                 .into_any_element(),
         );
         out

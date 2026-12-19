@@ -50,12 +50,12 @@ pub(crate) fn scroll_back(cx: &mut Context<BoardView>) -> impl IntoElement {
 
 /// The selection as an agent's context quotes it: each element's kind and id, and its words (a text's, the
 /// label bound to a shape or an arrow, a frame's name).
-pub(crate) fn ask_items(me: &BoardView) -> Vec<crate::agent_panel::BoardItem> {
+pub(crate) fn ask_items(me: &BoardView) -> Vec<crate::agent_context::BoardItem> {
     use crate::board::selection::{get_selected_elements, SelectedOpts};
     let elements = me.elements();
     get_selected_elements(elements, &me.app_state().selected_element_ids, SelectedOpts::default()).into_iter().map(|e| {
         let label = || e.bound_elements.iter().flatten().filter_map(|b| me.scene.get_element(&b.id)).find(|x| !x.is_deleted && x.is_text()).and_then(|x| x.text()).map(|t| t.text.clone());
         let text = e.text().map(|t| t.text.clone()).or_else(|| e.frame_name().map(str::to_string)).or_else(label).unwrap_or_default();
-        crate::agent_panel::BoardItem { id: e.id.clone(), kind: e.ty().as_str().to_string(), text }
+        crate::agent_context::BoardItem { id: e.id.clone(), kind: e.ty().as_str().to_string(), text }
     }).collect()
 }

@@ -63,5 +63,5 @@ pub(crate) fn render(v: &TableView, window: &mut Window, cx: &Context<TableView>
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .title(SharedString::from(a.title))
                 .description(body)
-                .footer(buttons)))).with_priority(7).into_any_element())
+                .footer(buttons)))).with_priority(crate::design::layer::PAGE_ASK).into_any_element())
 }

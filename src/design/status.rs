@@ -38,11 +38,12 @@ impl RenderOnce for Progress {
                 // (from, to, since): the value shown moves from `from` to `to`
                 let st = window.use_keyed_state((id, "progress"), cx, |_, _| (target, target, None::<web_time::Instant>));
                 let (from, to, at) = *st.read(cx);
-                let k = at.map_or(1., |at| (at.elapsed().as_secs_f32() / EASE.as_secs_f32()).min(1.));
+                let now = cx.background_executor().now();
+                let k = at.map_or(1., |at| (now.duration_since(at).as_secs_f32() / EASE.as_secs_f32()).min(1.));
                 let shown = from + (to - from) * (1. - (1. - k) * (1. - k));
                 if target != to {
                     let from = if target < shown { target } else { shown };
-                    st.update(cx, |s, _| *s = (from, target, Some(web_time::Instant::now())));
+                    st.update(cx, |s, _| *s = (from, target, Some(now)));
                     window.request_animation_frame();
                     from
                 } else {
@@ -181,8 +182,8 @@ impl RenderOnce for Notice {
             .child(div().h(px(line)).flex().items_center().child(StatusDot::new()))
             .child(div().flex_1().min_w_0().flex().flex_wrap().items_start().gap(px(8.))
                 .child(div().flex_grow(1.).flex_shrink(1.).flex_basis(px(220.)).min_w_0().flex().flex_col().gap(px(2.))
-                    .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(line)).child(crate::ui::ui_para(t))))
-                    .child(div().line_height(px(line)).text_color(color::muted_foreground()).child(crate::ui::ui_para(self.text))))
+                    .when_some(self.title, |d, t| d.child(div().font_weight(FontWeight::MEDIUM).line_height(px(line)).child(crate::design::ui_text::ui_para(t))))
+                    .child(div().line_height(px(line)).text_color(color::muted_foreground()).child(crate::design::ui_text::ui_para(self.text))))
                 .when(!self.actions.is_empty(), |d| d.child(div().flex_none().when(!plain, |d| d.mt(px(-2.)).mr(px(-4.))).flex().items_center().gap(px(8.)).children(self.actions))));
         d.style().refine(&caller);
         d

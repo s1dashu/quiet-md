@@ -217,10 +217,15 @@ impl Objects {
         f()
     }
 
+    /// Written only when it changes: a save that changed nothing (its file as it was, `record`'s
+    /// early return) leaves it alone, so the folder sees no temporary file renamed over it (an
+    /// antivirus's ransomware watch counts those in the Documents folder, #822).
     fn save_head(&self, h: &HeadFile) -> Result<()> {
         let p = self.head_path(&self.device);
+        let bytes = serde_json::to_vec_pretty(h)?;
+        if crate::vfs::read(&p).is_ok_and(|b| b == bytes) { return Ok(()) }
         crate::vfs::create_dir_all(p.parent().unwrap())?;
-        crate::disk::write_atomic(&p, &serde_json::to_vec_pretty(h)?)
+        crate::disk::write_atomic(&p, &bytes)
     }
 
     pub fn head(&self) -> Option<Sha> { self.head_file(None).head }

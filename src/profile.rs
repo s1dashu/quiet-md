@@ -5,13 +5,16 @@
 //! in the app's settings folder, never in a library; its file name changes with each new one, so the
 //! image cache never shows the last.
 
-use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// The cloud account's name and picture (a file here), while signed in.
 static ACCOUNT: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
 
 /// The account's name and picture as the cloud status has them (None: signed out).
+#[cfg(not(target_family = "wasm"))]
 pub fn set_account(a: Option<(String, Option<String>)>) {
     let mut cur = ACCOUNT.lock().unwrap();
     if *cur == a { return }
@@ -60,6 +63,7 @@ fn dir() -> PathBuf { fdl_core::store::Store::settings_dir() }
 pub fn image_size(path: &Path) -> Option<(u32, u32)> { image::image_dimensions(path).ok().filter(|(w, h)| *w > 0 && *h > 0) }
 
 /// The side of the picture kept.
+#[cfg(not(target_family = "wasm"))]
 const SIDE: u32 = 512;
 
 /// Cuts the square `side` pixels wide at `(x, y)` out of `src`, keeps it as the picture (its new file

@@ -379,7 +379,7 @@ cargo build --release --locked --features devtools
 python3 tools/perf/gen_library.py --vault 15000 $TMPDIR/perf/vault
 python3 tools/perf/gen_gallery.py $TMPDIR/perf/vault
 python3 tools/perf/gen_scenarios.py $TMPDIR/perf/vault $TMPDIR/perf/work   # then the 数据库, as its docstring says
-# hover: frame log and the main thread meanwhile
+# hover: python3 tools/perf/hover_cards.py target/release/quiet_md [another] sums up the frames per binary; by hand, the frame log and the main thread meanwhile
 FDL_FRAMES=1 python3 tools/harness/run.py tools/harness/examples/hover-cards.txt $TMPDIR/perf/vault $TMPDIR/perf/hover &
 sleep 12; sample quiet_md 10 -file $TMPDIR/perf/hover.sample; wait
 grep -a 'frame-time\|busy' $TMPDIR/perf/hover/log

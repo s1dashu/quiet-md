@@ -25,3 +25,15 @@ bf28dd3e8df36ab209c4f9aa790bbe82aae42fea
 
 # refactor(app): the window's side of settings, the phone's pages and sync's pages moves to src/app/ (batch 5)
 7f3c4c56e22a523a249c50fee65a18d5158ce9fb
+
+# refactor(devtools): hooks stay low, the script driver moves into the shell
+13a0159726f342ee4b3393e2e2d1aba37414ae96
+
+# refactor: link rules and opening (urls) and the picture pipeline (pictures) leave the editor; the board sits b
+1943878cc432af96c0d3b0ac36065c43b920138d
+
+# refactor: tooltip, interface text and both icon sets join design; bidi below the text engine; dsm leaves test-
+8fb8d80c3094566200b85f79fd25422a11037e23
+
+# refactor: a phone's folder pages from the window's side move out of app.rs into app/phone.rs, as they were (a 
+337332d48a3f5bc966cc9a33bd90f987db27a150

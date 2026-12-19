@@ -13,6 +13,7 @@ use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 static GEN: AtomicU64 = AtomicU64::new(1);
 fn next() -> u64 { GEN.fetch_add(1, Ordering::Relaxed) }
 
+#[derive(Clone)]
 pub struct Entries { list: Arc<Vec<Entry>>, generation: u64 }
 
 impl Default for Entries { fn default() -> Self { Entries { list: Arc::default(), generation: next() } } }

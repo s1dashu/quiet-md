@@ -9,6 +9,7 @@ a layer (or across to a sibling feature) is a violation: it makes a cycle. Stand
   python3 tools/dsm/dsm.py --update      writes the baseline from this tree (after lowering them)
   python3 tools/dsm/dsm.py --svg FILE    the matrix as a picture (red: up, blue: down)
   python3 tools/dsm/dsm.py --module NAME who uses NAME (app/settings, core/store…), and what it uses
+  python3 tools/dsm/dsm.py --impls       the files that still hold `impl Workspace` blocks, and how many
 
 A module is a file or folder directly under src/ (app/…) or crates/core/src/ (core/…); a use is a
 `crate::name`, `crate::{name, …}` or `fdl_core::name` outside tests. The root crate re-exports core's
@@ -24,24 +25,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # docs/ARCHITECTURE.md (Layering). Feature layers of one level are listed one after the other: a use
 # from a later one to an earlier one is counted as a violation only where `SIBLINGS` says so.
 LAYERS = [
-    ('核心·基础', r'core/(time|lang|paths|app_dirs|emoji|palette|natural|spell|file_ids|vfs|order_key|hash|provenance|xml|drop_later|journal|image_bytes|disk|device|\(root\))$'),
-    ('核心·实体', r'core/(model|props|comments|block_ref|diagram|picture|spacing|table_model|board_model|app_url|changes|library_paths|object_model|doc_kind|feishu_link)$'),
+    ('核心·基础', r'core/(time|lang|paths|app_dirs|proxy|emoji|palette|highlight|natural|spell|file_ids|vfs|order_key|hash|provenance|xml|drop_later|journal|image_bytes|disk|device|\(root\))$'),
+    ('核心·实体', r'core/(model|props|comments|block_ref|diagram|picture|spacing|table_model|board_model|app_url|changes|library_paths|app_settings|object_model|doc_kind|feishu_link)$'),
     ('核心·画板引擎', r'core/board$'),
     ('核心·格式读写', r'core/(markdown|docxml|comment_sidecar|diff|merge|paste|html_page|template|guides|proofing|whiteboard|doc_stats)$'),
     ('核心·编辑内核', r'core/editor$'),
     ('核心·数据库引擎', r'core/table$'),
-    ('核心·文档库存储', r'core/(store|objects|meta|top_folders|shown|pins|lock|workspace|home|asset_users|versions|writers|data_images|object_codec|zip_export|siyuan|clip_html|merge_file|conflict_record|library_files|links)$'),
+    ('核心·文档库存储', r'core/(store|search|objects|meta|top_folders|shown|pins|lock|workspace|home|asset_users|versions|writers|data_images|object_codec|zip_export|siyuan|clip_html|merge_file|conflict_record|library_files|links)$'),
     ('核心·同步与历史', r'core/(sync_base|file_diff|history_ops|provenance_log|git_export|git_push|remote|control|mirror)$'),
     ('核心·接口', r'core/api$'),
     ('核心·其他', r'core/'),
-    ('桌面·底层', r'app/(l10n|prefs|shell|devtools|platform|reduce_motion|assets|curl|url_session|logging|shortcuts|web_parts|crash|external_link|hotpatch|on_top|profile|zoom|copy_path|nav_history|entries|disk_watch|local_files|printing|siyuan|guides|android|ios_auth|ios_apple)$'),
+    ('桌面·底层', r'app/(l10n|prefs|shell|devtools|platform|reduce_motion|assets|curl|url_session|logging|shortcuts|web_parts|crash|external_link|hotpatch|on_top|profile|zoom|nav_history|entries|disk_watch|local_files|show_aside|printing|siyuan|guides|android|ios_auth|ios_apple|agent_context|urls|pictures|clipboard|bidi)$'),
     ('桌面·设计系统', r'app/(design|ui|editor_ui|rich_text|theme|themes|input|fonts|font_\w+|emoji_style|toast|editor_theme|feishu_theme|thumb_style|regions|focus|highlight)$'),
-    ('桌面·数据', r'app/(shared_store)$'),
-    ('桌面·编辑器视图', r'app/(editor|clipboard|mermaid|spelling|typewriter|search|comments_page)$'),
-    ('桌面·数据库视图', r'app/(table|folder_table)$'),
+    ('桌面·数据', r'app/(shared_store|page_order)$'),
     ('桌面·画板视图', r'app/board$'),
-    ('桌面·存储接入', r'app/(local_folders|disk_poll|transfer|import_sources|folder_zip|html|loading|onboarding)$'),
-    ('桌面·侧栏与文件夹', r'app/(sidebar\w*|folders|folder_\w+|tabs|home\w*|tree\w*|trash|masonry|docmenu|docinfo|pin_drag|quick_note|modes|assets_page|page_keys|lock_ui|restore|history\w*|file_history|thumb_text|templates)$'),
+    ('桌面·编辑器视图', r'app/(editor|mermaid|spelling|typewriter|search|comments_page)$'),
+    ('桌面·数据库视图', r'app/(table|folder_table)$'),
+    ('桌面·存储接入', r'app/(local_folders|disk_poll|transfer|export|import_apps|import_sources|folder_zip|html|loading|onboarding)$'),
+    ('桌面·侧栏与文件夹', r'app/(sidebar\w*|folders|folder_\w+|tabs|home\w*|tree\w*|move_dialog|trash|masonry|docmenu|docinfo|copy_path|pin_drag|quick_note|modes|assets_page|page_keys|lock_ui|restore|history\w*|file_history|thumb_text|templates)$'),
     ('桌面·同步界面', r'app/(cloud|profile\w*|mirror_settings|feishu)$'),
     ('桌面·移动与网页', r'app/(phone\w*|ios_\w+|web\w*)$'),
     ('桌面·AI 面板', r'app/(agent_\w+)$'),
@@ -51,21 +52,48 @@ LAYERS = [
 SHELL = '桌面·外壳'
 # Layers side by side: a use between two of them, either way, is a violation too (engines don't use each other).
 SIBLINGS = [{'核心·编辑内核', '核心·数据库引擎'}]
+# Uses that go against the layering on purpose, each with its reason. They are drawn in the matrix but
+# not counted as violations or cycles. Keep this short: a new entry needs a reason no hook can answer.
+EXCEPTIONS = {
+    ('app/editor', 'app/table'): 'A document embeds data tables (editor/datatable.rs) and a table opens '
+        'its records\' notes as documents (记录详情, table/notes.rs): one view inside the other, both ways, '
+        'by design. The table is the layer above; the embed is the exception.',
+}
+# Numbers that must stay under a ceiling, whatever the baseline.
+# Fail at or above, whatever the baseline: the propagation cost; `impl Workspace` outside the window's
+# own files, a `过渡` left behind and a paint priority outside design::layer, held at none.
+CEILINGS = {'propagation_cost': 20, 'workspace_impls_in_features': 1, 'transitional': 1, 'raw_priorities': 1}
 
-def modules(root, side):
-    out = defaultdict(list)
+def test_only(root):
+    """Files that are `#[cfg(test)] mod x;` of their parent: tests, not the architecture."""
+    out = set()
     for dp, _, fs in os.walk(root):
         for f in fs:
             if not f.endswith('.rs'): continue
-            rel = os.path.relpath(os.path.join(dp, f), root)
+            here = dp if f in ('mod.rs', 'main.rs', 'lib.rs') else os.path.join(dp, f[:-3])
+            for name in re.findall(r'#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))? )?mod (\w+);', open(os.path.join(dp, f), errors='ignore').read()):
+                out |= {os.path.join(here, f'{name}.rs'), os.path.join(here, name, 'mod.rs')}
+    return out
+
+def modules(root, side):
+    out = defaultdict(list)
+    tests = test_only(root)
+    for dp, _, fs in os.walk(root):
+        for f in fs:
+            if not f.endswith('.rs') or os.path.join(dp, f) in tests: continue
+            rel = os.path.relpath(os.path.join(dp, f), root).replace(os.sep, "/")
             if re.search(r'(^|/)(tests?|\w+_tests)\.rs$', rel) or '/tests/' in rel: continue
             top = rel.split('/')[0].removesuffix('.rs')
             out[f'{side}/{"(root)" if top in ("lib", "main") else top}'].append(os.path.join(dp, f))
     return out
 
-def used(text):
+def strip(text):
+    """The code outside tests and comments."""
     text = re.sub(r'#\[cfg\(test\)\]\s*mod \w+\s*\{.*', '', text, flags=re.S)
-    text = re.sub(r'//[^\n]*', '', text)
+    return re.sub(r'//[^\n]*', '', text)
+
+def used(text):
+    text = strip(text)
     for crate, body in re.findall(r'\b(crate|fdl_core)::\{([^}]*)\}', text):
         for name in re.findall(r'(?:^|,)\s*(\w+)', body): yield crate, name
     for crate, name in re.findall(r'\b(crate|fdl_core)::(\w+)', text): yield crate, name
@@ -123,11 +151,23 @@ def components(nodes, edges):
             elif w in on: low[v] = min(low[v], index[w])
     return out
 
+# The window's own files, where `impl Workspace` belongs: putting the window together and drawing it
+# (app.rs, regions, focus), its tabs and where a page opens (tabs, nav_history, local_files: files and
+# links opened here), its keys (page_keys), its window commands (on_top, zoom, sidebar_slide) and the
+# place it was left in (restore), the open page's versions (versions: one viewed in its place, restored), its confirmation dialog (confirm: what features ask first, answered), the windows it opens (quick_note: a quick note's, a page's own), the open page's mode, lock and meta (page), the
+# preferences followed in every window and the 设置 view it switches to (settings: its pages are
+# `settings::view`'s), and what it holds of the library, following the changes features make and
+# it makes itself (session, and src/app/session/).
+def shell_file(f): return f in SHELL_FILES or f.startswith('src/app/session/')
+
+SHELL_FILES = {f'src/app/{n}.rs' for n in ('tabs', 'regions', 'focus', 'on_top', 'zoom', 'sidebar_slide', 'nav_history', 'page_keys', 'restore', 'local_files', 'page', 'session', 'quick_note', 'settings', 'confirm', 'versions', 'phone')} | {'src/app.rs'}
+
 def measure():
     nodes, edges = graph()
+    counted = edges - set(EXCEPTIONS)
     pairs = Counter((layer(a), layer(b)) for a, b in edges if layer(a) != layer(b))
-    up = {k: v for k, v in pairs.items() if bad(*k)}
-    cyc = lambda side: max((len(c) for c in components({n for n in nodes if n.startswith(side)}, {e for e in edges if e[0].startswith(side) and e[1].startswith(side)})), default=0)
+    up = Counter((layer(a), layer(b)) for a, b in counted if bad(layer(a), layer(b)))
+    cyc = lambda side: max((len(c) for c in components({n for n in nodes if n.startswith(side)}, {e for e in counted if e[0].startswith(side) and e[1].startswith(side)})), default=0)
     succ = defaultdict(set)
     for a, b in edges: succ[a].add(b)
     reach = 0
@@ -137,15 +177,37 @@ def measure():
             for w in succ[todo.pop()] - seen: seen.add(w); todo.append(w)
         reach += len(seen)
     into = Counter(b for _, b in edges)
+    # `Workspace` (app.rs) is the shell's: a module outside the shell layer that writes `impl Workspace`
+    # or names it (`app::Workspace`) is reaching into the window instead of sending it a command.
+    ws = re.compile(r'\bimpl(?:<[^>]*>)?\s+Workspace\b|\bapp::Workspace\b')
+    apps = modules(f'{ROOT}/src', 'app')
+    outside = sorted(m for m, paths in apps.items() if layer(m) != SHELL and any(ws.search(strip(open(p, errors='ignore').read())) for p in paths))
+    # Inside the shell too, `impl Workspace` is for the window itself (putting it together, its layout, routing):
+    # a feature holds its own state in an entity of its own and asks the window through events or commands.
+    # The blocks left, counted down to that (docs/ARCHITECTURE.md, Layering); those outside the
+    # window's own files (SHELL_FILES) counted down to none.
+    impls = re.compile(r'^\s*impl(?:<[^>]*>)?\s+(?:crate::app::)?Workspace\b', re.M)
+    blocks = Counter({os.path.relpath(p, ROOT).replace(os.sep, "/"): len(impls.findall(strip(open(p, errors='ignore').read()))) for ps in apps.values() for p in ps})
+    # A step of a refactor that leaves the code in between says so (`// 过渡: …`, what it waits for);
+    # none may stay behind: counted, and held at none.
+    marks = sum(open(os.path.join(dp, f), errors='ignore').read().count('过渡:') for top in ('src', 'crates') for dp, _, fs in os.walk(os.path.join(ROOT, top)) if '/target' not in dp for f in fs if f.endswith('.rs'))
+    # An overlay's paint order is a step of design::layer's ladder, named there: a priority written
+    # anywhere else (a number, a variable) is counted, and held at none.
+    pri = re.compile(r'\bwith_priority\(\s*(?!(?:crate::|super::)?(?:design::)?layer::)')
+    raw = sum(len(pri.findall(strip(open(os.path.join(dp, f), errors='ignore').read()))) for dp, _, fs in os.walk(os.path.join(ROOT, 'src')) for f in fs if f.endswith('.rs') and os.path.join(dp, f) != os.path.join(ROOT, 'src/design/layer.rs'))
     return {
         'modules': len(nodes), 'module_edges': len(edges), 'layer_edges': sum(pairs.values()), 'violations': sum(up.values()),
         'largest_cycle_app': cyc('app/'), 'largest_cycle_core': cyc('core/'),
         'propagation_cost': round(100 * reach / len(nodes) ** 2, 1),
         'shell_used_by': sum(1 for a, b in edges if layer(b) == SHELL and layer(a) != SHELL),
         'settings_used_by': into['app/settings'], 'app_used_by': into['app/app'],
-    }, pairs, up, edges
+        'workspace_outside_shell': len(outside),
+        'workspace_impls': sum(blocks.values()), 'workspace_impl_files': sum(1 for v in blocks.values() if v),
+        'workspace_impls_in_features': sum(v for f, v in blocks.items() if not shell_file(f)),
+        'transitional': marks, 'raw_priorities': raw,
+    }, pairs, up, edges, blocks
 
-RATCHET = ('violations', 'largest_cycle_app', 'largest_cycle_core', 'shell_used_by')
+RATCHET = ('violations', 'largest_cycle_app', 'largest_cycle_core', 'shell_used_by', 'workspace_outside_shell', 'workspace_impls', 'workspace_impl_files', 'workspace_impls_in_features', 'transitional')
 
 def svg(pairs, numbers, path):
     names = [n for n in ORDER if any(n in k for k in pairs)]
@@ -166,7 +228,7 @@ def svg(pairs, numbers, path):
     open(path, 'w').write('\n'.join(out))
 
 def main():
-    numbers, pairs, up, edges = measure()
+    numbers, pairs, up, edges, blocks = measure()
     base_path = os.path.join(HERE, 'baseline.json')
     if '--svg' in sys.argv: svg(pairs, numbers, sys.argv[sys.argv.index('--svg') + 1])
     if '--module' in sys.argv:
@@ -174,21 +236,27 @@ def main():
         print(f'{m} ({layer(m)}) is used by:'); [print(f'  {a} ({layer(a)})') for a, b in sorted(edges) if b == m]
         print(f'{m} uses:'); [print(f'  {b} ({layer(b)})') for a, b in sorted(edges) if a == m]
         return
+    if '--impls' in sys.argv:
+        for f, n in sorted(blocks.items()):
+            if n: print(f'{n:3}  {f}' + ('  (the window\'s own)' if shell_file(f) else ''))
+        print(f'{numbers["workspace_impls"]} blocks in {numbers["workspace_impl_files"]} files'); return
     print(json.dumps(numbers, ensure_ascii=False))
-    ups = sorted(f'{a} → {b}' for a, b in edges if bad(layer(a), layer(b)))
+    ups = sorted(f'{a} → {b}' for a, b in edges - set(EXCEPTIONS) if bad(layer(a), layer(b)))
     if '--update' in sys.argv:
         open(base_path, 'w').write(json.dumps({**{k: numbers[k] for k in RATCHET}, 'uses_up': ups}, indent=1, ensure_ascii=False) + '\n'); print('baseline written'); return
     if '--check' in sys.argv:
         base = json.load(open(base_path))
-        worse = [f'{k}: {numbers[k]} > {base[k]}' for k in RATCHET if numbers[k] > base[k]]
+        worse = [f'{k}: {numbers[k]} > {base[k]}' for k in RATCHET if numbers[k] > base.get(k, numbers[k])]
+        worse += [f'{k}: {numbers[k]} ≥ {v} (the ceiling)' for k, v in CEILINGS.items() if numbers[k] >= v]
         if worse:
             print('dsm: the layering got worse (docs/ARCHITECTURE.md, Layering):\n  ' + '\n  '.join(worse), file=sys.stderr)
             new = [u for u in ups if u not in set(base.get('uses_up', []))]
             if new: print('  new uses pointing up a layer (move the code down, or send a command: shell.rs):\n    ' + '\n    '.join(new), file=sys.stderr)
             sys.exit(1)
-        better = [k for k in RATCHET if numbers[k] < base[k]]
+        better = [k for k in RATCHET if numbers[k] < base.get(k, numbers[k])]
         if better: print(f'dsm: better than the baseline ({", ".join(better)}): lower it with `python3 tools/dsm/dsm.py --update`')
         return
     for (a, b), v in sorted(up.items(), key=lambda kv: -kv[1])[:15]: print(f'  {a} → {b}: {v}')
+    for (a, b), why in EXCEPTIONS.items(): print(f'  exception {a} → {b}: {why}')
 
 main()

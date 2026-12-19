@@ -163,6 +163,17 @@ pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8
     Ok(())
 }
 
+/// Every page's snapshots down to `limit` (a smaller 保留份数), the newest kept, as the next
+/// snapshot of each would; named ones count like the rest, as there.
+pub fn trim_all(quiet_dir: &Path, limit: u32) {
+    let Ok(rd) = crate::vfs::read_dir(history_dir(quiet_dir)) else { return };
+    for e in rd.flatten() {
+        let Some(id) = e.file_name().to_str().map(str::to_string) else { continue };
+        let mut versions = list(quiet_dir, &id, false);
+        trim(quiet_dir, &id, &mut versions, limit);
+    }
+}
+
 /// The library's history back under `LIBRARY_BUDGET`, after `snapshot_unbudgeted`.
 pub fn fit_budget(quiet_dir: &Path) { trim_library(quiet_dir) }
 

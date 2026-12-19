@@ -226,7 +226,8 @@ impl Scope {
             self.prev = window.focused(cx).filter(|f| *f != self.handle);
             window.focus(&self.handle, cx);
             let (scope, first) = (self.handle.clone(), self.first);
-            window.on_next_frame(move |window, cx| if scope.contains_focused(window, cx) { enter(&scope, first, window, cx) });
+            // once this frame is drawn (the layer's controls known), as the frame's effects run
+            window.defer(cx, move |window, cx| if scope.contains_focused(window, cx) { enter(&scope, first, window, cx) });
         } else if let Some(p) = self.prev.take() && (self.handle.contains_focused(window, cx) || window.focused(cx).is_none()) {
             window.focus(&p, cx);
         }

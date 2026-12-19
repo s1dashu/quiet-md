@@ -12,6 +12,16 @@ use std::sync::{Arc, LazyLock};
 use crate::l10n::{Lang, lang, tr};
 use crate::prefs::{Preferences, prefs};
 
+pub(crate) mod view;
+mod shortcuts;
+mod profile;
+mod spelling;
+mod sync;
+mod agent;
+mod own_server;
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+mod mirror;
+
 /// What a change of preferences does in the window, after `prefs::apply` set the switches: the
 /// names sorted again, the web's strings fetched, the phone's shortcuts, the document theme and fonts.
 fn effects(p: &crate::prefs::Preferences, resorted: bool) {
@@ -33,6 +43,7 @@ fn effects(p: &crate::prefs::Preferences, resorted: bool) {
     themes::set_code_font(&p.code_family);
     themes::set_fallback_font(&p.fallback_family);
     theme::set_ui_family(&p.ui_family);
+    theme::set_window_prefs(p.opaque_window, &p.ui_font);
 }
 
 /// Before anything reads the preferences (`main`, `web::main`, the tests): what a change of them does in the window.
@@ -563,6 +574,54 @@ pub(crate) fn about_icon() -> ImageSource {
         Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
     });
     match &*ICON { Some(icon) => icon.clone().into(), None => PATH.into() }
+}
+
+/// A phone's picker, as iOS presents one: a sheet up from the bottom edge
+/// over a scrim, its title centred and 完成 at the right; tapping the scrim
+/// or 完成 closes it. `tall` sheets reach near the top (a long, searched
+/// list), the rest are as tall as their rows.
+pub(crate) fn phone_sheet<V: 'static>(id: &'static str, title: SharedString, tall: bool, body: AnyElement, close: impl Fn(&mut V, &mut Window, &mut Context<V>) + Clone + 'static, window: &Window, cx: &mut Context<V>) -> AnyElement {
+    let vp = window.viewport_size();
+    let insets = window.insets();
+    let (top, bottom, ime) = (f32::from(insets.safe_area.top), f32::from(insets.safe_area.bottom), f32::from(insets.ime.bottom));
+    let (vw, vh) = (f32::from(vp.width), f32::from(vp.height));
+    let r = crate::design::R + 6.;
+    let done = close.clone();
+    // As iOS keeps a sheet: a tall one rests at half the screen or all of it, its grabber
+    // drags it between the two, and pulled down a sheet goes away (`phone.rs`).
+    let f = crate::phone::sheet_frame(id, ime > 0., window);
+    let half = if tall { ((vh - top - 12.) * 0.42).round() } else { 0. };
+    let rest = if tall && !f.full { half } else { 0. };
+    let height = vh - top - 12. - rest;
+    if f.gone { let gone = close.clone(); cx.defer_in(window, move |w, window, cx| gone(w, window, cx)); }
+    let grab = { let ws = cx.entity(); canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), move |_, hitbox, window, _| {
+        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+            if phase != DispatchPhase::Capture || (ev.touch_phase == TouchPhase::Started && !hitbox.is_hovered(window)) { return }
+            if crate::phone::sheet_pan(id, ev, tall, half, height) { cx.stop_propagation(); ws.update(cx, |_, cx| cx.notify()); }
+        });
+    }).absolute().inset_0() };
+    // To the window's bottom edge, behind the keyboard too: its round top
+    // corners show the sheet, not the scrim.
+    let panel = div().id(SharedString::from(format!("{id}-sheet"))).absolute().left_0().right_0().bottom(px(-f.pull.max(0.)))
+        .when(tall, |d| d.top(px(top + 12. + rest + f.pull))).max_h(px(vh - top - 12.))
+        .pb(px(if ime > 0. { ime } else { bottom })).flex().flex_col()
+        .bg(crate::design::color::popover()).rounded_t(px(r)).shadow(crate::design::shadow::dialog()).occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(div().flex_none().h(px(56.)).relative().flex().items_center().justify_center()
+            .child(grab)
+            .child(div().absolute().top(px(6.)).left(px(vw / 2. - 18.)).w(px(36.)).h(px(5.)).rounded_full().bg(crate::design::color::border()))
+            .child(div().max_w(px(vw - 160.)).truncate().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(crate::design::color::foreground()).child(title))
+            .child(div().absolute().right(px(8.)).top_0().h_full().flex().items_center()
+                .child(Button::ghost(SharedString::from(format!("{id}-done"))).label(tr("完成", "Done"))
+                    .on_click(cx.listener(move |w, _, window, cx| { crate::phone::sheet_closed(id); done(w, window, cx) })))))
+        .child(div().when(tall, |d| d.flex_1()).min_h_0().flex().flex_col().child(body));
+    // The scrim clears as the sheet leaves.
+    let dim = (1. - f.pull.max(0.) / 360.).clamp(0., 1.);
+    deferred(anchored().position(point(px(0.), px(0.))).child(
+        div().id(id).relative().w(px(vw)).h(px(vh))
+            .child(div().id(SharedString::from(format!("{id}-scrim"))).absolute().inset_0().bg(crate::design::color::overlay()).opacity(dim).occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { cx.stop_propagation(); crate::phone::sheet_closed(id); close(w, window, cx) })))
+            .child(panel))).with_priority(crate::design::layer::MENU).into_any_element()
 }
 
 #[cfg(test)]

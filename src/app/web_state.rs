@@ -9,14 +9,14 @@ use crate::settings::Page;
 pub(crate) const PAGES: [Page; 9] = [Page::General, Page::Appearance, Page::Editing, Page::Shortcuts, Page::Sync, Page::Privacy, Page::Agents, Page::Changelog, Page::About];
 
 impl Window {
-    fn of(w: &Workspace) -> Window {
-        let mut expanded: Vec<String> = w.expanded.iter().cloned().collect();
-        let mut folded_tops: Vec<String> = w.folded_tops.iter().cloned().collect();
+    fn of(w: &Workspace, cx: &App) -> Window {
+        let mut expanded: Vec<String> = w.sidebar.read(cx).expanded.iter().cloned().collect();
+        let mut folded_tops: Vec<String> = w.sidebar.read(cx).folded_tops.iter().cloned().collect();
         expanded.sort(); folded_tops.sort();
         let name = |v: View| match v { View::Doc => "doc", View::Folder => "folder", View::Settings => "settings", View::Trash => "trash", View::Default => "" }.to_string();
-        let page = if w.view == View::Settings { format!("{:?}", w.settings_page) } else { String::new() };
+        let page = if w.view == View::Settings { format!("{:?}", w.settings.read(cx).settings_page) } else { String::new() };
         let from = if matches!(w.view, View::Settings | View::Trash) { name(w.settings_from) } else { String::new() };
-        Window { expanded, folded_tops, folded: w.folded, sidebar_open: w.sidebar_open, view: name(w.view), page, from, current: w.current.clone(), folder: w.folder_current.clone() }
+        Window { expanded, folded_tops, folded: w.sidebar.read(cx).folded, sidebar_open: w.sidebar_open, view: name(w.view), page, from, current: w.current.clone(), folder: w.folder_current.clone() }
     }
 }
 
@@ -47,9 +47,9 @@ pub fn tick(cx: &mut App) {
             let _ = handle.update(cx, |w, window, cx| {
                 // as they were left, folded ones too: the first page shown (the default folder's)
                 // unfolded its folder before this came back
-                w.expanded = saved.expanded.into_iter().collect();
-                w.folded_tops = saved.folded_tops.into_iter().collect();
-                w.folded = saved.folded;
+                w.sidebar.update(cx, |s, _| s.expanded = saved.expanded.into_iter().collect());
+                w.sidebar.update(cx, |s, _| s.folded_tops = saved.folded_tops.into_iter().collect());
+                w.sidebar.update(cx, |s, _| s.folded = saved.folded);
                 // a phone's browser opens on the page, its drawer shut (as app.rs starts a window)
                 w.sidebar_open = saved.sidebar_open && !crate::theme::compact(f32::from(window.viewport_size().width));
                 // the tabs and panes as they were left (tabs.rs; in the settings kept above): they hold the pages in front
@@ -72,7 +72,7 @@ pub fn tick(cx: &mut App) {
         }
         return
     }
-    let Ok(now) = handle.read(cx).map(Window::of) else { return };
+    let Ok(now) = handle.read(cx).map(|w| Window::of(w, cx)) else { return };
     let j = serde_json::to_string(&now).unwrap_or_default();
     let h = hash(&j);
     if h != SAVED.with(|c| c.get().1) && s.set_item(WINDOW, &j).is_ok() { SAVED.with(|c| c.set((c.get().0, h))); }

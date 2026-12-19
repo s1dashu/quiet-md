@@ -47,6 +47,10 @@ impl RowControl for Field {
     fn stacks(&self) -> bool { true }
     fn fill(self) -> AnyElement { self.w_full().max_w_full().into_any_element() }
 }
+impl RowControl for crate::design::Select {
+    fn stacks(&self) -> bool { true }
+    fn fill(self) -> AnyElement { self.full().into_any_element() }
+}
 impl RowControl for Segmented { fn stacks(&self) -> bool { true } }
 impl RowControl for crate::design::focus::Focusable {}
 impl RowControl for crate::design::Button {}

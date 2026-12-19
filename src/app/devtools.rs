@@ -79,7 +79,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         window.draw(cx).clear(cx);
                         if cmd != "anchor" { return row_center(window, name); }
                         let ws = root.downcast::<crate::app::Workspace>().map_err(|_| "no workspace window".to_string())?;
-                        let b = ws.read(cx).folder_page.anchor(name).or_else(|| probed_anchor(window, name)).ok_or(format!("no anchor {name:?}"))?;
+                        let b = ws.read(cx).folder_page.read(cx).anchor(name).or_else(|| probed_anchor(window, name)).ok_or(format!("no anchor {name:?}"))?;
                         Ok((f32::from(b.center().x).round(), f32::from(b.center().y).round()))
                     }).unwrap_or_else(|e| Err(e.to_string()));
                     match at {
@@ -152,7 +152,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         window.refresh();
                         window.draw(cx).clear(cx);
                         let ws = root.downcast::<crate::app::Workspace>().map_err(|_| "no workspace window".to_string())?;
-                        let b = ws.read(cx).folder_page.anchor(&name).or_else(|| probed_anchor(window, &name)).map_or_else(|| row_bounds(window, &name), Ok)?;
+                        let b = ws.read(cx).folder_page.read(cx).anchor(&name).or_else(|| probed_anchor(window, &name)).map_or_else(|| row_bounds(window, &name), Ok)?;
                         Ok((f32::from(b.left() + b.size.width * fx).round(), f32::from(b.top() + b.size.height * fy).round()))
                     }).unwrap_or_else(|e| Err(e.to_string()));
                     match at {
@@ -210,6 +210,22 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         })
                     }).ok().flatten();
                     eprintln!("devtools: url selected {picked:?}");
+                    continue
+                }
+                // `aside <quietmd://…>`: a link shown as an agent's `quiet open` shows one (`show_aside`, even
+                // though this is a script; run with FDL_NOPARK); `probe` then reads its state.
+                "aside" => {
+                    let link = rest.trim().to_string();
+                    let _ = handle.update(cx, |root, window, cx| {
+                        if let Ok(ws) = root.downcast::<crate::app::Workspace>() { ws.update(cx, |w, cx| w.open_link(&link, window, cx)) }
+                        crate::show_aside::present(window, crate::show_aside::On::from_pref(&crate::prefs::prefs().agent_open_on), cx);
+                    });
+                    continue
+                }
+                // `probe`: the window's state after `aside` (`show_aside::probe`), as `devtools: probe front=… key=…`.
+                "probe" => {
+                    #[cfg(target_os = "macos")]
+                    { let state = handle.update(cx, |_, window, _| crate::show_aside::probe(window)).unwrap_or_default(); eprintln!("devtools: probe {state}") }
                     continue
                 }
                 // `openfile <path>`: a file handed over as the Finder's Open With hands one (`on_open_urls`);
@@ -274,7 +290,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         let w = ws.read(cx);
                         let title = |id: &str| w.entries.iter().find(|e| e.id == id).map_or_else(|| id.to_string(), |e| e.title.to_string());
                         let page = match w.view { crate::shell::View::Folder => w.folder_current.as_deref().map(title), _ => w.current.as_deref().map(title) };
-                        let mut open: Vec<String> = w.expanded.iter().map(|id| title(id)).collect();
+                        let mut open: Vec<String> = w.sidebar.read(cx).expanded.iter().map(|id| title(id)).collect();
                         open.sort();
                         let ed = w.editor.as_ref().map(|e| e.read(cx));
                         Some(format!("view {:?} page {:?} open {open:?} scroll {:?} caret {:?}", w.view, page.unwrap_or_default(), ed.and_then(|e| e.scroll_top()), ed.and_then(|e| e.caret_place())))
@@ -339,6 +355,19 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                     continue
                 }
+                // `hostrows <title>|<row>|<row>…`: the sidebar's host section (`sidebar_tree::host_rows`), as an
+                // app embedding Quiet sets it; a click on a row logs `devtools: host open <row>`. Bare: none.
+                "hostrows" => {
+                    use crate::sidebar_tree::host_rows::{HostRow, HostSection, set};
+                    let mut parts = rest.trim().split('|').map(str::trim).filter(|p| !p.is_empty());
+                    let section = parts.next().map(|title| HostSection {
+                        title: title.to_string(),
+                        rows: parts.map(|t| HostRow { id: t.to_lowercase(), title: t.to_string(), icon: "doc" }).collect(),
+                        open: std::rc::Rc::new(|id, _, _| eprintln!("devtools: host open {id}")),
+                    });
+                    cx.update(|cx| { set(section, cx); });
+                    continue
+                }
                 // `listed`: waits up to 10 minutes for the library's listing (a first read of a big
                 // library on Windows), so that what follows finds the parse cache written.
                 "listed" => {
@@ -392,7 +421,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                             if window.needs_draw() { window.draw(cx).clear(cx); }
                             let ws = root.downcast::<crate::app::Workspace>().ok()?;
                             let w = ws.read(cx);
-                            Some(if w.view == crate::shell::View::Settings { -f32::from(w.settings_scroll.offset().y) }
+                            Some(if w.view == crate::shell::View::Settings { -f32::from(w.settings.read(cx).settings_scroll.offset().y) }
                                  else { f32::from(w.editor.as_ref()?.read(cx).list.scroll_px_offset_for_scrollbar().y).abs() })
                         }).ok().flatten();
                         eprintln!("devtools: trace {label} {:.1} {}", start.elapsed().as_secs_f64() * 1e3, y.map_or("none".into(), |y| format!("{y:.1}")));
@@ -469,12 +498,16 @@ pub fn start(window: &mut Window, cx: &mut App) {
             }
             if cmd == "bench" {
                 let (n, step) = rest.trim().split_once(' ').unwrap_or((rest.trim(), "noop"));
-                let (scmd, srest) = step.split_once(' ').unwrap_or((step, ""));
+                let scmd = step.split(' ').next().unwrap_or(step);
                 let mut samples = vec![];
+                let mut cpu = vec![];
+                // `a ; b`: the slowest of a step's parts (each key draws its own frame)
+                let mut part_cpu = vec![];
                 for _ in 0..n.parse().unwrap_or(20) {
                     // the step, then (its effects and observers through, as
                     // after a real event) the frame
                     let t0 = Instant::now();
+                    let c0 = thread_cpu_ms();
                     let _ = handle.update(cx, |root, window, cx| {
                         BENCHING.store(true, std::sync::atomic::Ordering::Relaxed);
                         // `switch`: the next document of the folder the one in front is in (a document switch).
@@ -487,11 +520,20 @@ pub fn start(window: &mut Window, cx: &mut App) {
                                 if let Some(next) = docs.get(at).cloned() { w.open(&next, window, cx); }
                             });
                         } else {
-                            run(scmd, srest, window, cx);
+                            // `a ; b`: several steps timed as one (a selection, then the key that acts on it)
+                            let mut worst = 0f64;
+                            for part in step.split(" ; ") {
+                                let (c, r) = part.trim().split_once(' ').unwrap_or((part.trim(), ""));
+                                let c1 = thread_cpu_ms();
+                                run(c, r, window, cx);
+                                worst = worst.max(thread_cpu_ms() - c1);
+                            }
+                            part_cpu.push(worst);
                         }
                         BENCHING.store(false, std::sync::atomic::Ordering::Relaxed);
                     });
                     let t1 = Instant::now();
+                    cpu.push(thread_cpu_ms() - c0);
                     let _ = handle.update(cx, |_, window, cx| {
                         RENDER_NS.store(0, std::sync::atomic::Ordering::Relaxed);
                         window.draw(cx).clear(cx);
@@ -509,13 +551,22 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 let mean = samples.iter().map(|s| s.1).sum::<f64>() / samples.len().max(1) as f64;
                 let drops = samples.iter().filter(|s| s.1 > 1000. / 60.).count();
                 let drops120 = samples.iter().filter(|s| s.1 > 1000. / 120.).count();
+                cpu.sort_by(f64::total_cmp);
+                let cq = |q: f64| cpu.get(((cpu.len() as f64 - 1.) * q).round() as usize).copied().unwrap_or(0.);
+                part_cpu.sort_by(f64::total_cmp);
+                let parts = if step.contains(" ; ") {
+                    let pq = |q: f64| part_cpu.get(((part_cpu.len() as f64 - 1.) * q).round() as usize).copied().unwrap_or(0.);
+                    format!("; its slowest part's [p50 {:.2} p95 {:.2} max {:.2}] ms", pq(0.5), pq(0.95), pq(1.))
+                } else { String::new() };
                 eprintln!(
-                    "bench {step:?} x{}: frame mean {mean:.2} drops {drops} over 8.3 {drops120}: step [{}] frame [{}] editor render [{}] ms",
+                    "bench {step:?} x{}: frame mean {mean:.2} drops {drops} over 8.3 {drops120}: step [{}] frame [{}] editor render [{}] ms; the step's main-thread cpu [p50 {:.2} p95 {:.2} max {:.2}] ms{parts}",
                     samples.len(),
                     stat(|s| s.0),
                     stat(|s| s.1),
-                    stat(|s| s.2)
+                    stat(|s| s.2),
+                    cq(0.5), cq(0.95), cq(1.)
                 );
+                flush_frames();
                 continue;
             }
             if frames_on() && matches!(cmd, "click" | "dclick" | "key") { *STEP.lock().unwrap() = Some((format!("{cmd} {}", rest.trim()), Instant::now())); }
@@ -838,7 +889,7 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
         }
         // Synthesized right-button NSEvents report buttonNumber 0, so GPUI would
         // read them as left clicks; feed the right click to GPUI directly.
-        "forget-uploads" => eprintln!("devtools: forgot {} uploads", crate::editor::image::forget_uploads(window, cx)),
+        "forget-uploads" => eprintln!("devtools: forgot {} uploads", crate::pictures::forget_uploads(window, cx)),
         "mclick" => {
             let n = nums(rest);
             if n.len() >= 2 {
@@ -1177,4 +1228,16 @@ fn capture(window: &mut Window, cx: &mut App, path: &str) -> anyhow::Result<()> 
 #[cfg(not(target_os = "macos"))]
 fn grab(_: &Window) -> anyhow::Result<(usize, usize, Vec<u8>)> {
     anyhow::bail!("capture is only implemented on macOS")
+}
+
+/// This thread's CPU time (`bench`: a step's own work, apart from the waits around it).
+fn thread_cpu_ms() -> f64 {
+    #[cfg(target_os = "macos")]
+    {
+        // <time.h>: CLOCK_THREAD_CPUTIME_ID is 16 there
+        unsafe extern "C" { fn clock_gettime(clock: u32, t: *mut [i64; 2]) -> i32; }
+        let mut t = [0i64; 2];
+        if unsafe { clock_gettime(16, &mut t) } == 0 { return t[0] as f64 * 1e3 + t[1] as f64 / 1e6 }
+    }
+    0.
 }

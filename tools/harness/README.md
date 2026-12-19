@@ -163,7 +163,7 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 | `place x y` | Move the top-left corner to (x, y) on the main display above other windows. Use with `FDL_NOPARK` for desktop captures. |
 | `deskshot <name> [margin]` | Capture the window and underlying desktop with a margin in points (default 48). Place wallpaper behind the window first with `shared-mock/guides/backdrop.swift`. See `shared-mock/guides/shots/shots.sh`. |
 | `winshot <name>` | Capture the window alone as the system composes it: its own rounded corners see-through (alpha kept), no shadow. macOS. |
-| `bench <n> <command>` | Repeat a command n times, synchronously drawing a frame each time and reporting timings. |
+| `bench <n> <command>` | Repeat a command n times, synchronously drawing a frame each time and reporting timings, the step's main-thread CPU time among them (the key and the frame it draws). `bench 30 key shift-up ; key backspace` times several commands as one step and also reports the slowest of them. |
 | `record <file.mp4>` / `record stop` / `glide` / `scroll` / `caption` | Record demo video. |
 | `filedrag x y <path>[\|<path>…]` / `filedrop x y` / `fileleave` | Simulate dragging files from Finder to (x, y), dropping them there or leaving the window. |
 | `activate` | Make the window key. This takes focus. Avoid it in scripts on the user's machine. |

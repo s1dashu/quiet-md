@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmd { Open, NewDoc, Update, Quit }
+/// What a pick does: the app's (`app::tray::handle`), given at the start.
+pub static HANDLE: std::sync::OnceLock<fn(Cmd, &mut App)> = std::sync::OnceLock::new();
 
 /// The icon is up.
 static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -51,7 +53,7 @@ fn picked() -> impl std::future::Future<Output = Vec<Cmd>> {
 pub fn init(cx: &mut App) {
     if !SUPPORTED || crate::devtools::scripted() { return }
     cx.spawn(async |cx| loop {
-        for cmd in picked().await { cx.update(|cx| handle(cmd, cx)); }
+        for cmd in picked().await { cx.update(|cx| if let Some(handle) = HANDLE.get() { handle(cmd, cx) }); }
     }).detach();
     // Gone with the process, not left as a ghost until the pointer passes over it.
     cx.on_app_quit(|_| { take_down(); async {} }).detach();
@@ -96,27 +98,6 @@ pub fn notify(title: &str, body: &str, cx: &mut App) {
     let _ = cx;
 }
 
-fn handle(cmd: Cmd, cx: &mut App) {
-    match cmd {
-        Cmd::Open => crate::app::local_files::show_app(cx),
-        Cmd::NewDoc => {
-            crate::app::local_files::show_app(cx);
-            // Once the window has listed its folders: a document needs one to go in.
-            cx.spawn(async |cx| {
-                for _ in 0..200 {
-                    let done = cx.update(|cx| {
-                        let Some(w) = crate::app::local_files::front_window(cx) else { return true };
-                        w.update(cx, |ws, window, cx| { if ws.starting() { return false } ws.new_doc(window, cx); true }).unwrap_or(true)
-                    });
-                    if done { return }
-                    cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
-                }
-            }).detach();
-        }
-        Cmd::Update => crate::update::install(cx),
-        Cmd::Quit => crate::app::quit(cx),
-    }
-}
 
 /// The menu's items, in order: (command, label). 重启以更新 only while a package waits.
 fn items() -> Vec<(Cmd, &'static str)> {

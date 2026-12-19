@@ -20,7 +20,7 @@ mod fields;
 mod grid;
 mod keys;
 mod menus;
-mod notes;
+pub(crate) mod notes;
 mod pages_ask;
 mod panels;
 mod record;

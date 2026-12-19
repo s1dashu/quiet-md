@@ -20,6 +20,10 @@ pub(crate) fn pick(cx: &mut App) -> impl std::future::Future<Output = Option<Vec
     }
 }
 
+/// 添加文件夹…, as this build adds one: where it makes a folder instead (the web: `new_folder_dialog`), and
+/// on Android, where a picked folder is copied into the app (no lasting access to the folder itself, #740).
+pub(crate) fn add_folder_label() -> &'static str { if cfg!(target_family = "wasm") { tr("新建文件夹…", "New Folder…") } else if cfg!(target_os = "android") { tr("导入文件夹副本…", "Import a folder copy…") } else { tr("添加文件夹…", "Add folder…") } }
+
 #[cfg(test)]
 mod tests {
     /// What `Confirm::AddFolder` says, by its Chinese key.

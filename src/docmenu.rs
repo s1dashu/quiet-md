@@ -6,6 +6,9 @@
 use crate::design::{MenuItem, MenuSeparator, menu};
 use gpui::*;
 
+mod view;
+pub(crate) use view::{Act, OnAct, Shown, menu, sheet};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DocSub {
     /// 页面设置 ›: the page width, 全文首行缩进

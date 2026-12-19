@@ -165,6 +165,17 @@ pub fn set_lock_flag(_: &Path, _: bool) -> io::Result<()> { Ok(()) }
 #[cfg(target_family = "wasm")]
 pub use mem::*;
 
+/// The first `n` bytes of the file at `path` (fewer when it is shorter): a picture's header, its
+/// size read without the pixels. The web build reads a file not held through the head loader
+/// (`mem::set_head_loader`), never the whole of it.
+#[cfg(not(target_family = "wasm"))]
+pub fn read_head<P: AsRef<Path>>(path: P, n: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::with_capacity(n.min(1 << 20));
+    std::fs::File::open(path)?.take(n as u64).read_to_end(&mut out)?;
+    Ok(out)
+}
+
 /// `file.sync_all()`, which on Apple systems is F_FULLFSYNC: it waits for the drive's own cache and
 /// queues behind every other writer on the device, tens of milliseconds a call when tests run side by
 /// side (it was most of core's test time). Core's own tests simulate crashes rather than cut the power,
@@ -353,6 +364,12 @@ pub fn file_times(path: &Path) -> Option<(u64, u64)> {
     #[cfg(target_family = "wasm")] { let _ = path; None }
 }
 
+/// A file's change time in unix seconds from its metadata (0 when unknown), on either file system.
+pub fn modified_secs(m: &Metadata) -> u64 {
+    #[cfg(not(target_family = "wasm"))] { m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()) }
+    #[cfg(target_family = "wasm")] { m.modified().ok().and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()) }
+}
+
 /// When the file or folder at `path` was made, in unix seconds, where the
 /// system keeps that (macOS, Windows; Linux on file systems with statx).
 pub fn made_time(path: &Path) -> Option<u64> {
@@ -397,7 +414,7 @@ pub fn lazy(path: &Path) -> bool {
 pub fn unjournaled<R>(f: impl FnOnce() -> R) -> R { f() }
 
 #[cfg(target_family = "wasm")]
-pub use mem::{add_lazy, finish_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, seed_backed, evict, Backend, set_backend, mirrored, seed_remote, apply_quietly};
+pub use mem::{add_lazy, finish_lazy, set_fetcher, lazy_under, lazy_url, journal, take_journal, unjournaled, set_loader, set_head_loader, seed_backed, evict, Backend, set_backend, mirrored, seed_remote, apply_quietly};
 
 /// Puts a file into the in-memory library (web build), creating its folders.
 #[cfg(target_family = "wasm")]
@@ -509,6 +526,11 @@ mod mem {
             m.insert(p.clone(), Node::Backed { key: p, len, at });
             true
         })
+    }
+    /// Where a file not read into memory yet is kept by the loader (its key), if it is such a file:
+    /// a rename or move carries the key along, so the backer can be told where it went.
+    pub fn backing_key(path: &Path) -> Option<PathBuf> {
+        with(|m| match m.get(&norm(path)) { Some(Node::Backed { key, .. }) => Some(key.clone()), _ => None })
     }
     fn parent_is_dir(m: &BTreeMap<PathBuf, Node>, p: &Path) -> bool {
         p.parent().is_none_or(|d| matches!(m.get(d), Some(Node::Dir(_))))
@@ -655,6 +677,30 @@ mod mem {
                 Ok(bytes)
             }
             Ok(k) => load(&k),
+            Err(r) => r,
+        }
+    }
+    static HEAD_LOADER: Mutex<Option<fn(&Path, usize) -> Option<Vec<u8>>>> = Mutex::new(None);
+    /// Reads the first bytes of a backed file by its key (a picture's header), synchronously.
+    pub fn set_head_loader(f: fn(&Path, usize) -> Option<Vec<u8>>) { *HEAD_LOADER.lock().unwrap() = Some(f); }
+    /// The first `n` bytes of the file at `p`: one held, cut; one backed, through the head loader
+    /// (the whole of it through the loader when there is none), kept as it was, not read in.
+    pub fn read_head<P: AsRef<Path>>(p: P, n: usize) -> io::Result<Vec<u8>> {
+        let p = norm(p.as_ref());
+        let key = with(|m| match m.get(&p) {
+            Some(Node::File(d, _)) => { let d = d.lock().unwrap(); Err(Ok(d[..n.min(d.len())].to_vec())) }
+            Some(Node::Backed { key, .. }) => Ok(key.clone()),
+            Some(Node::Dir(_)) => Err(Err(io::Error::new(io::ErrorKind::IsADirectory, "is a directory"))),
+            None => Err(Err(not_found(&p))),
+        });
+        match key {
+            Ok(k) => {
+                let head = *HEAD_LOADER.lock().unwrap();
+                if BACKEND.lock().unwrap().is_none() && let Some(b) = head.and_then(|f| f(&k, n)) { return Ok(b) }
+                let mut b = load(&k)?;
+                b.truncate(n);
+                Ok(b)
+            }
             Err(r) => r,
         }
     }
@@ -971,6 +1017,9 @@ mod mem {
             let m = metadata(r.join("a/.assets/p.png")).unwrap();
             assert_eq!((m.len(), m.modified().unwrap()), (20, web_time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)));
             assert_eq!(read(r.join("a/.assets/p.png")).unwrap(), b"/opfs-test/a/.assets/p.png");
+            // its head, through the loader when there is no head loader, left backed
+            assert_eq!(read_head(r.join("a/.assets/p.png"), 5).unwrap(), b"/opfs");
+            assert!(backing_key(&r.join("a/.assets/p.png")).is_some());
             // Moved: still read from where it was kept, until kept here (`evict` with its length).
             rename(r.join("a/.assets/p.png"), r.join("a/.assets/q.png")).unwrap();
             assert_eq!(read(r.join("a/.assets/q.png")).unwrap(), b"/opfs-test/a/.assets/p.png");

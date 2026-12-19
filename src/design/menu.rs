@@ -374,11 +374,13 @@ fn menu_key(ev: &KeyDownEvent, rows: &Shared, handle: &FocusHandle, sub: bool, c
         "tab" => {}
         _ => {
             let Some(ch) = ev.keystroke.key_char.as_deref().filter(|c| c.chars().count() == 1 && !c.trim().is_empty()) else { return };
+            // the executor's clock: a test's simulated time, the wall's in the app
+            let now = cx.background_executor().now();
             let typed = TYPED.with(|t| {
                 let mut t = t.borrow_mut();
-                if t.1.is_none_or(|at| at.elapsed().as_millis() > TYPEAHEAD_MS) { t.0.clear(); }
+                if t.1.is_none_or(|at| now.duration_since(at).as_millis() > TYPEAHEAD_MS) { t.0.clear(); }
                 t.0.push_str(ch);
-                t.1 = Some(web_time::Instant::now());
+                t.1 = Some(now);
                 t.0.clone()
             });
             let labels: Vec<Option<&str>> = labels.iter().zip(&on).map(|(l, ok)| l.as_deref().filter(|_| *ok)).collect();
@@ -617,7 +619,8 @@ fn watch_grace(row: Bounds<Pixels>, window: &mut Window) {
         // back on the row, or there: no way to go
         if row.contains(&p) || sub.is_some_and(|s| s.contains(&p)) { end_grace(false, window, cx); return }
         let Some(sub) = sub else { return };
-        let now = web_time::Instant::now();
+        // the executor's clock, as the way's timer: a slow machine's test isn't a slow pointer
+        let now = cx.background_executor().now();
         let mine = GRACE.with(|g| g.borrow().as_ref().map(|g| (g.row == row, g.exit, g.last)));
         match mine {
             Some((true, exit, (lp, lt))) => {
@@ -836,7 +839,7 @@ impl RenderOnce for MenuItem {
                 .when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_default())
                 .when_some(id.filter(|_| scoped), |d, id| d.child(lit_fill(id, sel, open, submenu, off, fill, g.menu_row_r, row_keys)))
                 .when(!scoped && !off, |d| d.hover(move |s| s.bg(fill)).when(sel || open, |d| d.bg(fill)))
-                .when_some(ic, |d, n| d.child(if editor_icon { crate::editor_ui::icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
+                .when_some(ic, |d, n| d.child(if editor_icon { crate::design::base::editor_icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
                 .when_some(leading, |d, el| d.child(el))
                 .when(inset, |d| d.child(div().flex_none().w(px(16.))))
                 .when_some(lab, |d, s| {

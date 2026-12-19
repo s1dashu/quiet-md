@@ -9,6 +9,9 @@ pub(crate) use crate::ui::{list_header_text, row_hover, row_line};
 use crate::theme::Theme;
 use gpui::*;
 
+mod page;
+pub(crate) use page::{TrashAsk, TrashPage};
+
 pub const TRASH_MENU_W: f32 = crate::design::menu_w::SM;
 
 pub(crate) struct ListedTrash { pub(crate) lists: Vec<(String, Vec<TrashEntry>)>, pub(crate) warnings: Vec<String> }

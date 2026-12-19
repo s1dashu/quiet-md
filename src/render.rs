@@ -64,7 +64,7 @@ pub fn run(request: PathBuf) {
         crate::rich_text::math::load_fonts(cx);
         crate::font_downloads::init(cx);
         crate::board::fonts::load(cx);
-        crate::editor::image::init_pictures(cx);
+        crate::pictures::init_pictures(cx);
         crate::prefs::load();
         crate::settings::apply_appearance(req.s("theme"));
         crate::theme::set_dark(req.dark());

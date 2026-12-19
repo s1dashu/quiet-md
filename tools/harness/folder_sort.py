@@ -3,23 +3,23 @@
 Build with --release --features devtools, then run this file. One temporary library
 (lib: folder Alpha with folder Sub inside and pages Apple/Banana/Cherry and
 Kiwi/Lemon, folder Beta with Mango/Avocado, pages Delta/Echo at the top) gets the
-global Title·descending; Alpha then gets Title·ascending for itself from its row's
+global Title·descending (folders first, the default); Alpha then gets Title·ascending for itself from its row's
 right-click menu (排序 › Title), and follows the global again from its page's 显示 menu
-(仅此文件夹 › Follow global) and from the row's menu. The sidebar's rows are read back from
+(Same as the folder above) and from the row's menu. The sidebar's rows are read back from
 the `row` step's list (the last step asks for a row that is not there, so the run
 ends with exit code 3), and the library's settings.json is read on disk:
 
   set        Alpha's row menu: Sort › Title — Alpha and Sub ascending, everything
              else descending; folder_sorts keeps {alpha: title/asc} beside the global
   restart    a second run on the same library: the same rows, from the settings alone
-  follow     显示 › This folder only › Follow global removes the entry: every folder
+  follow     显示 › Same as the folder above removes the entry: every folder
              descending again
   menu-set   Sort › Title again: the setting is saved
   menu-clear Sort › Follow global: the entry is gone
   shots      (SHOTS_DIR set) both menus with the submenu open, light and dark
 
-Every scenario opens Beta, Alpha and Sub first, so which folders a run restores
-expanded cannot change the rows. Screenshots are left in the printed folder. On
+Every run starts from a new window's tree (lib unfolded, its folders folded) and
+opens Beta, Alpha and Sub, so what the last run left open cannot change the rows. Screenshots are left in the printed folder. On
 Windows the scripted pointer steps need a devtools build with mouse events (this
 feature's verification used a temporary local driver patch, not committed); macOS
 builds synthesize them natively.
@@ -38,7 +38,9 @@ repo = here.parent.parent
 work = scratch_dir("quiet-folder-sort-")
 PREFS = lambda look="light": json.dumps({"appearance": look, "english": True, "language": "en", "seen_version": "9.9.9", "auto_update": False, "quick_hotkey": False})
 PROBE = "row __rows__\n"
-# Beta, Alpha and Sub opened: all three expanded, whatever the last run left open.
+# Every run starts with the tree as a new window has it (`run` drops what the last one left open): lib
+# unfolded, its folders folded. A click on a folder's row flips its fold (`folder_click`, #470), so each
+# scenario clicks Beta, Alpha and Sub an odd number of times. Beta, Alpha and Sub opened, all three unfolded:
 OPEN_ALL = "row Beta\nwait 600\nrow Alpha\nwait 700\nrow Sub\nwait 700\n"
 
 
@@ -67,6 +69,12 @@ def run(name, script):
     out = work / name
     out.mkdir()
     (work / "home").mkdir(exist_ok=True)
+    kept = settings()
+    if kept:
+        kept.pop("tabs", None)
+        tree = kept.get("sidebar_tree", {})
+        tree["expanded"] = [k for k in tree.get("expanded", []) if k.startswith("top:")]
+        (work / "lib" / ".quiet" / "settings.json").write_text(json.dumps(kept))
     s = work / f"{name}.txt"
     s.write_text("resize 1300 850\nwait 400\nmove 700 500\nwait 1500\n" + script + PROBE, encoding="utf-8")
     exe = os.environ.get("FDL_BIN") or str(repo / "target" / "release" / ("quiet_md.exe" if os.name == "nt" else "quiet_md"))
@@ -85,18 +93,20 @@ def settings():
 
 
 def expected(ascending_in_alpha):
+    """Folders first (on by default, a folder's own sort keeps the global's)."""
     if ascending_in_alpha:
-        return ["lib", "Echo", "Delta", "Beta", "Mango", "Avocado", "Alpha", "Apple", "Banana", "Cherry", "Sub", "Kiwi", "Lemon"]
-    return ["lib", "Echo", "Delta", "Beta", "Mango", "Avocado", "Alpha", "Sub", "Lemon", "Kiwi", "Cherry", "Banana", "Apple"]
+        return ["lib", "Beta", "Mango", "Avocado", "Alpha", "Sub", "Kiwi", "Lemon", "Apple", "Banana", "Cherry", "Echo", "Delta"]
+    return ["lib", "Beta", "Mango", "Avocado", "Alpha", "Sub", "Lemon", "Kiwi", "Cherry", "Banana", "Apple", "Echo", "Delta"]
 
 
 def case_set():
-    script = ("row Alpha\nwait 900\n"
-              # global: Title picked twice (the second pick flips 降序)
-              "anchor page-view\nwait 400\nrow Title\nwait 500\n"
-              "anchor page-view\nwait 400\nrow Title\nwait 500\n"
+    script = (# global, from the top-level folder's page (a folder's page sets its own): Title, then Descending.
+              # Menus stay open after a pick: Esc shuts them. A click on lib's heading opens its page and folds
+              # it; a second, on its page, unfolds it again.
+              "row lib\nwait 900\nanchor page-view\nwait 400\nrow Title\nwait 500\nrow Descending\nwait 500\nkey escape\nwait 300\n"
+              "row lib\nwait 600\nrow Alpha\nwait 900\n"
               # Alpha alone: Sort › Title (first pick: 升序)
-              "rrow Alpha\nwait 600\nhoverrow Sort\nwait 500\nrow Title\nwait 600\n"
+              "rrow Alpha\nwait 600\nhoverrow Sort\nwait 500\nrow Title\nwait 600\nkey escape\nwait 300\nkey escape\nwait 300\n"
               "shot 01-alpha-page\nrow Sub\nwait 800\nshot 02-sub-page\nrow Beta\nwait 800\nshot 03-beta-page\n")
     rows, _ = run("set", script)
     assert rows == expected(True), rows
@@ -108,29 +118,29 @@ def case_set():
 
 
 def case_restart(alpha):
-    script = "row Alpha\nwait 900\nshot 10-alpha-restart\nrow Sub\nwait 800\nshot 11-sub-restart\n" + OPEN_ALL
+    script = "row Alpha\nwait 900\nshot 10-alpha-restart\nrow Sub\nwait 800\nshot 11-sub-restart\nrow Beta\nwait 600\n"
     rows, _ = run("restart", script)
     assert rows == expected(True), rows
     assert list(settings().get("folder_sorts", {})) == [alpha], f"the folder id stays {alpha}: {settings()}"
 
 
 def case_follow():
-    script = ("row Alpha\nwait 900\nanchor page-view\nwait 400\nhoverrow This folder only\nwait 500\nrow Follow global\nwait 600\n"
-              "shot 20-alpha-follow\nrow Sub\nwait 800\nshot 21-sub-follow\n" + OPEN_ALL)
+    script = ("row Alpha\nwait 900\nanchor page-view\nwait 400\nrow Same as the folder above\nwait 600\nkey escape\nwait 300\nkey escape\nwait 300\n"
+              "shot 20-alpha-follow\nrow Sub\nwait 800\nshot 21-sub-follow\nrow Beta\nwait 600\n")
     rows, _ = run("follow", script)
     assert rows == expected(False), rows
     assert "folder_sorts" not in settings(), settings()
 
 
 def case_menu_set(alpha):
-    script = "rrow Alpha\nwait 600\nhoverrow Sort\nwait 500\nshot 30-alpha-menu\nrow Title\nwait 700\n" + OPEN_ALL
+    script = "rrow Alpha\nwait 600\nhoverrow Sort\nwait 500\nshot 30-alpha-menu\nrow Title\nwait 700\nkey escape\nwait 300\nkey escape\nwait 300\n" + OPEN_ALL
     rows, _ = run("menu-set", script)
     assert rows == expected(True), rows
     assert settings().get("folder_sorts") == {alpha: {"sort": "title", "dir": "asc"}}, settings()
 
 
 def case_menu_clear():
-    script = "rrow Alpha\nwait 600\nhoverrow Sort\nwait 500\nshot 40-alpha-menu-again\nrow Follow global\nwait 700\nrow Alpha\nwait 800\n" + OPEN_ALL
+    script = "rrow Alpha\nwait 600\nhoverrow Sort\nwait 500\nshot 40-alpha-menu-again\nrow Follow global\nwait 700\nkey escape\nwait 300\nkey escape\nwait 300\n" + OPEN_ALL
     rows, _ = run("menu-clear", script)
     assert rows == expected(False), rows
     assert "folder_sorts" not in settings(), settings()
@@ -142,11 +152,12 @@ def case_shots(dest):
     for look in ["light", "dark"]:
         (work / "lib" / ".quiet" / "preferences.json").write_text(PREFS(look))
         # set once: picking Title again would flip it
-        first = "rrow Alpha\nwait 600\nhoverrow Sort\nwait 500\nrow Title\nwait 600\n" if look == "light" else ""
+        first = "rrow Alpha\nwait 600\nhoverrow Sort\nwait 500\nrow Title\nwait 600\nkey escape\nwait 300\nkey escape\nwait 300\n" if look == "light" else ""
         script = (first + OPEN_ALL +
                   "rrow Alpha\nwait 600\nhoverrow Sort\nwait 600\nshot row-menu\nkey escape\nwait 300\nkey escape\nwait 300\n"
-                  "row Alpha\nwait 900\nanchor page-view\nwait 400\nhoverrow This folder only\nwait 600\nshot view-menu\nkey escape\nwait 300\nkey escape\nwait 300\n"
-                  "row Sub\nwait 900\nshot sub-inherits\n")
+                  "row Alpha\nwait 900\nanchor page-view\nwait 600\nshot view-menu\nkey escape\nwait 300\nkey escape\nwait 300\n"
+                  # Alpha opened (folding it) and opened again on its page (unfolding it); Sub the same
+                  "row Alpha\nwait 600\nrow Sub\nwait 600\nrow Sub\nwait 900\nshot sub-inherits\n")
         rows, out = run(f"shots-{look}", script)
         assert rows == expected(True), rows
         for png in out.glob("*.png"):

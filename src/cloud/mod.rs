@@ -60,10 +60,7 @@ pub enum E2eeAct {
     Recover(String),
 }
 
-/// Which side a conflict bar's button keeps.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum Keep { Mine, Theirs, Both }
+pub use crate::editor::conflict_bar::Keep;
 
 pub struct Cloud {
     status: CloudStatus,
@@ -81,15 +78,100 @@ pub struct Cloud {
     /// were found from (asked again only when that changes).
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     pairs: (String, std::collections::BTreeMap<String, String>),
+    /// The sidebar's explanation open: in which window, for which top-level folder, hung where.
+    pop: Option<(gpui::AnyWindowHandle, String, gpui::Point<gpui::Pixels>)>,
 }
 
 impl Global for Cloud {}
+
+/// What sync asks of the windows, which it doesn't hold: the window's side does it
+/// (`app::cloud::answer`, given at the start). Each answers whether a window took it.
+// some from the desktop's sync alone, some from the web client's
+#[allow(dead_code)]
+pub enum Ask {
+    /// Whether a window is open to show things in.
+    Open,
+    /// Said in the front window.
+    Toast(crate::design::Toast),
+    /// Every window saves what it holds; `in_use`: sync is about to look at the files, and a
+    /// 数据库 cell being typed in stays open.
+    Flush { in_use: bool },
+    /// A phone's folder that left the cloud leaves the sidebar.
+    DropRemoved(String),
+    /// A library downloaded into this folder goes in the sidebar, as one picked in 添加文件夹.
+    AddDownload(PathBuf),
+    /// Folder `key` took the name `name` (a twin put away for it).
+    RenameTop { key: String, name: String },
+    /// Every window lists folder `key` again where it now is.
+    TopRenamed(String),
+    /// 设置 › 同步 in front.
+    OpenSync,
+    /// The web client's session ended with these files not synced: clear them, or not.
+    ClearBrowser(Vec<String>),
+    /// The first download is listed: every window takes it.
+    Loaded(crate::shared_store::Rows),
+    /// The folder made opens.
+    OpenFolder(String),
+    /// Asked of this window rather than the one in front (`ui::act`), once what is under way there is done.
+    In(gpui::AnyWindowHandle, Box<Ask>),
+    /// Something was picked in sync's interface: the row's menu it came from goes, and the window is drawn again.
+    Acted,
+    /// 用邮箱登录 (`link`: 添加邮箱), its dialog.
+    SignInEmail { link: bool },
+    /// 输入恢复码, its dialog.
+    RecoverWords,
+    /// A confirm over the window.
+    Confirm(Confirm),
+    /// 设置 › 同步 (`open`: brought in front, else as it is) on page `sub`, at its top; 云端空间 counts its
+    /// space as it opens, and what this device has unused.
+    ShowSync { open: bool, sub: Option<ui::page::Sub> },
+    /// 设置 › 关于, after an update was asked for.
+    Update,
+    /// A ⋯ menu of 设置 › 同步 hung at `at` (toggled by `id`): its rows' acts, the last red when `danger`.
+    Menu { id: gpui::SharedString, at: gpui::Bounds<gpui::Pixels>, items: Vec<(String, ui::Act)>, danger: bool },
+    /// The file at `path` in top-level folder `key` opens (its row of that folder's).
+    OpenFile { key: String, path: String },
+    /// That file opens with its conflict bars up, the first in view.
+    OpenConflict { key: String, path: String },
+    /// A conflict was settled: the open page's bars are read again.
+    Settled,
+    /// 镜像 of folder `key`, its form.
+    Mirror(String),
+    /// 检查未使用资源 of the folder at this path.
+    CheckUnused(PathBuf),
+}
+
+/// What sync's interface asks the person to confirm (`Ask::Confirm`).
+#[derive(Clone, Debug)]
+pub enum Confirm {
+    /// A 云端空间 confirm.
+    Space(ui::space::Ask),
+    /// 删除账号 of this address.
+    DeleteAccount(String),
+    /// 从云端删除 folder `key` named `name`.
+    RemoveFromCloud(String, String),
+    /// 从这台电脑移除 folder `key` named `name`.
+    RemoveHere(String, String),
+    /// 更换密钥 of one's own server.
+    RotateKey,
+    /// 清空回收站 of folder `key` named `name`.
+    EmptyTrashOf(String, String),
+}
+static ANSWER: std::sync::OnceLock<fn(Ask, &mut App) -> bool> = std::sync::OnceLock::new();
+/// What follows a folder's finished sync (`mirror_settings::synced`: its mirror pushed), given at
+/// the start.
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+pub static SYNCED: std::sync::OnceLock<fn(&str, &mut App)> = std::sync::OnceLock::new();
+/// The window's side, given once at the start.
+pub fn on_ask(answer: fn(Ask, &mut App) -> bool) { let _ = ANSWER.set(answer); }
+/// `a` done by the windows: false with none open (or nobody answering, as in a test).
+pub fn ask(a: Ask, cx: &mut App) -> bool { ANSWER.get().is_some_and(|f| f(a, cx)) }
 
 pub fn init(cx: &mut App) {
     let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
     let off = cfg!(target_family = "wasm") && !crate::platform::web_client();
-    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), conflicted: Default::default(), off, view: Default::default(), pairs: Default::default() });
+    cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), conflicted: Default::default(), off, view: Default::default(), pairs: Default::default(), pop: None });
     if fake.is_none() && !off { backend::init(cx) }
 }
 
@@ -138,6 +220,9 @@ impl Cloud {
     /// 设置 › 同步's page and folds (`ui::page::View`).
     pub fn view(cx: &App) -> ui::page::View { cx.global::<Cloud>().view }
     pub fn set_view(cx: &mut App, f: impl FnOnce(&mut ui::page::View)) { cx.update_global::<Cloud, _>(|c, _| f(&mut c.view)) }
+    /// The sidebar's explanation open (`ui::sidebar`): its window, folder and place.
+    pub fn pop(cx: &App) -> Option<&(gpui::AnyWindowHandle, String, gpui::Point<gpui::Pixels>)> { cx.try_global::<Cloud>()?.pop.as_ref() }
+    pub fn set_pop(pop: Option<(gpui::AnyWindowHandle, String, gpui::Point<gpui::Pixels>)>, cx: &mut App) { if cx.has_global::<Cloud>() { cx.update_global::<Cloud, _>(|c, _| c.pop = pop) } }
 
     /// The folder's sync, if sync is on for it.
     pub fn folder<'a>(key: &str, cx: &'a App) -> Option<&'a FolderSync> { Self::status(cx).folders.iter().find(|f| f.key == key && f.library.is_some()) }

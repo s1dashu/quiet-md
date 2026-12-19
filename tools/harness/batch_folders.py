@@ -67,8 +67,8 @@ def names(d):
     return sorted(p.name for p in d.iterdir() if not p.name.startswith("."))
 
 
-# Into a folder page, shown as `view`, and into 批量管理.
-OPEN = "row Project\nwait 800\nanchor page-view\nwait 300\nrow {view}\nwait 500\nanchor tb-more\nwait 300\nrow Manage\nwait 400\n"
+# Into a folder page, shown as `view`, and into 批量管理 (the 显示 menu stays open after a pick: Esc shuts it).
+OPEN = "row Project\nwait 800\nanchor page-view\nwait 300\nrow {view}\nwait 500\nkey escape\nwait 300\nanchor tb-more\nwait 300\nrow Manage\nwait 400\n"
 
 
 def grid():
@@ -135,18 +135,24 @@ def sidebar_copy():
 
 # A folder emptied here stays (docs/FORMAT.md, What a folder shows): `hoverrow` and `moveat`
 # end the run with exit code 3 when the row or the list row is not there.
-SEE_OTHER = "row Project\nwait 800\nshowing Project\nanchor page-view\nwait 300\nrow List\nwait 500\nmoveat list:Other\nwait 300\nhoverrow Other\nwait 300\nshot emptied\n"
+# Every click on a folder's row flips its fold (`folder_click`, #470): Project's row is clicked twice, its
+# page opened and the folder unfolded again. Relaunched, the window opens on Project's page as it was left.
+SEE_OTHER = "showing Project\nanchor page-view\nwait 300\nrow List\nwait 500\nkey escape\nwait 300\nmoveat list:Other\nwait 300\nhoverrow Other\nwait 300\nshot emptied\n"
 
 
 def emptied():
-    script = ("row Project\nwait 600\nrow Other\nwait 800\nshowing Other\nanchor page-view\nwait 300\nrow List\nwait 500\nanchor tb-more\nwait 300\nrow Manage\nwait 400\n"
-              "anchor list:Keep\nwait 300\nanchor page-batch-move\nwait 600\ntype Project\nwait 400\nanchor move:Project\nwait 300\nanchor move-ok\nwait 2500\nshot moved\nkey escape\nwait 300\n" + SEE_OTHER)
+    script = ("row Project\nwait 600\nrow Other\nwait 800\nshowing Other\nanchor page-view\nwait 300\nrow List\nwait 500\nkey escape\nwait 300\nanchor tb-more\nwait 300\nrow Manage\nwait 400\n"
+              "anchor list:Keep\nwait 300\nanchor page-batch-move\nwait 600\ntype Project\nwait 400\nanchor move:Project\nwait 300\nanchor move-ok\nwait 2500\nshot moved\nkey escape\nwait 300\nrow Project\nwait 600\nrow Project\nwait 800\n" + SEE_OTHER)
     lib, log = run("emptied", script)
     assert (lib / "Project" / "Keep.xml").is_file() and (lib / "Project" / "Other").is_dir(), names(lib / "Project")
     assert names(lib / "Project" / "Other") == [], names(lib / "Project" / "Other")
     # Opened again: still there.
     out = work / "emptied-again"
-    (work / "emptied-again.txt").write_text("resize 1300 850\nwait 300\nmove 700 500\nwait 1200\n" + SEE_OTHER)
+    # run.py copies the library to a new place, and a top-level folder is keyed by its place on disk: here its
+    # heading comes back folded (Project stays unfolded under it; in place it would come back as left,
+    # top_fold_kept.py). A click unfolds it and opens lib's page, in the list it was left in, whose Project row opens Project's
+    (work / "emptied-again.txt").write_text("resize 1300 850\nwait 300\nmove 700 500\nwait 1200\nrow lib\nwait 600\nhoverrow Other\nwait 300\n"
+                                            "anchor list:Project\nwait 800\n" + SEE_OTHER)
     r = subprocess.run([sys.executable, str(here / "run.py"), str(work / "emptied-again.txt"), str(lib), str(out)], env=dict(os.environ, FDL_NOBLINK="1"), timeout=180)
     assert r.returncode == 0, (out / "log").read_text(errors="replace")[-800:]
 

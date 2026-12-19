@@ -15,6 +15,7 @@ Maintain the code, bundled guides, documentation and assets in this repository. 
 
 - **Do not run rustfmt.** Match the deliberately compact style and comment density of the surrounding code.
 - **The document engine lives in `crates/core` (`fdl_core`) and is independent of GPUI.** Keep the model, format, editing engine, library, import and Markdown export there. Core modules may reference only other core modules within the workspace. UI code belongs in the root crate. See docs/ARCHITECTURE.md.
+- **Features don't reach into the window.** `Workspace` (`app.rs`, its parts in `src/app/`) is the shell's: new code outside the shell never writes `impl Workspace` or names `app::Workspace`. A feature sends the shell a command or an event, or takes a hook the shell sets at the start; `tools/dsm/dsm.py --check` counts any that do (`workspace_outside_shell`). See docs/ARCHITECTURE.md, Layering.
 - **Change document structure through `editor::Core`.** Call `checkpoint`, invoke the Core method, then call `Editor::changed()`. Add each new structural operation to the random choices in `step` in `fuzz_tests.rs`.
 - Only blocks for which `BlockKind::nests()` is true and containers (quotes, callouts, column groups and columns) can have children. Code blocks contain neither styles nor inline objects.
 - **Keep DocxXML output stable.** After reader or writer changes, `crates/core/tests/fixtures/all-blocks.xml` must still round-trip byte for byte. Add the canonical representation of each new block type to this fixture.

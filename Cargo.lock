@@ -1985,6 +1985,7 @@ dependencies = [
  "sha1_smol",
  "sha2 0.10.9",
  "sha3",
+ "sqlite-wasm-rs",
  "tungstenite 0.29.0",
  "unicode-normalization",
  "unicode-segmentation",
@@ -7241,7 +7242,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
 dependencies = [
  "cc",
+ "js-sys",
  "rsqlite-vfs",
+ "wasm-bindgen",
 ]
 
 [[package]]

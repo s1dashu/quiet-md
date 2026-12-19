@@ -576,7 +576,7 @@ impl Editor {
         let y = if below + h > vh - 8. { f32::from(a.top()) - 4. - h } else { below };
         let col = col.child(crate::design::scroll::bar(key, &handle, crate::design::geo().menu_r));
         let list = super::countdown::list_box(("rm-list-box", ix)).w(px(w)).child(col).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        vec![deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(a.left(), px(y))).child(list)).with_priority(3).into_any_element()]
+        vec![deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(a.left(), px(y))).child(list)).with_priority(crate::design::layer::DIALOG).into_any_element()]
     }
 }
 

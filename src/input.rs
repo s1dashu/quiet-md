@@ -674,7 +674,7 @@ impl TextField {
                 cx.listener(move |f: &mut TextField, _: &MouseDownEvent, window, cx| { cx.stop_propagation(); f.menu_act(it, window, cx) }),
             ));
         }
-        Some(deferred(anchored().position(point(b.left(), b.top() - px(14.))).anchor(Anchor::BottomLeft).snap_to_window_with_margin(crate::design::menu::margin()).child(tb)).with_priority(2).into_any_element())
+        Some(deferred(anchored().position(point(b.left(), b.top() - px(14.))).anchor(Anchor::BottomLeft).snap_to_window_with_margin(crate::design::menu::margin()).child(tb)).with_priority(crate::design::layer::MENU).into_any_element())
     }
 
     fn on_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -962,7 +962,7 @@ impl Render for TextField {
 fn line_rtl_at(text: &str, offset: usize) -> bool {
     let o = offset.min(text.len());
     let start = text[..o].rfind('\n').map_or(0, |i| i + 1);
-    crate::rich_text::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
+    crate::bidi::rtl_line(text[start..].split('\n').next().unwrap_or(""))
 }
 
 /// Where ⌥⌫ (back) or ⌥⌦ (forward) from `cursor` deletes to.
@@ -990,6 +990,7 @@ thread_local! {
 }
 
 /// Whether `e` has the keyboard.
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn typing(e: &Entity<TextField>, window: &Window, cx: &App) -> bool { MIRROR.with(|m| m.get()).is_none() && e.read(cx).is_focused(window) }
 /// The text input `e` in `base` (a `Field` or `Textarea`): clicking the box types in it.
 pub(crate) fn text_in<B: ParentElement + InteractiveElement + Styled>(e: &Entity<TextField>, base: B, cx: &App) -> B {

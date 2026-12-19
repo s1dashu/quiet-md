@@ -9,7 +9,7 @@
 
 mod av;
 mod markdown;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 mod table;
 pub mod zip;
 #[cfg(test)]
@@ -298,9 +298,9 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
     let files: Vec<Option<PathBuf>> = lib.iter().map(|id| store.file_path(id)).collect();
     let mut assets = Assets::new(crate::library_paths::assets_in(store.top_dir()));
     // The databases as 数据表, before the pages that show them.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
     let tables = if dbs.data_tables() { data_tables(store, src, &docs, &index, &lib, &files, &report.folders.clone(), labels, &mut assets, &mut report) } else { HashMap::new() };
-    #[cfg(target_family = "wasm")]
+    #[cfg(all(target_family = "wasm", not(feature = "web-sqlite")))]
     let tables = HashMap::new();
     for i in 0..docs.len() {
         if lib[i].is_empty() { continue }
@@ -315,17 +315,17 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
     Ok(report)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 use table::Placed;
 /// Where a database went (none without 数据表).
-#[cfg(target_family = "wasm")]
+#[cfg(all(target_family = "wasm", not(feature = "web-sqlite")))]
 #[derive(Clone, Debug, Default)]
 struct Placed { table: String, views: HashMap<String, String>, current: String }
 
 /// The databases the pages show (and those they relate to) as 数据表 files: a
 /// file per group of related databases, in the notebook folder of the first
 /// page showing one. A file that cannot be made leaves its databases to `dbs`.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(not(target_family = "wasm"), feature = "web-sqlite"))]
 #[allow(clippy::too_many_arguments)]
 fn data_tables(store: &mut Store, src: &Source, docs: &[Doc], index: &HashMap<String, (usize, Target)>, lib: &[String], files: &[Option<PathBuf>],
     folders: &[String], labels: &Labels, assets: &mut Assets, report: &mut Report) -> HashMap<String, (String, Placed)> {

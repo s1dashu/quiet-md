@@ -505,24 +505,22 @@ pub fn pump(cx: &mut App) {
     tidy_devices(cx);
     open_made(cx);
     // Opened to Settings › Sync (`/?settings=sync`): once there is a window to open it in.
-    if !SETTINGS_ASKED.get() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
+    if !SETTINGS_ASKED.get() && super::ask(super::Ask::Open, cx) {
         SETTINGS_ASKED.set(true);
         // Back from adding a way to sign in (the worker's `/auth/{google,apple}?link=1`): what came of it.
         let linked = query("linked").map(|p| (crate::design::ToastTone::Success, super::ui::page::added_text(&p)))
             .or_else(|| query("link_error").filter(|e| e != "cancelled").map(|e| (crate::design::ToastTone::Error, super::ui::page::link_error_text(&e))));
-        if take_settings_wanted() { let _ = h.update(cx, |ws, _, cx| ws.open_settings(crate::settings::Page::Sync, cx)); }
-        if let Some((kind, text)) = linked { let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(kind, text), cx)); }
+        if take_settings_wanted() { super::ask(super::Ask::OpenSync, cx); }
+        if let Some((kind, text)) = linked { super::ask(super::Ask::Toast(crate::design::Toast::new(kind, text)), cx); }
         if take_query(SIGNED_OUT_ELSEWHERE) {
-            let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::l10n::tr("这个浏览器已在别处退出登录", "This browser was signed out elsewhere"))
-                .description(crate::l10n::tr("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Its copies here are cleared; your folders are still in the cloud. Sign in again to pick up where you left off.")), cx));
+            super::ask(super::Ask::Toast(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::l10n::tr("这个浏览器已在别处退出登录", "This browser was signed out elsewhere"))
+                .description(crate::l10n::tr("这里的副本已清除，云端的文件夹都还在。重新登录就能接着用。", "Its copies here are cleared; your folders are still in the cloud. Sign in again to pick up where you left off."))), cx);
         }
     }
     // The session ended with unsynced files here: sign in again, download them, or clear (src/trash.rs).
     if let Some(files) = PAGE.with(|p| p.borrow_mut().stale.take()) {
         let shown: Vec<String> = files.iter().map(|f| f.trim_start_matches(CLOUD_ROOT).trim_start_matches(LOCAL_ROOT).trim_start_matches('/').to_string()).collect();
-        if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-            let _ = h.update(cx, |ws, _, cx| { ws.confirm = Some(crate::app::Confirm::ClearBrowser(shown)); cx.notify() });
-        }
+        super::ask(super::Ask::ClearBrowser(shown), cx);
     }
     let (arrived, changed) = PAGE.with(|p| { let mut p = p.borrow_mut(); (std::mem::take(&mut p.arrived), std::mem::take(&mut p.status_changed)) });
     if changed { rebuild(cx) }
@@ -541,10 +539,7 @@ pub fn pump(cx: &mut App) {
         PAGE.with(|p| { let mut p = p.borrow_mut(); p.waiting_fetch = false; p.loading = false; });
         let entries = cx.global::<crate::shared_store::SharedStore>().clone().list();
         if layer { crate::loading::end_remote(cx) }
-        for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
-            let entries = entries.clone();
-            let _ = h.update(cx, |ws, window, cx| ws.loaded(entries, window, cx));
-        }
+        super::ask(super::Ask::Loaded(entries), cx);
     }
     if arrived { cx.refresh_windows() }
 }
@@ -847,9 +842,7 @@ pub fn refresh_account() {
         let (s, d, x, me) = futures::join!(call("GET", "/v1/sessions", None), call("GET", "/v1/libraries?deleted=1", None), call("GET", "/v1/me/export", None), call("GET", about, None));
         PAGE.with(|p| {
             let mut p = p.borrow_mut();
-            if let Some(srv) = p.server.as_mut() {
-                if let Some(st) = me.as_ref().ok().and_then(|v| serde_json::from_value::<api::Status>(v.clone()).ok()) { srv.info = st.server }
-            }
+            if let Some(srv) = p.server.as_mut() && let Some(st) = me.as_ref().ok().and_then(|v| serde_json::from_value::<api::Status>(v.clone()).ok()) { srv.info = st.server }
             if p.server.is_none() && let Some(me) = me.ok().and_then(|v| serde_json::from_value::<api::Me>(v).ok()) { p.sign_ins = me.sign_ins }
             if let Some(s) = s.ok().and_then(|v| serde_json::from_value::<api::Sessions>(v).ok()) { p.devices = s.sessions }
             if let Some(d) = d.ok().and_then(|v| serde_json::from_value::<api::DeletedLibraries>(v).ok()) { p.deleted = d.libraries }
@@ -1072,14 +1065,14 @@ fn made_failed() -> String { crate::l10n::tr("新建文件夹失败", "Couldn’
 
 /// The folder `new_folder` made opens once the sidebar has it; a failure (of that, or of another action here) is said.
 fn open_made(cx: &mut App) {
-    let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { return };
+    if !super::ask(super::Ask::Open, cx) { return }
     if let Some((title, e)) = MAKE_FAILED.with(|f| f.borrow_mut().take()) {
-        let _ = h.update(cx, |ws, _, cx| ws.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Error, title).description(e), cx));
+        super::ask(super::Ask::Toast(crate::design::Toast::new(crate::ui::ToastKind::Error, title).description(e)), cx);
     }
     let Some(key) = WANT_OPEN.with(|w| w.borrow().clone()) else { return };
     if !cx.global::<crate::shared_store::SharedStore>().shown_tops().iter().any(|t| t.0 == key) { return }
     WANT_OPEN.with(|w| w.borrow_mut().take());
-    let _ = h.update(cx, |ws, window, cx| { ws.open_folder(&crate::shared_store::top_row(&key), window, cx); });
+    super::ask(super::Ask::OpenFolder(key), cx);
 }
 
 /// A library from the cloud opens in this browser (no place to pick: it lives here).
@@ -1121,7 +1114,7 @@ fn follow_renames(cx: &mut App) {
         let store = cx.global::<crate::shared_store::SharedStore>().clone();
         if store.top_path(&key).is_none_or(|p| p == to) { continue }
         store.moved_elsewhere(&key, &to);
-        for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) { let _ = h.update(cx, |w, _, cx| w.top_renamed(&key, cx)); }
+        super::ask(super::Ask::TopRenamed(key), cx);
     }
 }
 /// The web client's worker pushes on its own clock.
@@ -1148,11 +1141,7 @@ pub fn resolve(record: &Path, keep: Keep, cx: &mut App) -> anyhow::Result<()> {
 }
 
 /// Every window saves what it holds (the pick applies to what is written).
-fn flush_windows(cx: &mut App) {
-    for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
-        let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { w.flush(cx); });
-    }
-}
+fn flush_windows(cx: &mut App) { super::ask(super::Ask::Flush { in_use: false }, cx); }
 
 /// Asks the worker; the answer is its `value`.
 fn request(op: &str, args: &[&str]) -> oneshot::Receiver<Result<JsValue, String>> {

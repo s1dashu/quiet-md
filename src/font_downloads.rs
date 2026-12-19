@@ -138,7 +138,10 @@ thread_local! {
 }
 
 /// Lets `want` report back to the app (main thread, at launch).
-pub fn init(cx: &gpui::App) { APP.with(|a| *a.borrow_mut() = Some(cx.to_async())); }
+pub fn init(cx: &gpui::App) {
+    APP.with(|a| *a.borrow_mut() = Some(cx.to_async()));
+    crate::fonts::set_loading(|family| by_family(family).is_some_and(|e| !registered(&e.id)));
+}
 
 fn override_url() -> Option<&'static str> {
     static U: OnceLock<Option<String>> = OnceLock::new();

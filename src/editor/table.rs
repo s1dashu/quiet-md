@@ -513,7 +513,7 @@ impl Editor {
             Some(Drag::Fill { .. }) => layer(CursorStyle::Crosshair),
             _ => return None,
         };
-        Some(deferred(el).with_priority(4).into_any_element())
+        Some(deferred(el).with_priority(crate::design::layer::LIFT).into_any_element())
     }
 
     fn table_insert_at(&mut self, table: BlockId, cols: bool, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -552,10 +552,10 @@ fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -
                 .child(crate::design::Popover::new("table-fill-menu").occlude().w(px(crate::design::menu_w::SM)).py(px(4.))
                     .on_mouse_down_out(cx.listener(|e, _, _, cx| { if let Some(f) = &mut e.tables.filled { f.menu = false; } cx.notify(); }))
                     .child(item("table-fill-copy", "copy", "复制单元格", Fill::Copy))
-                    .child(item("table-fill-series", "list-ordered", "填充序列", Fill::Series)))).with_priority(6)))
+                    .child(item("table-fill-series", "list-ordered", "填充序列", Fill::Series)))).with_priority(crate::design::layer::PAGE_MENU)))
     });
     // over the cells after this one, which paint later; under the page's toolbars and menus (priority 1 up, #753)
-    deferred(div().absolute().inset_0().child(knob).children(opts)).with_priority(0).into_any_element()
+    deferred(div().absolute().inset_0().child(knob).children(opts)).with_priority(crate::design::layer::GROUND).into_any_element()
 }
 
 /// Places a child of a row-bar segment `top` px below its top edge, or, for
@@ -735,7 +735,7 @@ impl R<'_> {
         let caret_in = !ed.core.in_block_mode() && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|c| c.0 == id);
         // The whole table selected as a block (or inside a text range).
         let whole = self.selected.contains(&id)
-            || (!ed.core.in_block_mode() && !ed.core.sel.is_collapsed() && ed.core.atomic_selected(id, &self.units));
+            || (!ed.core.in_block_mode() && !ed.core.sel.is_collapsed() && ed.core.atomic_selected_by(id, || self.units()));
         let active = !ed.read_only && (whole || (self.focused && caret_in) || sel.is_some() || busy || insert.is_some() || (ed.hover == Some(id) && !ed.dragging));
         let key = |kind: u64, i: usize| id.0.wrapping_mul(1 << 24).wrapping_add(kind * (1 << 20) + i as u64);
         let x_of = |c: usize| widths[..c].iter().sum::<f32>();

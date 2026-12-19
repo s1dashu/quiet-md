@@ -288,13 +288,22 @@ fn make(v: &mut TableView, h: &Place, cell: CellId, title: &str, cx: &mut Contex
     Some(id)
 }
 
+/// What a note asks of the windows (`app::note_host`, given at the start): the editors of the
+/// windows' pages showing a document, and a change to one followed in them.
+pub struct Host {
+    pub showing: fn(&str, &mut App) -> Vec<Entity<Editor>>,
+    pub mirror: fn(&str, &fdl_core::editor::core::Core, &mut App),
+}
+pub static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
+fn showing(id: &str, cx: &mut App) -> Vec<Entity<Editor>> { HOST.get().map(|h| (h.showing)(id, cx)).unwrap_or_default() }
+
 /// Show document `id` in 记录详情 as `cell`'s note.
 fn show(v: &mut TableView, cell: CellId, id: &str, window: &mut Window, cx: &mut Context<TableView>) {
     if v.notes.open.as_ref().is_some_and(|o| o.cell == cell && o.id == id) { return; }
     close(v, cx);
     let Some(store) = store(cx) else { return };
     // Open elsewhere already (a window's page, another 记录详情): its live state, its save baseline (#488).
-    let peer = crate::app::Workspace::showing(id, cx).into_iter().map(|(_, e)| e).chain(editors(id, None)).next();
+    let peer = showing(id, cx).into_iter().chain(editors(id, None)).next();
     let doc = match store.load_for_edit(id, peer.is_some()) {
         Ok(d) => d,
         Err(e) => { log::error!("笔记打不开 {id}: {e:#}"); return; }
@@ -325,7 +334,7 @@ fn changed(v: &mut TableView, cx: &mut Context<TableView>) {
     o.dirty = true;
     // The windows and other 记录详情 showing it follow at once.
     let (id, core) = (o.id.clone(), o.editor.read(cx).core.clone());
-    crate::app::Workspace::mirror_note(&id, &core, cx);
+    if let Some(host) = HOST.get() { (host.mirror)(&id, &core, cx) }
     for e in editors(&id, Some(&o.editor)) { e.update(cx, |e, cx| e.receive_document(&core, cx)); }
     o.save = Some(cx.spawn(async move |this, cx| {
         cx.background_executor().timer(Duration::from_millis(800)).await;
@@ -373,7 +382,7 @@ pub(crate) fn close(v: &mut TableView, cx: &mut Context<TableView>) {
     save(v, cx);
     if let Some(o) = v.notes.open.take() {
         // The baseline stays while a window or another 记录详情 shows it.
-        let shown = !crate::app::Workspace::showing(&o.id, cx).is_empty() || !editors(&o.id, Some(&o.editor)).is_empty();
+        let shown = !showing(&o.id, cx).is_empty() || !editors(&o.id, Some(&o.editor)).is_empty();
         if !shown && let Some(store) = store(cx) { store.forget_loaded(&o.id); }
         cx.notify();
     }
@@ -736,7 +745,7 @@ pub(crate) fn ask(v: &TableView, window: &mut Window, cx: &Context<TableView>) -
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .title(label(if a.fields.is_empty() { "删除记录" } else { "删除字段/列" }))
                 .description(body)
-                .footer(buttons)))).with_priority(7).into_any_element())
+                .footer(buttons)))).with_priority(crate::design::layer::PAGE_ASK).into_any_element())
 }
 
 #[cfg(test)]

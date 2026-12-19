@@ -12,6 +12,7 @@
 """
 import argparse
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -67,6 +68,13 @@ def installed(target):
     except OSError: return False
 def wasm_installed(): return installed("wasm32-unknown-unknown")
 
+def windows():
+    # The Windows cfg (CI's quick job lints it too, minutes later): code under #[cfg(windows)] or left unused there
+    # only shows here. Needs the target and MinGW (macOS: brew install mingw-w64) for the C in some dependencies.
+    if installed("x86_64-pc-windows-gnu") and shutil.which("x86_64-w64-mingw32-gcc"):
+        cargo("clippy", "--locked", "--workspace", "--all-targets", "--target", "x86_64-pc-windows-gnu", "--features", "quiet_md/devtools", "--", "-D", "warnings")
+    else: print("Skipping the Windows cfg check: rustup target add x86_64-pc-windows-gnu, and MinGW", file=sys.stderr)
+
 def ios():
     # The iOS app's code for the simulator (packaging/ios), on a Mac with the target: lint only, no app.
     if sys.platform == "darwin" and installed("aarch64-apple-ios-sim"):
@@ -92,12 +100,13 @@ if args.full:
     # The harness build (script driver compiled in) must stay clean too.
     cargo("clippy", "--release", "--workspace", "--locked", "--all-targets", "--features", "devtools", "--", "-D", "warnings")
     # The website's demo builds the app for wasm32 (web/README.md); clippy.toml's panicking std calls are
-    # denied there in source. Unused-on-the-web code would warn, so no -D warnings.
+    # denied there in source, and what only the desktop uses is cfg'd out of it.
     if wasm_installed():
-        cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "--bin", "quiet_md")
-        cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "quiet_web_sync")
+        cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "--bin", "quiet_md", "--", "-D", "warnings")
+        cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "quiet_web_sync", "--", "-D", "warnings")
     else: print("Skipping the web (wasm32) check: rustup target add wasm32-unknown-unknown", file=sys.stderr)
     ios()
+    windows()
     web_scripts()
     # CI runs its own longer fuzz steps; a release checked here also gets the long edit fuzz.
     if not os.environ.get("CI"):
@@ -153,9 +162,10 @@ if guides: round_trips(profile, pkgs)
 guide_assets()
 # The web build's clippy (see --full); a push to main lints it on CI too, a few minutes later.
 if wasm and wasm_installed():
-    if "quiet_md" in crates: cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "--bin", "quiet_md")
-    if "quiet_web_sync" in crates: cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "quiet_web_sync")
+    if "quiet_md" in crates: cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "--bin", "quiet_md", "--", "-D", "warnings")
+    if "quiet_web_sync" in crates: cargo("clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "quiet_web_sync", "--", "-D", "warnings")
 if wasm and "quiet_md" in crates: ios()
+if crates: windows()
 if web: web_scripts()
 if vendor_sync:
     cargo("test", "--locked", "--manifest-path", "tools/vendor-sync/Cargo.toml", "--target-dir", "target/tools", "--no-fail-fast")

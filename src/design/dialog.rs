@@ -61,11 +61,15 @@ impl Dialog {
     /// from the top and the right); `on_close` runs on a click. shadcn's `Dialog` has it unless told
     /// not to; its `AlertDialog` and `CommandDialog` don't.
     pub fn closable(mut self, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self { self.close = Some(Box::new(on_close)); self }
-    /// Holds the keyboard (`DialogFocus`'s handle, key context "Dialog"): the window's keys under it
+    /// Holds the keyboard (`DialogFocus`'s handle, key context "QuietDialog": not GPUI Kit's "Dialog", whose Esc and Enter bindings would take the keys): the window's keys under it
     /// no longer reach the editor behind; Tab and ⇧Tab stay inside. `escape` cancels, `enter` runs the
     /// default button, unless the keyboard is on a button (that one is clicked).
-    pub fn keys(mut self, focus: &DialogFocus, escape: impl Fn(&mut Window, &mut App) + 'static, enter: Option<impl Fn(&mut Window, &mut App) + 'static>) -> Self {
-        self.base = super::focus::trap(self.base, &focus.handle).key_context("Dialog");
+    pub fn keys(self, focus: &DialogFocus, escape: impl Fn(&mut Window, &mut App) + 'static, enter: Option<impl Fn(&mut Window, &mut App) + 'static>) -> Self {
+        self.keys_on(&focus.handle, escape, enter)
+    }
+    /// `keys` for a dialog drawn by an entity of its own, given the window's `DialogFocus` handle.
+    pub fn keys_on(mut self, focus: &FocusHandle, escape: impl Fn(&mut Window, &mut App) + 'static, enter: Option<impl Fn(&mut Window, &mut App) + 'static>) -> Self {
+        self.base = super::focus::trap(self.base, focus).key_context("QuietDialog");
         self.escape = Some(Box::new(escape));
         self.enter = enter.map(|f| Box::new(f) as Box<dyn Fn(&mut Window, &mut App)>);
         self
@@ -118,8 +122,8 @@ impl RenderOnce for Dialog {
         let (title_size, title_line) = if alert { (18., 28.) } else { (g.text, g.text) };
         let header = (title.is_some() || description.is_some()).then(|| div().flex().flex_col().gap(px(if alert { 6. } else { 8. }))
             .when(alert && centred, |d| d.items_center().text_center())
-            .when_some(title, |d, t| d.child(div().text_size(px(title_size)).line_height(px(title_line)).text_color(color::foreground()).child(crate::ui::ui_para(t))))
-            .when_some(description, |d, t| d.child(div().text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::muted_foreground()).child(crate::ui::ui_para(t)))));
+            .when_some(title, |d, t| d.child(div().text_size(px(title_size)).line_height(px(title_line)).text_color(color::foreground()).child(crate::design::ui_text::ui_para(t))))
+            .when_some(description, |d, t| d.child(div().text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::muted_foreground()).child(crate::design::ui_text::ui_para(t)))));
         let mut d = under(base, |d| {
             d.occlude().w(px(if small { 320. } else if alert { 512. } else { 448. })).max_w(px(room)).bg(color::popover()).rounded(px(g.dialog_r)).shadow(shadow::dialog()).p(px(g.dialog_pad)).flex().flex_col().gap(px(g.dialog_gap))
                 .font_family(crate::theme::ui_family()).text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(color::foreground())

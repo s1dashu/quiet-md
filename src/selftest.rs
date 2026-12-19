@@ -331,7 +331,7 @@ impl Run {
         for q in ["selftestneedle", "敏捷的狐狸"] {
             self.ws(move |w, window, cx| { w.open_search(window, cx); w.search.update(cx, |s, cx| s.set_text(q, cx)); })?;
             let d = doc.clone();
-            self.until(&format!("a hit for {q}"), 5, move |w, _, cx| w.search_results(cx).iter().any(|e| e.id == d)).await?;
+            self.until(&format!("a hit for {q}"), 5, move |w, _, cx| w.search_dlg.read(cx).search_results(cx).iter().any(|e| e.id == d)).await?;
             self.ws(|w, window, cx| w.close_search(window, cx))?;
         }
         Ok(())

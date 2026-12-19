@@ -6,7 +6,7 @@
 //! `<library>/themes/*.css`, and one named after a built-in replaces it.
 
 use fdl_core::vfs::PathExt as _;
-use crate::editor_theme::TOKENS;
+use tokens::TOKENS;
 use gpui::Hsla;
 use std::collections::HashMap;
 #[cfg(test)]
@@ -289,7 +289,7 @@ impl Style {
     }
     pub fn token(&self, name: &str) -> Hsla {
         let i = TOKENS.iter().position(|t| *t == name).unwrap_or(0);
-        self.tokens[i].map(crate::theme::adapt).unwrap_or_else(|| crate::editor_theme::base_color(i, self.feishu))
+        self.tokens[i].map(crate::theme::adapt).unwrap_or_else(|| tokens::base_color(i, self.feishu))
     }
     /// A named colour the theme sets (`kind` is color / background / callout / highlight / border).
     pub fn palette(&self, kind: &str, name: &str) -> Option<Hsla> {
@@ -551,8 +551,8 @@ pub fn themes() -> std::sync::RwLockReadGuard<'static, Vec<Theme>> { THEMES.read
 pub fn errors() -> Vec<String> { ERRORS.read().unwrap().clone() }
 /// The themes folder: the top-level folder in front's (W21), else this computer's.
 pub fn dir() -> PathBuf {
-    let root = crate::store::Store::active_dir();
-    if root.join(fdl_core::library_paths::INTERNAL).exists() { crate::store::Store::themes_dir_of(&root) } else { crate::store::Store::settings_dir().join("themes") }
+    let root = fdl_core::app_settings::active_dir();
+    if root.join(fdl_core::library_paths::INTERNAL).exists() { fdl_core::app_settings::themes_dir_of(&root) } else { fdl_core::app_settings::settings_dir().join("themes") }
 }
 
 // ---- CSS
@@ -1045,7 +1045,7 @@ fn base_css(feishu: bool, name: &str, name_en: &str, description: &str) -> Strin
     out += "\n  /* Other document UI details (selection, hover, table tools, etc.) */\n";
     for (i, t) in TOKENS.iter().enumerate() {
         // Window material depends on the running OS, not the document theme.
-        if *t != "window" && !RULE_TOKENS.contains(t) { out += &format!("  --token-{}: {};\n", t.replace('_', "-"), css_color(crate::editor_theme::base_color(i, feishu))); }
+        if *t != "window" && !RULE_TOKENS.contains(t) { out += &format!("  --token-{}: {};\n", t.replace('_', "-"), css_color(tokens::base_color(i, feishu))); }
     }
     out += "}\n";
     let mut sel = "";
@@ -1080,6 +1080,46 @@ fn base_css(feishu: bool, name: &str, name_en: &str, description: &str) -> Strin
 const CRAFT_DESCRIPTION: &str = "Craft for macOS 的文档样式：SF Pro 15 / 22，虚点分隔线，蓝色强调。";
 #[cfg(test)]
 const FEISHU_DESCRIPTION: &str = "飞书文档的正文样式：16 / 26，标题 Medium，蓝色链接。";
+
+
+/// The document's colour tokens by name (`editor_theme::Theme`): the active theme's value, else the
+/// base style's. Not every token is read in every build.
+#[allow(dead_code)]
+pub mod tokens {
+    /// Document colour tokens: a theme file may override any of them by name
+    /// (docs/THEMES.md); otherwise they come from the base style.
+    macro_rules! tokens {
+        ($($n:ident),* $(,)?) => {
+            #[allow(non_camel_case_types)]
+            #[derive(Clone, Copy)]
+            enum Tok { $($n),* }
+            /// Names a theme file uses for the colour tokens, in index order.
+            pub const TOKENS: &[&str] = &[$(stringify!($n)),*];
+            /// The base style's value of token `i`.
+            pub fn base_color(i: usize, feishu: bool) -> gpui::Hsla {
+                const ALL: &[(fn() -> gpui::Hsla, fn() -> gpui::Hsla)] = &[$((crate::feishu_theme::Theme::$n, crate::theme::Theme::$n)),*];
+                if feishu { (ALL[i].0)() } else { (ALL[i].1)() }
+            }
+            pub struct Theme;
+            impl Theme {
+                $(pub fn $n() -> gpui::Hsla { crate::themes::color(Tok::$n as usize).unwrap_or_else(|| base_color(Tok::$n as usize, crate::prefs::feishu())) })*
+            }
+        };
+    }
+    tokens!(
+        text, text_caption, text_placeholder, block_placeholder, text_disabled, text_code,
+        link, link_hover, primary, primary_500, primary_fill_1, bg_body,
+        bg_overlay, line_divider, line_border, fill_hover, fill_hover_strong, fill_pressed,
+        fill_turninto_active, selection, block_hover, block_selected, handle_active, size_cell,
+        size_cell_border, size_cell_active, size_cell_disabled, swatch_border, block_bg_area, todo_done,
+        shadow, code_hover_ring, quote_bar, caret, pinned,
+        table_header, table_line, table_bar_hover, table_bar_selected, danger_bar, danger_cell,
+        danger, window, sidebar_text, sidebar_hover, sidebar_selected, sidebar_section,
+        button_border, code_chip, code_chip_border, code_bg, code_gutter, code_gutter_line,
+        code_border, code_line_number, caption, menu_highlight, popover_bg, separator_dots,
+        todo_box, code_text, spelling, grammar, comment_bg, comment_bg_active, comment_line,
+    );
+}
 
 #[cfg(test)]
 mod tests {

@@ -24,6 +24,8 @@ pub(crate) mod viewer;
 pub(crate) use scan::Pic;
 use crate::design::self;
 use crate::design::motion::Spring;
+use crate::design::color;
+use crate::l10n::tr;
 use crate::store::Entry;
 use gpui::*;
 use layout::Layout;
@@ -198,6 +200,63 @@ pub(crate) fn rung(col_w: f32) -> f32 { [160., 240., 320., 480., 640.].into_iter
 pub(crate) fn decode_long(col: f32, ratio: f32) -> f32 { col.max(layout::card_h(col, ratio)) }
 
 impl Masonry {
+    /// 显示's 瀑布流 settings for folder page `folder`, under its views: 大小 and 间距 with their values (a double click resets one), 显示子文件夹里的图片, and 恢复默认.
+    pub(crate) fn menu_rows(self: &Rc<Self>, folder: &str) -> Vec<AnyElement> {
+        let look = self.look(folder);
+        let g = design::geo();
+        // labels where the menu rows' are, in a column as wide as the longest
+        let row = |label: &'static str| div().h(px(g.menu_row_h)).pl(px(g.menu_row_px + 4.)).pr(px(g.menu_row_px)).flex().items_center().gap(px(12.))
+            .child(div().w(px(LABEL_W)).flex_none().text_size(px(g.text)).text_color(color::foreground()).child(label));
+        let slider = |held: Held, id: &'static str, value: f32| {
+            const THUMB: f32 = design::control::SLIDER_THUMB;
+            let bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+            let (b1, b2, b3) = (bounds.clone(), bounds.clone(), bounds);
+            let (f1, f2) = (folder.to_string(), folder.to_string());
+            let set = move |m: &Masonry, folder: &str, x: Pixels, b: Bounds<Pixels>| {
+                let t = ((f32::from(x - b.left()) - THUMB / 2.) / (f32::from(b.size.width) - THUMB).max(1.)).clamp(0., 1.);
+                m.set_look(folder, false, |l| match held { Held::Size => l.size = Some(t), Held::Gap => l.gap = Some(t) });
+            };
+            let set2 = set;
+            let (me, me2, up, up_out) = (self.clone(), self.clone(), (self.clone(), folder.to_string()), (self.clone(), folder.to_string()));
+            // the drag follows the pointer anywhere in the window, not only over the track
+            div().id(id).relative().flex_1().py(px(2.)).child(design::Slider::new((id, 0usize), value))
+                .child(canvas(move |b, _, _| b1.set(b), move |_, _, window, _| {
+                    let (me, b3, f2) = (me.clone(), b3.clone(), f2.clone());
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, _| {
+                        if phase != DispatchPhase::Bubble || ev.pressed_button != Some(MouseButton::Left) { return }
+                        if me.held.get() == Some(held) { set2(&me, &f2, ev.position.x, b3.get()); window.refresh(); }
+                    });
+                }).absolute().inset_0())
+                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    // a double click puts it back to the default
+                    if ev.click_count == 2 { me2.set_look(&f1, true, |l| match held { Held::Size => l.size = None, Held::Gap => l.gap = None }); window.refresh(); return }
+                    me2.held.set(Some(held)); set(&me2, &f1, ev.position.x, b2.get()); window.refresh();
+                })
+                .on_mouse_up(MouseButton::Left, move |_, window, _| if up.0.release_slider(&up.1) { window.refresh() })
+                .on_mouse_up_out(MouseButton::Left, move |_, window, _| if up_out.0.release_slider(&up_out.1) { window.refresh() })
+        };
+        // the value in points beside its slider
+        let value = |v: f32| div().w(px(26.)).flex_none().text_right().text_size(px(g.text)).text_color(color::muted_foreground()).child(format!("{}", v.round() as i32));
+        let (f, f2, m, m2) = (folder.to_string(), folder.to_string(), self.clone(), self.clone());
+        let custom = look.size.is_some() || look.gap.is_some() || look.deep;
+        vec![
+            row(tr("大小", "Size")).child(slider(Held::Size, "masonry-size", look.size())).child(value(look.column())).into_any_element(),
+            row(tr("间距", "Spacing")).child(slider(Held::Gap, "masonry-gap", look.gap())).child(value(look.spacing())).into_any_element(),
+            design::MenuItem::new("masonry-deep").label(tr("显示子文件夹里的图片", "Pictures in subfolders")).switch(look.deep)
+                .on_click(move |_, window, _| { m.set_look(&f, true, |l| l.deep = !l.deep); window.refresh(); }).into_any_element(),
+            design::MenuItem::new("masonry-reset").label(tr("恢复默认", "Reset to default")).disabled(!custom)
+                .on_click(move |_, window, _| { m2.set_look(&f2, true, |l| { l.size = None; l.gap = None; l.deep = false; }); window.refresh(); }).into_any_element(),
+        ]
+    }
+
+    /// A slider let go: its folder's look written. True when one was held.
+    pub(crate) fn release_slider(&self, folder: &str) -> bool {
+        if self.held.take().is_none() { return false }
+        self.set_look(folder, true, |_| {});
+        true
+    }
+
     fn with_looks<T>(&self, f: impl FnOnce(&mut HashMap<String, Look>) -> T) -> T {
         let mut l = self.looks.borrow_mut();
         f(l.get_or_insert_with(|| std::fs::read(looks_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()))

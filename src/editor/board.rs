@@ -87,7 +87,7 @@ use gpui::prelude::FluentBuilder;
 impl Editor {
     /// The open board, if one is, and the elements selected in it (an agent's context).
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    pub(super) fn board_pick(&self, cx: &App) -> Option<(BlockId, Vec<crate::agent_panel::BoardItem>)> {
+    pub(super) fn board_pick(&self, cx: &App) -> Option<(BlockId, Vec<crate::agent_context::BoardItem>)> {
         self.boards.open.as_ref().map(|(id, v, _)| (*id, crate::board::chrome::ask_items(v.read(cx))))
     }
 
@@ -113,18 +113,13 @@ impl Editor {
             // the window's toast (the document's isn't drawn over the board),
             // once this editor is no longer being updated (the workspace clears its toast)
             BoardEvent::Toast(tone, msg) => {
-                let (ws, tone, msg) = (window.root::<crate::app::Workspace>().flatten(), *tone, msg.clone());
-                cx.defer(move |cx| { if let Some(ws) = ws { ws.update(cx, |ws, cx| ws.show_toast_kind(tone, &msg, cx)); } });
+                let (handle, tone, msg) = (window.window_handle(), *tone, msg.clone());
+                cx.defer(move |cx| crate::design::toast::show(handle, crate::design::Toast::new(tone, msg), cx));
             }
             // a link out of the board: the window follows it (`quietmd://`, or relative to this file)
             BoardEvent::OpenLink(url) => {
-                let (ws, handle, url) = (window.root::<crate::app::Workspace>().flatten(), window.window_handle(), url.clone());
-                cx.defer(move |cx| {
-                    let Some(ws) = ws else { return };
-                    let _ = handle.update(cx, |_, window, cx| ws.update(cx, |ws, cx| {
-                        if url.to_ascii_lowercase().starts_with(&format!("{}:", fdl_core::app_url::SCHEME)) { ws.open_link(&url, window, cx) } else { ws.open_relative(&url, crate::shell::OpenIn::Here, window, cx) }
-                    }));
-                });
+                let (handle, url) = (window.window_handle(), url.clone());
+                cx.defer(move |cx| if let Some(host) = super::HOST.get() { (host.open_link)(handle, url, cx) });
             }
         });
         // 锁定: only looked at
@@ -165,9 +160,9 @@ impl Editor {
     /// Where board `block` is in the library, asked when one of its element links is made
     /// or followed: the window's document, and the block's ref (none for a standalone file).
     fn link_place(&self, block: BlockId, me: WeakEntity<Self>, window: &Window) -> crate::board::links::PlaceFn {
-        let (ws, file) = (window.root::<crate::app::Workspace>().flatten().map(|w| w.downgrade()), self.board_file);
+        let (handle, file) = (window.window_handle(), self.board_file);
         Rc::new(move |cx: &App| {
-            let doc = ws.as_ref()?.upgrade()?.read(cx).current.clone()?;
+            let doc = (super::HOST.get()?.current)(handle, cx)?;
             let block = if file { None } else { me.upgrade().and_then(|e| fdl_core::block_ref::pin_of(&e.read(cx).core.doc, block)) };
             Some(fdl_core::board::element_link::BoardPlace { top: None, doc, block })
         })

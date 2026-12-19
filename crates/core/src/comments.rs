@@ -137,9 +137,12 @@ pub struct Span {
 
 /// Every anchor in the document, in document order (a thread over two blocks
 /// has a span in each).
-pub fn spans(doc: &Document) -> Vec<Span> {
+pub fn spans(doc: &Document) -> Vec<Span> { spans_of(&mut |f| doc.for_each_block(f)) }
+
+/// `spans` of the blocks `each` visits.
+pub fn spans_of(each: &mut dyn FnMut(&mut dyn FnMut(&Block))) -> Vec<Span> {
     let mut out = vec![];
-    doc.for_each_block(|b| {
+    each(&mut |b| {
         for id in &b.comments { out.push(Span { id: id.clone(), block: b.id, range: None }) }
         let mut open: Vec<(String, Range<usize>)> = vec![];
         for (r, m) in b.text.spans() {

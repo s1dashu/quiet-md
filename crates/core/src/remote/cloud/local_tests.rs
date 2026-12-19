@@ -1030,15 +1030,58 @@ impl Http for Chaos {
     }
 }
 
+/// The fake service through a network that loses the request for one object, `lost`, once.
+struct Losing { cloud: Arc<FakeCloud>, lost: String, done: std::sync::atomic::AtomicBool }
+
+impl Http for Losing {
+    fn send(&self, req: Request) -> Result<crate::remote::Response> {
+        if req.url.ends_with(&format!("/v1/objects/{}", self.lost)) && !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) { return Err(Error::Offline("lost on the way".into())) }
+        self.cloud.send(req)
+    }
+    fn send_until(&self, req: Request, _sent: &dyn Fn(u64), _stop: &Arc<std::sync::atomic::AtomicBool>) -> Result<crate::remote::Response> { self.send(req) }
+}
+
+/// The commit a device last synced, its request lost on the way, is still where it syncs from: not
+/// taken for one gone with an end-to-end encrypted folder's history, the device left with no base and
+/// asked the first sync's question of a folder it had synced (`devices_converge_through_a_bad_network`, seed 411).
+#[test]
+fn a_lost_request_for_the_last_synced_commit_leaves_the_base_alone() {
+    let cloud = Arc::new(FakeCloud::new());
+    let (a, b) = (Pc::new(&cloud, "Mac"), Pc::new(&cloud, "Windows"));
+    a.write("甲.md", "一");
+    let lib = a.on(None).library;
+    assert!(synced(&a.state()));
+    b.on(Some(&lib));
+    b.home.update(|c| if let Some(l) = c.link_mut("k") { l.merge = true }).unwrap();
+    assert!(synced(&b.state()));
+    b.write("乙.md", "二");
+    assert!(synced(&b.state()));
+    assert!(synced(&a.state()));
+    b.write("丙.md", "三");
+    assert!(synced(&b.state()));
+    let base = State::load(&a.home.state_dir("k")).unwrap().commit.expect("synced");
+    // not kept on this computer either (its cache of the cloud's objects emptied)
+    let _ = vfs::remove_dir_all(a.home.objects(&a.run().user));
+    let http = Arc::new(Losing { cloud: cloud.clone(), lost: base.clone(), done: Default::default() });
+    let r = sync_folder(&Run { http: http.clone(), ..a.run() }, &a.link(), &|| false, &|_, _, _, _| {});
+    assert!(http.done.load(std::sync::atomic::Ordering::SeqCst), "the request went");
+    assert!(!matches!(r, Ok((Done::NeedsChoice, _))), "{r:?}");
+    assert!(State::load(&a.home.state_dir("k")).unwrap().commit.is_some());
+    assert!(synced(&a.state()));
+    assert_eq!(a.files_raw().get("丙.md"), Some(&"三".as_bytes().to_vec()));
+}
+
 fn seeds() -> u64 { std::env::var("FDL_FUZZ_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(4) }
 
 /// Three devices edit, remove, move and add files and pictures, sync through a bad network and
 /// get paused in the middle of requests; once the network is good they all hold the same files,
-/// and what each wrote last is there. `FDL_FUZZ_SEEDS` sets how many seeds (4 by default).
+/// and what each wrote last is there. `FDL_FUZZ_SEEDS` sets how many seeds (4 by default),
+/// `FDL_FUZZ_FROM` the first (to run one again: both set to it).
 #[test]
 fn devices_converge_through_a_bad_network() {
     use std::sync::atomic::Ordering::SeqCst;
-    for seed in 1..=seeds() {
+    let from = std::env::var("FDL_FUZZ_FROM").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    for seed in from..=seeds() {
         let cloud = Arc::new(FakeCloud::new());
         let pcs = [Pc::new(&cloud, "Mac"), Pc::new(&cloud, "Windows"), Pc::new(&cloud, "iPhone")];
         let nets: Vec<Arc<Chaos>> = (0..3).map(|i| Arc::new(Chaos { cloud: cloud.clone(), rng: std::sync::Mutex::new(Rng(seed * 7919 + i)), calm: Default::default(), stop: Arc::default() })).collect();

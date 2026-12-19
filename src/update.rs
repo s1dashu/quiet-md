@@ -41,7 +41,7 @@
 //! enables the check in unsigned builds, and allows http and any host). The public key can be replaced at
 //! build time with `QUIET_MD_UPDATE_PUBKEY`.
 
-use gpui::{prelude::FluentBuilder, *};
+use gpui::*;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,8 +49,15 @@ use std::process::Stdio;
 use std::time::Duration;
 use crate::curl::{CurlProxy, curl_proxy, curl_via};
 // Programs run on the desktop only.
-#[cfg_attr(any(target_os = "ios", target_family = "wasm"), allow(unused_imports))]
-use {crate::platform::command, std::process::Command};
+#[cfg(any(target_os = "macos", not(unix)))]
+use crate::platform::command;
+#[cfg_attr(any(target_os = "ios", target_os = "android", target_family = "wasm"), allow(unused_imports))]
+use std::process::Command;
+
+/// What updating asks of the app, given at the start (`app::update::host`): to quit for the
+/// installer, and the window in front to say things in (none with every window closed).
+pub struct Host { pub quit: fn(&mut App), pub main_window: fn(&App) -> Option<AnyWindowHandle> }
+pub static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
 
 const BASE: &str = "https://download.quiet.md/latest";
 /// Where every package lives (`v<version>/<name>`); a manifest naming any
@@ -318,7 +325,7 @@ pub fn install(cx: &mut App) {
     crate::devtools::mark("helper-started");
     match started {
         // After the click's window update: the quit asks every window to save.
-        Ok(()) => { crate::platform::RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); set(State::Installing(m), cx); cx.defer(crate::app::quit); }
+        Ok(()) => { crate::platform::RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); set(State::Installing(m), cx); cx.defer(|cx| if let Some(h) = HOST.get() { (h.quit)(cx) }); }
         // A required update keeps its package and says why in the banner
         // (the dialog would otherwise come straight back, blocking the notes).
         Err(e) if cx.global::<Updater>().forced.is_some() => {
@@ -342,7 +349,7 @@ fn offer(m: &Manifest, cx: &mut App) {
     use crate::l10n::tr;
     let mut p = crate::prefs::prefs();
     if !toast_due(&p.update_offered, &m.version, cx.global::<Updater>().forced.is_some()) { return }
-    let w = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
+    let w = HOST.get().and_then(|h| (h.main_window)(cx));
     // Every window closed, Quiet in the tray: a notice from there, and its menu offers 重启以更新.
     if w.is_none() && !crate::tray::keeps_running() { return }
     p.update_offered = m.version.clone();
@@ -352,7 +359,7 @@ fn offer(m: &Manifest, cx: &mut App) {
     };
     let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已准备好，重启即可更新", "Quiet {} is ready. Restart to update", m.version))
         .action(tr("立即重启", "Restart now"), |_, cx| install(cx)).cancel(tr("稍后", "Later"), |_, _| {}).lasting();
-    let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx));
+    crate::design::toast::show(w, t, cx);
 }
 
 // ---- 回滚 (设置 › 更新日志)
@@ -409,7 +416,7 @@ pub fn rollback(version: String, cx: &mut App) {
             let was = std::mem::replace(&mut p.auto_update, false);
             if let Err(e) = crate::prefs::save(&p) { cx.set_global(RollbackState { version: None, error: Some(e.to_string()) }); cx.refresh_windows(); return }
             match start_installer(&path) {
-                Ok(()) => { crate::platform::RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); crate::logging::write(&format!("rolling back to {version}")); cx.defer(crate::app::quit); }
+                Ok(()) => { crate::platform::RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); crate::logging::write(&format!("rolling back to {version}")); cx.defer(|cx| if let Some(h) = HOST.get() { (h.quit)(cx) }); }
                 Err(e) => {
                     p.auto_update = was;
                     let _ = crate::prefs::save(&p);
@@ -433,9 +440,8 @@ fn drop_newer(root: &Path, version: &str) {
 fn install_failed(e: &str, cx: &mut App) {
     use crate::l10n::tr;
     let t = crate::design::Toast::new(crate::ui::ToastKind::Error, tr("无法完成更新", "Couldn't finish the update")).description(e.to_string())
-        .action(tr("下载新版本", "Download"), |_, cx| { crate::editor::open_link(cx, WEBSITE); }).close_button();
-    let window = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
-    if let Some(w) = window { let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx)); }
+        .action(tr("下载新版本", "Download"), |_, cx| { crate::urls::open(cx, WEBSITE); }).close_button();
+    if let Some(w) = HOST.get().and_then(|h| (h.main_window)(cx)) { crate::design::toast::show(w, t, cx); }
 }
 
 // ---- 强制更新
@@ -660,46 +666,6 @@ fn fetch_required() -> Result<Required, Error> {
     Ok(Required::Update { min, policy, manifest })
 }
 
-/// The required update in a window: the dialog once the package is ready
-/// ([`blocking`]), else a banner at the foot of the window that leaves the
-/// notes usable (downloading, offline, a failed download or install).
-pub fn prompt(window: &mut Window, cx: &mut Context<crate::app::Workspace>) -> Option<AnyElement> {
-    use crate::{l10n::tr, theme::{self, craft}, ui};
-    use crate::design::{Button, ButtonSize, Dialog, Popover, color, scrim};
-    let f = forced(cx)?;
-    let state = state(cx);
-    if blocking(cx) {
-        let State::Ready(m, _) = &state else { return None };
-        let body = crate::localized_format!("这个版本需要更新后才能继续使用。{} 已下载好，重启即可完成更新，打开的文档会先保存。", "This version must be updated before you continue. Version {} is downloaded; Quiet restarts to finish, and open documents are saved first.", m.version);
-        let dialog = Dialog::alert("forced-update-dialog").title(tr("需要更新 Quiet", "Quiet needs to update"))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().flex().flex_col().gap(px(8.))
-                .children(f.message().map(|t| div().child(ui::ui_para(t.to_string()))))
-                .child(div().text_color(color::muted_foreground()).child(ui::ui_para(body))))
-            .footer(div().flex().justify_end()
-                .child(Button::primary("forced-update-restart").label(tr("立即重启更新", "Restart and Update")).on_click(|_, _, cx| install(cx))));
-        return Some(deferred(scrim().id("forced-update-mask").occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(dialog)).with_priority(4).into_any_element());
-    }
-    let (text, retry): (String, bool) = match (&state, &f.error) {
-        (State::Installing(_), _) => return None,
-        (State::Ready(..), Some(e)) => (crate::localized_format!("无法完成必需的更新：{}", "Couldn't finish a required update: {}", e), true),
-        (State::Downloading(m), _) => (crate::localized_format!("正在下载必需的更新 {}… {:.0}%", "Downloading a required update ({})… {:.0}%", m.version, progress(m) * 100.), false),
-        _ => (crate::localized_format!("这个版本需要更新到 {} 或更高。暂时无法下载，联网后会自动重试。", "This version must be updated to {} or later. The download retries automatically once you're online.", f.min), true),
-    };
-    let width = (f32::from(window.viewport_size().width) - 32.).clamp(200., 560.);
-    let card = Popover::new("forced-update-banner").w(px(width)).flex().items_start().gap(px(10.)).px(px(14.)).py(px(10.))
-        .child(div().relative().mt(px(2.)).size(px(16.)).flex_none().flex().items_center().justify_center()
-            .child(ui::icon("circle-filled", 16., theme::c(craft::O400)).absolute().top_0().left_0())
-            .child(ui::icon("info-mark", 12., gpui::white())))
-        .child(div().flex_1().min_w_0().flex().flex_col()
-            .child(ui::ui_para(text))
-            .children(f.message().map(|t| div().text_size(px(12.)).line_height(px(18.)).text_color(color::muted_foreground()).truncate().child(t.to_string()))))
-        .when(retry, |d| d.child(Button::outline("forced-update-retry").sized(ButtonSize::Tool).label(tr("重试", "Retry")).on_click(|_, _, cx| retry_forced(cx))));
-    Some(deferred(div().absolute().left_0().right_0().bottom(px(16.)).flex().justify_center().child(card)).with_priority(2).into_any_element())
-}
 
 // ---- the server
 
@@ -721,6 +687,7 @@ pub(crate) fn package_name(version: &str, platform: &str) -> String {
 
 /// The release self-test's local server and download folder (`selftest.rs`).
 static REDIRECT: std::sync::OnceLock<(String, PathBuf)> = std::sync::OnceLock::new();
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn redirect(url: String, dir: PathBuf) { let _ = REDIRECT.set((url, dir)); }
 
 fn override_url() -> Option<String> { REDIRECT.get().map(|r| r.0.clone()).or_else(|| std::env::var("QUIET_MD_UPDATE_URL").ok().filter(|u| !u.is_empty())) }

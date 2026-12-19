@@ -258,8 +258,8 @@ pub(crate) fn open(me: &mut BoardView, raw: &str, _: &mut Window, cx: &mut Conte
     let scheme = url.split_once(':').map(|s| s.0.to_ascii_lowercase());
     if scheme.as_deref() == Some(fdl_core::app_url::SCHEME) || fdl_core::paste::relative_link(&url) && !url.starts_with("www.") {
         cx.emit(BoardEvent::OpenLink(url));
-    } else if !crate::editor::open_link(cx, &crate::editor::link_url(&url)) {
-        super::run::toast(crate::design::ToastTone::Info, crate::editor::link_not_opened(), cx);
+    } else if !crate::urls::open(cx, &crate::urls::normalize(&url)) {
+        super::run::toast(crate::design::ToastTone::Info, crate::urls::not_opened(), cx);
     }
 }
 

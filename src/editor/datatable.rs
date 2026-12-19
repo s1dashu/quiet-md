@@ -26,6 +26,8 @@ pub struct DataTablesUi {
     reading: std::collections::HashSet<BlockId>,
     /// A `.base` table's folder events (rows made, renamed, deleted), by block.
     folder_subs: HashMap<BlockId, Subscription>,
+    /// The page's 数据库 blocks, and the `core.generation` they were found at: every frame looks, a long document is walked only when its blocks change.
+    blocks: (Option<u64>, Vec<(BlockId, TableRef)>),
 }
 
 /// The narrowest a table in a page can be dragged.
@@ -86,15 +88,25 @@ use gpui::prelude::FluentBuilder;
 impl Editor {
     /// The table with the focus, if one has it, and what is selected in it (an agent's context).
     #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
-    pub(super) fn table_pick(&self, window: &Window, cx: &App) -> Option<(BlockId, Option<crate::agent_panel::TablePick>)> {
+    pub(super) fn table_pick(&self, window: &Window, cx: &App) -> Option<(BlockId, Option<crate::agent_context::TablePick>)> {
         self.datatables.views.iter().find(|(_, (v, _))| v.read(cx).focus.contains_focused(window, cx)).map(|(id, (v, _))| (*id, crate::table::ask_pick(v.read(cx), cx)))
     }
 
     /// A view for every 数据库 block of the page; views of blocks that are gone are dropped.
     pub(super) fn sync_tables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // a build without 数据库: no view ever opens its file; the block stays a placeholder
-        let mut blocks: Vec<(BlockId, TableRef)> = vec![];
-        self.core.doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { blocks.push((b.id, t.clone())) });
+        // kept while no 数据库 block is among the blocks changed, added or gone, nor moved
+        let listed = &self.datatables.blocks.1;
+        let kept = self.datatables.blocks.0.and_then(|g| self.core.changes_since(g)).is_some_and(|c| !c.shape
+            || !c.gone.iter().chain(&c.ids).chain(&c.moved).any(|id| listed.iter().any(|b| b.0 == *id))
+            && !c.ids.iter().any(|id| self.core.block(*id).is_some_and(|b| matches!(b.kind, BlockKind::DataTable(_)))));
+        if !kept {
+            let mut blocks: Vec<(BlockId, TableRef)> = vec![];
+            self.core.doc.for_each_block(|b| if let BlockKind::DataTable(t) = &b.kind { blocks.push((b.id, t.clone())) });
+            self.datatables.blocks.1 = blocks;
+        }
+        self.datatables.blocks.0 = Some(self.core.generation);
+        let blocks = self.datatables.blocks.1.clone();
         if blocks.is_empty() && self.datatables.views.is_empty() { return; }
         self.datatables.views.retain(|id, _| blocks.iter().any(|b| b.0 == *id));
         self.datatables.folder_subs.retain(|id, _| blocks.iter().any(|b| b.0 == *id));

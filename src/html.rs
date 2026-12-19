@@ -94,7 +94,7 @@ fn html_lang(lang: crate::l10n::Lang) -> &'static str {
 }
 
 fn first_line_rtl(text: &str) -> bool {
-    crate::rich_text::bidi::rtl_line(text.split('\n').next().unwrap_or(""))
+    crate::bidi::rtl_line(text.split('\n').next().unwrap_or(""))
 }
 
 fn container_rtl(children: &[Block]) -> bool {

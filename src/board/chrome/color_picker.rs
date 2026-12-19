@@ -11,7 +11,7 @@
 //! `design::Field`, its error under it (`ColorInput.tsx`).
 //!
 //! The keyboard (`keyboardNavHandlers.ts`): the picker takes the keys when it
-//! opens (`key_context("ColorPicker")`, the board's own keys give way) and
+//! opens (`key_context("QuietColorPicker")`, not GPUI Kit's "ColorPicker", the board's own keys give way) and
 //! hands them back when it shuts (`focus::took`). Tab / ⇧Tab go round its
 //! sections (custom, colors, shades, hex), the arrows move in one (wrapping,
 //! 5 a row) and pick at once, as upstream; the palette's q…b at the active
@@ -347,7 +347,7 @@ pub(crate) fn color_picker(id: &'static str, title: Option<&'static str>, p: Pop
             .on_mouse_down_out(cx.listener(|_, _, _, cx| { PICKS_MENU.with(|m| { m.borrow_mut().remove(&cx.entity_id()); }); cx.notify(); }))
             .child(design::MenuItem::new((id, 802usize)).label(tr("恢复默认常用颜色", "Reset to default top picks")).disabled(mine.is_none())
                 .on_click(cx.listener(move |_, _, _, cx| { PICKS_MENU.with(|m| { m.borrow_mut().remove(&cx.entity_id()); }); pin(slot, None, cx); })));
-        deferred(anchored().position(at).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(4)
+        deferred(anchored().position(at).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::LIFT)
     });
     let at = TRIGGER.with(|t| t.borrow().get(&(eid, p)).copied());
     let label = if p == Pop::Stroke { tr("显示描边颜色选择器", "Show stroke color picker") } else { tr("显示背景颜色选择器", "Show background color picker") };
@@ -497,7 +497,7 @@ fn picker(id: &'static str, p: Pop, current: Option<&str>, action: fn(String) ->
         .when(pinned, |d| d.child("·").child(design::Button::link((id, 960usize)).sized(design::ButtonSize::Xs).label(tr("重置", "Reset")).ex_tip(tr("恢复默认常用颜色", "Reset to default top picks"), None)
             .on_click(cx.listener(move |_, _, _, cx| pin(slot, None, cx))))));
     let content = super::panel((id, 999usize)).padded().gap(px(12.)).w(px(5. * 28. + 4. * 4. + 2. * design::geo().popover_pad))
-        .track_focus(&root).key_context("ColorPicker")
+        .track_focus(&root).key_context("QuietColorPicker")
         .on_key_down(cx.listener(move |me, ev: &KeyDownEvent, window, cx| if nav(me, p, ev, window, cx) { cx.stop_propagation(); design::focus::show(window); }))
         // ⌥ down opens the eye dropper to stay while held, up shuts it (`onEyeDropperToggle(true / false)`)
         .on_modifiers_changed(cx.listener(move |me, ev: &ModifiersChangedEvent, window, cx| if !hex_focused(window, cx) {

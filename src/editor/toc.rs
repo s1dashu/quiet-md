@@ -22,6 +22,9 @@ impl Editor {
 
     /// The rows of the `[TOC]` lines measure again as the headings change, and as the caret comes and goes.
     pub(super) fn toc_nonces(&mut self, focused: bool) -> Vec<(BlockId, u64)> {
+        if self.tocs.0 != Some(self.core.generation) && self.plain_since(self.tocs.0) {
+            self.tocs.0 = Some(self.core.generation);
+        }
         if self.tocs.0 != Some(self.core.generation) {
             let mut ids = vec![];
             self.core.doc.for_each_block(|b| if b.is_toc() { ids.push(b.id) });

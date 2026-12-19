@@ -3,7 +3,107 @@
 use crate::app::Workspace;
 use gpui::*;
 use crate::nav_history::{Dir, LAYERS, MAX, NavHistory};
-use crate::shell::{GoBack, GoForward, GoUp};
+use crate::shell::{GoBack, GoForward, GoUp, View};
+use crate::phone_nav::{self, Here, Place, Progress};
+
+// ---- a phone's page stack (`phone_nav`): the window says where it is, goes where the stack says
+// and draws the page under a back swipe; the stack and the swipe are `PhoneNav`'s.
+impl Workspace {
+    fn place(&self) -> Option<Place> {
+        match self.view {
+            View::Folder => self.folder_current.clone().map(Place::Folder),
+            View::Doc => self.current.clone().map(Place::Doc),
+            View::Default if crate::cloud::sync_first() => Some(Place::Home),
+            _ => None,
+        }
+    }
+
+    /// Where 「‹」 and the edge swipe go (`PhoneNav::back_target`).
+    pub(crate) fn back_target(&self) -> Option<Place> {
+        self.phone_nav.back_target(&Here { now: self.place(), entries: &self.entries, row_of: &|id| self.row_of(id) })
+    }
+
+    pub(crate) fn track_place(&mut self) { let now = self.place(); self.phone_nav.track(now); }
+
+    /// 「‹」 goes back to `folder`'s page (a carried card held on it goes back the same way).
+    pub(crate) fn phone_nav_back_to(&self, folder: &str) -> bool {
+        matches!(self.back_target(), Some(Place::Folder(id)) if id == folder)
+    }
+
+    pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.back_target() else { return };
+        self.phone_nav.going_back(&t);
+        if let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
+        match t {
+            Place::Folder(id) => { self.open_folder(&id, window, cx); }
+            Place::Doc(id) => self.open(&id, window, cx),
+            Place::Home => { self.folder_current = None; self.show_view(View::Default, cx); }
+        }
+        cx.notify();
+    }
+
+    /// The system's back on a phone's browser (Android's back, Safari's edge swipe: both reach the
+    /// page as the browser's 后退, `web` below), as the native app's goes: the open drawer shuts,
+    /// a 设置 page goes back to the list and the list to the page it was opened over, a pushed page to
+    /// the one under it. False when there is nothing to go back to here (the browser may leave).
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub(crate) fn phone_back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // a layer over the page: the ones a phone's back closes natively; the rest hold the page still
+        if self.search_open { self.close_search(window, cx); return true }
+        if self.move_dlg.is_some() { self.close_move(window, cx); return true }
+        if self.confirm.is_some() { self.dismiss_confirm(cx); return true }
+        if self.folder_page.read(cx).sort_sheet.is_some() { return self.close_list_menus(window, cx) }
+        if self.layer_open(window) { return true }
+        if self.sidebar_open { self.slide_drawer(false, window, cx); return true }
+        if matches!(self.view, View::Settings | View::Trash) { self.close_settings(cx); return true }
+        if self.back_target().is_some() { self.go_back(window, cx); return true }
+        false
+    }
+
+    /// 「‹ 上一级」 (`phone_nav::back_button`), to the page `back_target` names.
+    pub(crate) fn back_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.back_target()?;
+        // Touch: a carried card held on it goes back a level (a folder's page only, never a document or the home page).
+        let up = match &target { Place::Folder(id) if crate::design::touch() => Some(id.clone()), _ => None };
+        let lit = up.as_ref().is_some_and(|id| self.up_lit(id, cx));
+        let up = up.map(|id| self.up_target(&id, cx).into_any_element());
+        Some(phone_nav::back_button(phone_nav::name(&target, &self.entries), lit, up, cx.listener(|w, _, window, cx| w.go_back(window, cx))))
+    }
+
+    pub(crate) fn back_gesture(&mut self, ev: &BackGestureEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let can = self.back_target().is_some();
+        if self.phone_nav.gesture(ev, can) && let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.step_aside(window, cx)); }
+        cx.notify();
+    }
+
+    /// How far the page is pushed aside this frame (None: in place); gone off the screen, it goes back.
+    pub(crate) fn swipe_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<f32> {
+        match self.phone_nav.progress() {
+            Progress::Still => None,
+            Progress::Aside { by, moving } => { if moving { window.request_animation_frame(); } Some(by) }
+            Progress::Gone => { cx.defer_in(window, |w, window, cx| w.go_back(window, cx)); Some(1.) }
+        }
+    }
+
+    /// The page gone back to, under the one sliding away (`phone_nav::back_layer`).
+    pub(crate) fn render_back_layer(&mut self, progress: f32, top: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let target = self.back_target()?;
+        let vw = f32::from(window.viewport_size().width);
+        self.phone_nav.under = Some(target.clone());
+        let page = match &target {
+            Place::Folder(id) => {
+                let shown = self.folder_current.replace(id.clone());
+                let el = if self.phone_pages(window, cx) { self.render_phone_list(window, cx) } else { self.render_folder(window, cx) };
+                self.folder_current = shown;
+                Some(el)
+            }
+            Place::Home => Some(self.cloud_home(window, cx)),
+            Place::Doc(_) => None,
+        };
+        self.phone_nav.under = None;
+        Some(phone_nav::back_layer(page, phone_nav::name(&target, &self.entries), progress, top, vw))
+    }
+}
 
 impl NavHistory {
     /// `id` is on screen now: after a 后退 / 前进 to it, that step; else a new

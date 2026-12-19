@@ -89,9 +89,7 @@ pub struct TabState {
     pub save_task: Option<Task<()>>,
     pub dirty_since: Option<web_time::Instant>,
     pub unsaved: bool,
-    pub history: Option<crate::history::HistoryView>,
-    pub preview: Option<crate::history::Preview>,
-    pub version_rename: Option<crate::history::VersionRename>,
+    pub versions: Entity<crate::history::Versions>,
     pub conflicts_for: Option<(String, usize)>,
     pub nav: crate::nav_history::NavHistory,
     pub folder_page: crate::folder_page::FolderPage,
@@ -106,7 +104,7 @@ impl TabState {
     pub fn new(pending: Option<String>, cx: &mut App) -> Self {
         TabState {
             current: None, editor: None, editor_sub: None, view: View::Default, folder_current: None, status: SaveStatus::Idle,
-            save_task: None, dirty_since: None, unsaved: false, history: None, preview: None, version_rename: None, conflicts_for: None,
+            save_task: None, dirty_since: None, unsaved: false, versions: cx.new(|_| crate::history::Versions::default()), conflicts_for: None,
             nav: Default::default(), folder_page: Default::default(), page_nav: crate::page_keys::PageNav::new(cx), settings_from: View::Default, pending,
         }
     }
@@ -582,11 +580,13 @@ mod tests {
             // `try_open`'s folder and 正文 turns; a deleted page's folder shown in its place; 退出 a board
             ("app.rs", 4),
             // `open_folder`'s 正文 turn and its wait for a save
-            ("app/folders.rs", 2),
+            ("app/session/folder_nav.rs", 2),
             // the web's page as it was left, at load
             ("app/web_state.rs", 2),
             // a phone's: one page, no tabs (a card held over a folder, 返回, the folder list)
-            ("app/folder_card.rs", 1), ("app/phone_nav.rs", 1), ("app/cloud/ui/mobile.rs", 1), ("cloud/web.rs", 1),
+            ("app/session/card_drag.rs", 1), ("app/cloud/mod.rs", 1),
+            // a phone's page stack going back (‹, the edge swipe, the system's back)
+            ("app/nav_history.rs", 1),
             ("selftest.rs", 1),
         ];
         fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, usize)>) {

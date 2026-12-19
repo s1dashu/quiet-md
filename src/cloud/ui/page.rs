@@ -79,20 +79,20 @@ pub fn page(s: &CloudStatus, view: View, on: &OnAct, local: Option<Local>, input
     if s.sync_off && !web() { return column }
     // under the switch while on (on the web, always): sync is in beta (the user, 12-14), said quietly
     let column = column.children(view.sub.is_none().then(beta_note));
-    let body = column.when(crate::app::cloud::ui::own::shows_chooser(s), |d| d.child(crate::app::cloud::ui::own::chooser(s, on)));
+    let body = column.when(crate::cloud::ui::own::shows_chooser(s), |d| d.child(crate::cloud::ui::own::chooser(s, on)));
     // A server of one's own: being set up, connected, or the connection gone.
-    if crate::app::cloud::ui::own::choosing(s) { return body.child(crate::app::cloud::ui::own::setup(s, on, inputs)) }
+    if crate::cloud::ui::own::choosing(s) { return body.child(crate::cloud::ui::own::setup(s, on, inputs)) }
     if let Some(srv) = &s.server {
         return match &s.account {
             // the home as with Quiet's service, the server's card for the account's, no 登录方式
             AccountState::SignedIn { .. } => match view.sub {
-                None => body.children(match &s.setup { Some(Setup::Keep { link, app_link }) => Some(super::own::keep_notice(link, app_link, on)), _ => None }).children(alerts(s, on)).child(crate::app::cloud::ui::own::server_card(s, srv, on)).child(folders(s, view, on, local)).child(links_of(s, on, true)).child(super::own::footer(on)),
+                None => body.children(match &s.setup { Some(Setup::Keep { link, app_link }) => Some(super::own::keep_notice(link, app_link, on)), _ => None }).children(alerts(s, on)).child(crate::cloud::ui::own::server_card(s, srv, on)).child(folders(s, view, on, local)).child(links_of(s, on, true)).child(super::own::footer(on)),
                 Some(Sub::SignIns | Sub::Devices) => body.child(devices_of(&s.devices, on, true)),
                 Some(Sub::Space) => body.child(storage(s)).children(super::space::space(s.space.as_ref().unwrap_or(&Default::default()), s, on)),
                 Some(Sub::Export) => body.child(data(s.export.as_ref(), on)),
                 Some(Sub::Conflicts) => body.child(conflicts(s, on)),
             },
-            _ => body.child(crate::app::cloud::ui::own::disconnected(srv, s, on, inputs)).children(local.map(|l| folders(s, view, on, Some(l)))),
+            _ => body.child(crate::cloud::ui::own::disconnected(srv, s, on, inputs)).children(local.map(|l| folders(s, view, on, Some(l)))),
         };
     }
     match &s.account {
@@ -596,7 +596,7 @@ fn conflict_row(f: &FolderSync, p: &fdl_core::remote::cloud::conflict::Pending, 
     let title = title.rsplit_once('.').filter(|(n, _)| !n.is_empty()).map_or(title.clone(), |(n, _)| n.to_string());
     // where it is in the folder (whose name heads the card)
     let dir = p.path.rsplit_once('/').map(|(d, _)| d.replace('/', " / "));
-    let device = super::conflict::outside_name(&p.device);
+    let device = crate::editor::conflict_bar::outside_name(&p.device);
     let who = if p.outside { crate::localized_format!("{} 改的", "Changed by {}", device) } else { crate::localized_format!("在 {} 上改的", "Changed on {}", device) };
     let places = (p.places > 1).then(|| crate::localized_count!(p.places, "{} 处", "{} place", "{} places", p.places));
     let desc = [dir, Some(who), places, Some(ago(p.time))].into_iter().flatten().collect::<Vec<_>>().join(" · ");

@@ -77,7 +77,7 @@ fn apply(e: Event, cx: &mut App) {
             let synced = matches!(rt.states.get(&key), Some(SyncState::Synced { .. }));
             if settled { recount(&key, cx) }
             #[cfg(not(any(target_os = "ios", target_os = "android")))]
-            if synced { crate::mirror_settings::synced(&key, cx) }
+            if synced && let Some(f) = super::SYNCED.get() { f(&key, cx) }
             #[cfg(any(target_os = "ios", target_os = "android"))]
             let _ = synced;
         }
@@ -103,9 +103,7 @@ fn apply(e: Event, cx: &mut App) {
         Event::ExportLink(Err(m)) | Event::Failed(m) => toast(cx, crate::design::ToastTone::Error, m),
         Event::AccountDeleted => { sign_out(false, cx); }
         // A phone holds only the cloud's folders: one removed from the cloud leaves it too.
-        Event::RemovedFromCloud(key) => if super::sync_first() && let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-            let _ = h.update(cx, |w, window, cx| w.drop_removed_folder(&key, window, cx));
-        },
+        Event::RemovedFromCloud(key) => if super::sync_first() { super::ask(super::Ask::DropRemoved(key), cx); },
         Event::Restored(lib) => if let Some(rt) = the(cx) {
             let keys: Vec<String> = rt.home.load().folders.iter().filter(|l| l.library == lib).map(|l| l.key.clone()).collect();
             for k in keys { rt.states.insert(k.clone(), SyncState::Syncing { phase: Phase::Checking, done: 0, total: 0, bytes: None }); rt.sync_now(Some(&k)) }
@@ -180,18 +178,12 @@ pub(super) fn toast(cx: &mut App, tone: crate::design::ToastTone, m: String) {
         if last.as_ref().is_some_and(|(t, at)| *t == m && at.elapsed() < std::time::Duration::from_secs(60)) { return }
         *last = Some((m.clone(), std::time::Instant::now()));
     }
-    if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
-        crate::design::toast::show(w, crate::design::Toast::new(tone, m), cx);
-    }
+    super::ask(super::Ask::Toast(crate::design::Toast::new(tone, m)), cx);
 }
 
 /// Every window saves what it holds; `in_use`: sync is about to look at the files, as it does every
 /// little while, and a 数据库 cell being typed in stays open.
-pub fn flush_windows(in_use: bool, cx: &mut App) {
-    for h in cx.windows().into_iter().filter_map(|w| w.downcast::<crate::app::Workspace>()) {
-        let _ = h.update(cx, |w, _, cx| if !w.store.file_task_busy() && !w.tree_writes_pending() { if in_use { w.flush_in_use(cx); } else { w.flush(cx); } });
-    }
-}
+pub fn flush_windows(in_use: bool, cx: &mut App) { super::ask(super::Ask::Flush { in_use }, cx); }
 
 fn adopt_downloads(cx: &mut App) {
     let store = cx.global::<crate::shared_store::SharedStore>().clone();
@@ -281,7 +273,7 @@ pub fn rebuild(cx: &mut App) {
     status.sync_off = match status.account {
         AccountState::SignedIn { .. } | AccountState::Expired { .. } => off,
         AccountState::SigningIn => false,
-        AccountState::SignedOut => !rt.wanting && !crate::app::cloud::ui::own::choosing(&status) && c.folders.is_empty(),
+        AccountState::SignedOut => !rt.wanting && !crate::cloud::ui::own::choosing(&status) && c.folders.is_empty(),
     };
     if cx.global::<Cloud>().status != status { cx.update_global::<Cloud, _>(|c, _| c.status = status); }
     // which cloud folder each folder here is, looked at off the main thread when either side changed
@@ -613,9 +605,7 @@ pub fn download(library: &str, into: PathBuf, cx: &mut App) {
     rt.joining.push((into.clone(), library.into()));
     // Added as a folder picked in 添加文件夹 is; linked once it is listed. Deferred: the ask may come
     // from inside the window (the phone's folder list), which can't be updated while it is.
-    cx.defer(move |cx| if let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) {
-        let _ = h.update(cx, |w, window, cx| w.add_download_folder(&into, window, cx));
-    });
+    cx.defer(move |cx| { super::ask(super::Ask::AddDownload(into), cx); });
     adopt_downloads(cx);
     changed(cx)
 }
@@ -888,9 +878,7 @@ fn merge_twin(link: &Link, base: &str, other: &Path, twin: super::twins::Twin, s
             match crate::guides::put_away(other) {
                 Ok(()) => {
                     if let Some(k) = &other_key { let _ = store.remove_folder(k); }
-                    let Some(h) = cx.windows().into_iter().find_map(|w| w.downcast::<crate::app::Workspace>()) else { if let Some(rt) = the(cx) { rt.reconcile() } return };
-                    let (key, name) = (link.key.clone(), base.to_string());
-                    let _ = h.update(cx, |w, window, cx| { w.tops_changed(cx); w.rename_folder_top(&key, &name, window, cx) });
+                    super::ask(super::Ask::RenameTop { key: link.key.clone(), name: base.to_string() }, cx);
                     if let Some(rt) = the(cx) { rt.reconcile() }
                     return
                 }
@@ -914,9 +902,7 @@ fn merge_twin(link: &Link, base: &str, other: &Path, twin: super::twins::Twin, s
         "「{}」是云端的，在各设备间同步；「{}」只在这台设备上，里面有云端没有的内容{}。需要的内容可以挪进「{}」，再把「{}」移除。",
         "“{}” is the cloud’s, synced across your devices; “{}” is only on this device and holds things the cloud’s doesn’t{}. Move what you need into “{}”, then remove “{}”.",
         cloud_name, base, what, cloud_name, base);
-    if let Some(w) = cx.windows().into_iter().find(|w| w.downcast::<crate::app::Workspace>().is_some()) {
-        crate::design::toast::show(w, crate::design::Toast::new(crate::design::ToastTone::Info, title).description(body).close_button(), cx);
-    }
+    super::ask(super::Ask::Toast(crate::design::Toast::new(crate::design::ToastTone::Info, title).description(body).close_button()), cx);
 }
 
 pub fn merge_first(key: &str, cx: &mut App) {
@@ -1233,7 +1219,7 @@ pub fn await_token(recover: Option<String>, cx: &mut App) {
     if finding {
         let url = fdl_core::remote::cloud::deploy::token_page();
         if crate::devtools::scripted() { eprintln!("devtools: open {url}") } else { cx.open_url(&url) }
-        crate::app::cloud::ui::own::watch(cx);
+        crate::cloud::ui::own::watch(cx);
         return changed(cx);
     }
     runtime::background("cloud-country", move || {

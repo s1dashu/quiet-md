@@ -206,6 +206,20 @@ pub(super) fn each_inline(doc: &mut Document, f: &mut dyn FnMut(&mut crate::mode
     walk(&mut doc.blocks, f);
 }
 
+/// `each_inline`, looking only.
+pub(super) fn each_inline_ref(doc: &Document, f: &mut dyn FnMut(&crate::model::Inline)) {
+    fn walk(blocks: &[crate::model::Block], f: &mut dyn FnMut(&crate::model::Inline)) {
+        for b in blocks {
+            for r in &b.text.runs { if let Some(i) = r.marks.inline.as_ref() { f(i); } }
+            walk(&b.children, f);
+            if let crate::model::BlockKind::Table(t) = &b.kind {
+                for row in &t.rows { for cell in row { walk(&cell.blocks, f); } }
+            }
+        }
+    }
+    walk(&doc.blocks, f);
+}
+
 /// The library's images and attachments moved from `assets/` to `.assets/`:
 /// `="assets/…"` inside a tag of a DocxXML file.
 pub(super) fn hide_assets_xml(text: &str) -> String {

@@ -59,6 +59,23 @@ fn choices(g: &Gallery, k: K, items: &[(&'static str, &'static str)], w: f32, cx
     }
     m
 }
+/// `design::Select` as 设置 uses it: the keys its trigger's (↩ / space open, ↑ ↓, Esc).
+fn settings_select(g: &Gallery, cx: &mut Cx) -> crate::design::Select {
+    let (k, lit) = (("settings-select", 0), ("settings-select-lit", 0));
+    let open = g.open == Some(k);
+    let me = cx.entity().downgrade();
+    crate::design::Select::new("gallery-select", OPS[g.at(k)], move |e, _, cx| { let _ = me.update(cx, |g, cx| {
+        match e {
+            crate::design::SelectEvent::Open => { g.open = Some(k); let at = g.at(k); g.pick.insert(lit, at); }
+            crate::design::SelectEvent::Close => g.open = None,
+            crate::design::SelectEvent::Highlight(i) => { g.pick.insert(lit, i); }
+            crate::design::SelectEvent::Pick(i) => { g.pick.insert(k, i); g.open = None; }
+        }
+        cx.notify();
+    }); })
+    .items(OPS.iter().enumerate().map(|(i, o)| crate::design::SelectItem::new(format!("gallery-select-{i}"), *o)).collect())
+    .picked(Some(g.at(k))).open(open).lit(open.then(|| g.at(lit))).list_id("gallery-select-list")
+}
 /// A small select of `items`, the picked one shown.
 fn small_select(g: &Gallery, k: K, items: &'static [&'static str], w: f32, cx: &mut Cx) -> Div {
     let list: Vec<(&str, &str)> = items.iter().map(|s| ("", *s)).collect();
@@ -135,6 +152,7 @@ pub fn fields(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(item(&format!("Field（{typed} 个字）"), field_in(&g.inputs.name, w, cx).w(px(220.))))
         .child(item(&format!("Field · Sm {} 高（搜索框）", gg.field_sm_h), small_in(&g.inputs.search, "search", w, cx).w(px(220.))))
         .child(item("Select", drop(g, k, trigger, menu, cx)))
+        .child(item("Select（设置页的下拉，键盘可用）", settings_select(g, cx)))
         .child(item("小选择框（字段）", field_select(g, ("fld", 0), 148., cx)))
         .child(item("小选择框（值）", small_select(g, ("op", 0), &OPS, 108., cx)))
         .child(item("Textarea（公式）", area))
@@ -318,7 +336,7 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(MenuItem::new("sd1").icon("page-width").label("页面宽度").submenu(true).open(sub_open)
             .on_hover(crate::design::sub_hover(cx.listener(move |g, on: &bool, _, cx| if *on && !g.is(sub_k) { g.on.insert(sub_k); cx.notify(); })))
             .on_click(tap(cx, move |g, _, _| g.flip(sub_k)))
-            .when(sub_open, |d| d.child(div().absolute().top_0().left_0().child(deferred(crate::design::beside(Bounds::new(point(px(0.), px(-crate::design::menu::SUB_RISE)), size(px(220. - 2. * crate::design::menu::PAD), px(0.))), 0., false).position_mode(AnchoredPositionMode::Local).child(sub)).with_priority(1)))))
+            .when(sub_open, |d| d.child(div().absolute().top_0().left_0().child(deferred(crate::design::beside(Bounds::new(point(px(0.), px(-crate::design::menu::SUB_RISE)), size(px(220. - 2. * crate::design::menu::PAD), px(0.))), 0., false).position_mode(AnchoredPositionMode::Local).child(sub)).with_priority(crate::design::layer::DOC)))))
         .child(MenuItem::new("sd2").icon("search").label("查找和替换").shortcut("⌘F").on_hover(shut(cx)).on_click(says(cx, "查找和替换")))
         .child(MenuItem::new("sd5").icon("copy").label("创建副本").shortcut("⌘D").on_hover(shut(cx)).on_click(says(cx, "创建副本")))
         .child(MenuItem::new("sd7").icon("info").label("文档信息").disabled(true).on_hover(shut(cx)))

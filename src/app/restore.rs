@@ -7,12 +7,13 @@ use std::hash::{Hash, Hasher};
 use crate::restore::{DELAY, Tree, remember_caret, set_hash};
 
 impl Tree {
-    fn of(w: &Workspace) -> Tree {
+    fn of(w: &Workspace, cx: &App) -> Tree {
         // only what is still listed: a folder deleted or gone with its top-level folder isn't carried on
-        let mut expanded: Vec<String> = w.expanded.iter().filter(|id| w.entries.iter().any(|e| &e.id == *id)).cloned().collect();
-        let mut folded_tops: Vec<String> = w.folded_tops.iter().cloned().collect();
+        let sb = w.sidebar.read(cx);
+        let mut expanded: Vec<String> = sb.expanded.iter().filter(|id| w.entries.iter().any(|e| &e.id == *id)).cloned().collect();
+        let mut folded_tops: Vec<String> = sb.folded_tops.iter().cloned().collect();
         expanded.sort(); folded_tops.sort();
-        Tree { expanded, folded_tops, folded: w.folded }
+        Tree { expanded, folded_tops, folded: sb.folded }
     }
 }
 
@@ -20,12 +21,14 @@ impl Workspace {
     /// The main window's sidebar as it was left, back (`open_start`, before the page it starts on).
     /// False when none was written (a first launch: the guides' folders open, the user's own stay
     /// folded, as ever).
-    pub(crate) fn restore_tree(&mut self) -> bool {
+    pub(crate) fn restore_tree(&mut self, cx: &mut App) -> bool {
         if self.frame != Frame::Main || cfg!(target_family = "wasm") { return false }
         let Some(tree) = self.store.settings().sidebar_tree.and_then(|v| serde_json::from_value::<Tree>(v).ok()) else { return false };
-        self.expanded = tree.expanded.into_iter().collect();
-        self.folded_tops = tree.folded_tops.into_iter().collect();
-        self.folded = tree.folded;
+        self.sidebar.update(cx, |s, _| {
+            s.expanded = tree.expanded.into_iter().collect();
+            s.folded_tops = tree.folded_tops.into_iter().collect();
+            s.folded = tree.folded;
+        });
         true
     }
 
@@ -47,7 +50,8 @@ impl Workspace {
             (s.anchor.block.0, s.anchor.offset, s.head.block.0, s.head.offset).hash(&mut h);
         }
         if self.frame == Frame::Main {
-            (set_hash(self.expanded.iter()), set_hash(self.folded_tops.iter()), self.folded).hash(&mut h);
+            let sb = self.sidebar.read(cx);
+            (set_hash(sb.expanded.iter()), set_hash(sb.folded_tops.iter()), sb.folded).hash(&mut h);
         }
         let now = h.finish();
         let was = self.place_seen.replace(now);
@@ -73,7 +77,7 @@ impl Workspace {
         let mut pages = self.parked_pages_open();
         if let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) { pages.push((id, ed)); }
         for (id, ed) in pages { let at = ed.read(cx).caret_place(); remember_caret(&mut s.carets, &id, at); }
-        if self.frame == Frame::Main && !self.tabs.window_closed && !self.entries.is_empty() { s.sidebar_tree = serde_json::to_value(Tree::of(self)).ok(); }
+        if self.frame == Frame::Main && !self.tabs.window_closed && !self.entries.is_empty() { s.sidebar_tree = serde_json::to_value(Tree::of(self, cx)).ok(); }
         if (s.carets.clone(), s.sidebar_tree.clone()) == before { return }
         if let Err(e) = self.store.save_settings(&s) { crate::logging::write(&format!("Could not save the window's place: {e:#}")); }
     }

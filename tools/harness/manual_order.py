@@ -70,9 +70,11 @@ def order(lib, folder="Project"):
 
 
 # Into Project's page, as a grid or a list.
-OPEN = "row Project\nwait 800\n"
-LIST = "anchor page-view\nwait 300\nrow List\nwait 500\n"
-TITLE = "anchor page-view\nwait 300\nrow Title\nwait 500\n"
+# the shot draws the page: off screen the window may not, and the cards' anchors are recorded when drawn
+OPEN = "row Project\nwait 800\nshot opened\n"
+# the 显示 menu stays open after a pick: Esc shuts it
+LIST = "anchor page-view\nwait 300\nrow List\nwait 500\nkey escape\nwait 300\n"
+TITLE = "anchor page-view\nwait 300\nrow Title\nwait 500\nkey escape\nwait 300\n"
 
 
 def drag(src, to, fx, fy, shot=None):

@@ -1392,8 +1392,10 @@ fn sync_inner(run: &Run, link: &Link, folder: &dyn Folder, assume: bool, paused:
     if state.repo != link.library { state = State::new(&link.library, "main"); state.save(&dir)? }
     let remote = run.remote(&link.library)?;
     // Synced while the library was encrypted, or before it was (cloud-e2ee-removal.md): where it was is
-    // the plaintext copy of its last commit; none found (history cleared since), compared afresh.
-    if !remote.sealed() && let Some(c) = state.commit.clone() && remote.commit_obj(&c).is_err()
+    // the plaintext copy of its last commit; none found (history cleared since), compared afresh. Only when
+    // the commit is gone or can't be read in the clear: a request the network lost isn't that, and taking it
+    // for it left a device with no base, asking the first sync's question of a folder it had synced.
+    if !remote.sealed() && let Some(c) = state.commit.clone() && remote.commit_obj(&c).is_err_and(|e| matches!(e, Error::NotFound(_) | Error::Other(_) | Error::Locked(_)))
         && let Some(h) = remote.head_seq()?.commit {
         state.commit = remote.find_unsealed(&h, &c)?;
         state.save(&dir)?;

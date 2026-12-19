@@ -30,12 +30,12 @@ pub(crate) fn curl_proxy() -> Option<CurlProxy> {
     #[cfg(any(target_family = "wasm", target_os = "ios"))]
     { None }
     #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
-    { curl_proxy_of(&fdl_core::remote::proxy::route(), ["no_proxy", "NO_PROXY"].iter().find_map(|k| std::env::var(k).ok())) }
+    { curl_proxy_of(&fdl_core::proxy::route(), ["no_proxy", "NO_PROXY"].iter().find_map(|k| std::env::var(k).ok())) }
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
-fn curl_proxy_of(r: &fdl_core::remote::proxy::Route, no_proxy: Option<String>) -> Option<CurlProxy> {
-    let env = r.from == fdl_core::remote::proxy::Source::Env;
+fn curl_proxy_of(r: &fdl_core::proxy::Route, no_proxy: Option<String>) -> Option<CurlProxy> {
+    let env = r.from == fdl_core::proxy::Source::Env;
     let bypass = match no_proxy.map(|n| n.split(',').map(str::trim).filter(|h| !h.is_empty()).collect::<Vec<_>>().join(",")) {
         Some(n) if env && !n.is_empty() => n,
         _ => r.bypass.clone(),
@@ -50,7 +50,7 @@ mod tests {
     #[test]
     fn environment_proxy_goes_to_curl_tidied() {
         use super::{curl_proxy_of, curl_via};
-        use fdl_core::remote::proxy::{Route, Source, url_of};
+        use fdl_core::proxy::{Route, Source, url_of};
         let env = Route { proxies: vec![url_of(" http://127.0.0.1:7892 ")], direct: false, bypass: "localhost,127.0.0.1,::1".into(), from: Source::Env };
         let p = curl_proxy_of(&env, Some(" example.com , .corp ,".into())).unwrap();
         assert_eq!((p.url.as_str(), p.bypass.as_str(), p.direct), ("http://127.0.0.1:7892", "example.com,.corp", false));

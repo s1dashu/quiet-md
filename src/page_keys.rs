@@ -14,11 +14,11 @@ pub struct PageNav {
     /// Cards in a row (1 in the list), and the items in order, as drawn last.
     pub cols: Cell<usize>,
     pub ids: RefCell<Vec<String>>,
-    /// The item with the ring this frame.
-    pub lit: RefCell<Option<String>>,
+    /// The item with the ring this frame (shared with the cards that draw it).
+    pub lit: std::rc::Rc<RefCell<Option<String>>>,
 }
 impl PageNav {
-    pub fn new(cx: &mut App) -> Self { PageNav { handle: cx.focus_handle().tab_stop(true), cursor: None, cols: Cell::new(1), ids: RefCell::new(vec![]), lit: RefCell::new(None) } }
+    pub fn new(cx: &mut App) -> Self { PageNav { handle: cx.focus_handle().tab_stop(true), cursor: None, cols: Cell::new(1), ids: RefCell::new(vec![]), lit: Default::default() } }
 }
 
 /// Where `key` takes the cursor at `at` among `n` items `cols` to a row.

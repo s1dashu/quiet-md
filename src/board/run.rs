@@ -655,7 +655,7 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
     let data = parse_clipboard(text.as_deref(), html.as_deref(), plain);
     let mimes: Vec<&str> = images.iter().map(|i| i.format.mime_type()).collect();
     let at = if me.bounds.get().contains(&me.pointer) { me.scene_point(me.pointer) } else { view_center(me) };
-    if images.is_empty() && !plain && !paths.is_empty() && paths.iter().all(|p| crate::editor::image::is_local_image_file(p)) {
+    if images.is_empty() && !plain && !paths.is_empty() && paths.iter().all(|p| crate::pictures::is_local_image_file(p)) {
         super::tools::image::insert_files(me, paths, at, window, cx);
         return;
     }
@@ -677,7 +677,7 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
                 return;
             }
             let imgs: Vec<(Vec<u8>, String, Option<String>)> = ix.iter().filter_map(|i| images.get(*i)).filter_map(|img| {
-                crate::editor::image::clipboard_image_data(img).ok().map(|(b, ext)| (b.into_owned(), ext.to_string(), None))
+                crate::pictures::clipboard_image_data(img).ok().map(|(b, ext)| (b.into_owned(), ext.to_string(), None))
             }).collect();
             // `errors.imageInsertError`: none of them could be read
             if imgs.is_empty() && !ix.is_empty() { return toast(Tone::Error, tr("无法插入图像。请稍后再试……", "Couldn't insert image. Try again later..."), cx); }

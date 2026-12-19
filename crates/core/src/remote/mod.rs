@@ -23,7 +23,8 @@ mod fake;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod gh;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
-pub mod proxy;
+/// (a module of the core's own, below the store: what `curl` asks needs nothing of the rest of `remote`)
+pub use crate::proxy;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod ureq_http;
 mod github;

@@ -7,6 +7,7 @@
 static PATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Connects to `dx serve`'s devtools socket (its address comes in the environment `dx` starts us with).
+#[cfg(not(target_family = "wasm"))]
 pub fn start() {
     #[cfg(feature = "hotpatch")]
     {
@@ -16,6 +17,7 @@ pub fn start() {
 }
 
 /// Draws every window again after a patch lands.
+#[cfg(not(target_family = "wasm"))]
 pub fn watch(_cx: &mut gpui::App) {
     #[cfg(feature = "hotpatch")]
     _cx.spawn(async move |cx| {

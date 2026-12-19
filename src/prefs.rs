@@ -7,6 +7,7 @@ use crate::l10n::{Lang, translate};
 use serde::{Deserialize, Serialize};
 use fdl_core::board::app_state::{AppState, BoxSelectionMode, InputDevice, STATS_ELEMENT_PROPERTIES, STATS_GENERAL};
 use std::path::{Path, PathBuf};
+use fdl_core::app_settings::{FolderLook, PageWidth};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::RwLock;
 
@@ -43,7 +44,7 @@ pub fn typewriter() -> bool { TYPEWRITER.load(Ordering::Relaxed) }
 pub fn title_mode() -> u8 { TITLE_MODE.load(Ordering::Relaxed) }
 pub(crate) fn title_mode_of(pref: &str) -> u8 { match pref { "small" => 1, "hidden" => 2, _ => 0 } }
 /// 外观 › 默认页宽 (#585, #604): the width of a document that hasn't picked its own in 「…」.
-pub fn page_width() -> crate::store::PageWidth { [crate::store::PageWidth::Standard, crate::store::PageWidth::Wide, crate::store::PageWidth::Full][PAGE_WIDTH.load(Ordering::Relaxed) as usize % 3] }
+pub fn page_width() -> PageWidth { [PageWidth::Standard, PageWidth::Wide, PageWidth::Full][PAGE_WIDTH.load(Ordering::Relaxed) as usize % 3] }
 pub(crate) fn page_width_of(pref: &str) -> u8 { match pref { "wide" => 1, "full" => 2, _ => 0 } }
 /// 外观 › 文档信息: the row under a title with when it was made and last changed (`editor/reading.rs`).
 pub fn doc_info() -> bool { DOC_INFO.load(Ordering::Relaxed) }
@@ -324,6 +325,9 @@ pub struct Preferences {
     pub live_context: bool,
     /// The panel has said once that the selection goes along (`live_context`).
     pub live_context_hinted: bool,
+    /// 设置 › Agent › 打开文档时显示在 (`show_aside::On`): "" another screen (the default), "here" the one in
+    /// use, "behind" switched in the background.
+    pub agent_open_on: String,
     /// 拼写和语法 › 检查语法 (macOS): grammar issues get a green one. Off by default, as TextEdit's
     /// 同时检查语法 is.
     pub grammar_check: bool,
@@ -445,7 +449,7 @@ pub fn migrate_ask_due() -> bool { unix_now().saturating_sub(prefs().migrate_lat
 impl Default for Preferences {
     fn default() -> Self {
         let lang = crate::l10n::system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, live_context: true, live_context_hinted: false, grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, live_context: true, live_context_hinted: false, agent_open_on: String::new(), grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -465,9 +469,10 @@ impl Preferences {
     }
 }
 
-fn path() -> std::path::PathBuf { crate::store::Store::settings_dir().join("preferences.json") }
+fn path() -> std::path::PathBuf { fdl_core::app_settings::settings_dir().join("preferences.json") }
 
 /// Show the interface in `lang` without saving it (first launch, before the library exists).
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn show_lang(lang: Lang) {
     let mut p = prefs();
     p.set_lang(lang);
@@ -480,8 +485,8 @@ pub fn load() {
     *STAMP.lock().unwrap() = stamp();
     let mut p = fdl_core::vfs::read(path()).ok().and_then(|b| serde_json::from_slice::<Preferences>(&b).ok()).unwrap_or_default();
     if settle_usage_stats(&mut p) { keep_usage_stats(p.usage_stats.unwrap_or(true)); }
-    if let Some(root) = look_dir() {
-        let look = crate::store::Store::look_at(&root);
+    if let Some(root) = look_dir() && let Some(io) = looks() {
+        let look = (io.read)(&root);
         let d = Preferences::default();
         p.theme = look.theme.unwrap_or(d.theme);
         p.feishu = look.feishu.unwrap_or(d.feishu);
@@ -513,14 +518,24 @@ fn keep_usage_stats(on: bool) {
 
 /// The top-level folder whose look is in use: the one in front, when a top-level folder is open.
 fn look_dir() -> Option<std::path::PathBuf> {
-    let root = crate::store::Store::active_dir();
-    (has_folders() && root.join(fdl_core::library_paths::INTERNAL).exists()).then_some(root)
+    let root = fdl_core::app_settings::active_dir();
+    (has_folders() && looks().is_some() && root.join(fdl_core::library_paths::INTERNAL).exists()).then_some(root)
 }
+
+/// A top-level folder's look read and written (`Store::{look_at, save_look_at}`): kept in the
+/// library's own format, given with the folders (`set_has_folders`) so the preferences, which
+/// every part of the interface reads, don't reach the whole store.
+pub(crate) struct Looks {
+    pub(crate) read: fn(&Path) -> FolderLook,
+    pub(crate) write: fn(&Path, &FolderLook) -> anyhow::Result<()>,
+}
+static LOOKS: std::sync::OnceLock<Looks> = std::sync::OnceLock::new();
+fn looks() -> Option<&'static Looks> { LOOKS.get() }
 
 /// Whether any top-level folder is open (none before first launch picks one).
 fn has_folders() -> bool { HAS_FOLDERS.load(Ordering::Relaxed) }
 static HAS_FOLDERS: AtomicBool = AtomicBool::new(false);
-pub(crate) fn set_has_folders(on: bool) { HAS_FOLDERS.store(on, Ordering::Relaxed); }
+pub(crate) fn set_has_folders(on: bool, looks: Looks) { let _ = LOOKS.set(looks); HAS_FOLDERS.store(on, Ordering::Relaxed); }
 
 /// What a change of preferences does above this layer: the document theme and fonts, names sorted
 /// again, the phone's shortcuts (`settings::effects`). Set before anything reads the preferences
@@ -577,9 +592,24 @@ pub fn prefs() -> Preferences {
     PREFS.read().unwrap().clone().unwrap_or_default()
 }
 
+/// The preferences changed here (`set`): what they were and are. The window side
+/// (`app::settings::prefs_changed`, observing it) brings the app and every window along.
+pub struct Changed { pub old: Preferences, pub new: Preferences }
+impl gpui::Global for Changed {}
+
+/// Change the preferences: saved, then `Changed` set, so whatever shows them follows.
+pub fn set(f: impl FnOnce(&mut Preferences), cx: &mut gpui::App) -> anyhow::Result<()> {
+    let old = prefs();
+    let mut new = old.clone();
+    f(&mut new);
+    save(&new)?;
+    cx.set_global(Changed { old, new });
+    Ok(())
+}
+
 pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
     use std::io::Write;
-    let root = crate::store::Store::settings_dir();
+    let root = fdl_core::app_settings::settings_dir();
     fdl_core::vfs::create_dir_all(&root)?;
     let tmp = root.join("preferences.json.tmp");
     let mut f = fdl_core::vfs::File::create(&tmp)?;
@@ -588,9 +618,9 @@ pub(crate) fn save(p: &Preferences) -> anyhow::Result<()> {
     fdl_core::vfs::rename(tmp, path())?;
     *STAMP.lock().unwrap() = stamp();
     // The document theme, font and 正文字号 are the top-level folder in front's (W21).
-    if let Some(root) = look_dir() {
-        let look = crate::store::FolderLook { theme: Some(p.theme.clone()), feishu: Some(p.feishu), doc_family: Some(p.doc_family.clone()), doc_size: Some(p.doc_size.clone()) };
-        if crate::store::Store::look_at(&root) != look { crate::store::Store::save_look_at(&root, &look)?; }
+    if let Some(root) = look_dir() && let Some(io) = looks() {
+        let look = FolderLook { theme: Some(p.theme.clone()), feishu: Some(p.feishu), doc_family: Some(p.doc_family.clone()), doc_size: Some(p.doc_size.clone()) };
+        if (io.read)(&root) != look { (io.write)(&root, &look)?; }
     }
     apply(p.clone());
     Ok(())

@@ -87,9 +87,11 @@ impl Element for Enter {
     fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, b: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> f32 {
         let mouse = window.mouse_position();
         let (want, dur) = (self.side, self.dur.as_secs_f32());
+        // the executor's clock: a test's simulated time, the wall's in the app
+        let now = cx.background_executor().now();
         let (t, side) = window.with_element_state(id.unwrap(), |s: Option<Born>, _| {
-            let s = s.unwrap_or_else(|| Born { at: on().then(Instant::now), side: want.unwrap_or_else(|| side_of(b, mouse)) });
-            ((s.at.map_or(1., |a| a.elapsed().as_secs_f32() / dur), s.side), s)
+            let s = s.unwrap_or_else(|| Born { at: on().then_some(now), side: want.unwrap_or_else(|| side_of(b, mouse)) });
+            ((s.at.map_or(1., |a| now.duration_since(a).as_secs_f32() / dur), s.side), s)
         });
         let t = self.at.unwrap_or(t.min(1.));
         if t < 1. && self.at.is_none() { window.request_animation_frame(); }

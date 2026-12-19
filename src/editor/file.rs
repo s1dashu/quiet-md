@@ -344,7 +344,7 @@ impl R<'_> {
         let active = !self.ghost && ed.active_file(self.focused) == Some(id);
         let selected = active
             || self.selected.contains(&id)
-            || !self.ghost && !ed.core.sel.is_collapsed() && !ed.core.in_block_mode() && ed.core.atomic_selected(id, &self.units);
+            || !self.ghost && !ed.core.sel.is_collapsed() && !ed.core.in_block_mode() && ed.core.atomic_selected_by(id, || self.units());
         let hovered = !self.ghost && !selected && ed.handle_block() == Some(id);
         // `hovered` covers the pointer over the block and its open handle
         // menu; only the menu gets the accent-tinted ring (as code blocks do).

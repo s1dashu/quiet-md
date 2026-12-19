@@ -354,6 +354,14 @@ fn to_vim_key(ks: &Keystroke) -> Option<VimKey> {
     Some(VimKey { key, ch, ctrl, shift, alt })
 }
 
+/// ⌘⇧J: flips 设置's Vim 编辑模式 (preferences.json) and says what it did in `window`.
+pub fn toggle(window: &mut gpui::Window, cx: &mut gpui::App) {
+    let on = !crate::prefs::vim();
+    if crate::typewriter::set_pref(|p| p.vim = on, window, cx) {
+        crate::ui::toast(window, crate::ui::ToastKind::Success, if on { crate::l10n::tr("Vim 编辑模式已打开", "Vim mode on") } else { crate::l10n::tr("Vim 编辑模式已关闭", "Vim mode off") }, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Keystroke, Modifiers, Operator, PendingPrefix, WHICH_KEY_DELAY, WHICH_KEY_DELAY_SPACE, px, sticky_goal, to_vim_key, which_key_delay};

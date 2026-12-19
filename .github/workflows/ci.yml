@@ -5,7 +5,8 @@ name: CI
 # run on pull requests, every night and on workflow_dispatch (run it before a release).
 on:
   push:
-    branches: [main]
+    # check/*: a branch pushed there gets the quick job alone, to lint the other systems before it goes to main.
+    branches: [main, 'check/**']
     # Docs-only pushes skip CI. Pull requests run all required check jobs,
     # but skip expensive compilation and packaging if only docs/site files changed.
     paths-ignore:
@@ -47,8 +48,8 @@ jobs:
           # Type-checks the cfg(windows) code without a Windows runner; it never links.
           - name: Windows cfg clippy
             target: x86_64-pc-windows-gnu
-          # The website's demo builds the app for wasm32 (web/README.md). No -D warnings: code the web build
-          # leaves unused would warn; clippy.toml's panicking std calls are denied in source for wasm32.
+          # The website's demo builds the app for wasm32 (web/README.md); what only the desktop uses is cfg'd
+          # out of it, and clippy.toml's panicking std calls are denied in source for wasm32.
           - name: Web wasm32 clippy
             target: wasm32-unknown-unknown
           # The Android app (packaging/android): the cfg(target_os = "android") code and vendor/gpui_android.
@@ -89,7 +90,7 @@ jobs:
           # mingw on 22.04 targets an old Windows by default; sqlite needs Vista+ APIs (GetTickCount64).
           CFLAGS_x86_64_pc_windows_gnu: -D_WIN32_WINNT=0x0A00
         run: |
-          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then cargo clippy --locked --target wasm32-unknown-unknown --bin quiet_md; exit; fi
+          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then cargo clippy --locked --target wasm32-unknown-unknown --bin quiet_md -- -D warnings; exit; fi
           if [ "${{ matrix.target }}" = aarch64-apple-ios-sim ]; then
             IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo clippy --locked --target aarch64-apple-ios-sim -p quiet_md -p fdl_core -- -D warnings; exit
           fi

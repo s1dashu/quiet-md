@@ -18,6 +18,7 @@ pub(crate) const ZOOM_MAX: f32 = 4.;
 pub struct AvatarCrop { pub path: PathBuf, pub(crate) w: f32, pub(crate) h: f32, pub(crate) zoom: f32, pub(crate) cx: f32, pub(crate) cy: f32, pub(crate) drag: Option<(Point<Pixels>, f32, f32)>, pub(crate) slide: bool, pub(crate) slider: Rc<Cell<Bounds<Pixels>>> }
 
 impl AvatarCrop {
+    #[cfg(not(target_family = "wasm"))]
     pub fn new(path: PathBuf, w: f32, h: f32) -> Self { AvatarCrop { path, w, h, zoom: 1., cx: w / 2., cy: h / 2., drag: None, slide: false, slider: Rc::default() } }
     /// Points on screen a pixel of the picture takes.
     pub(crate) fn scale(&self) -> f32 { CIRCLE / self.w.min(self.h) * self.zoom }
@@ -29,5 +30,6 @@ impl AvatarCrop {
     }
     pub(crate) fn set_zoom(&mut self, z: f32) { self.zoom = z.clamp(1., ZOOM_MAX); self.clamp() }
     /// The square kept: its corner and side, in the picture's pixels.
+    #[cfg(not(target_family = "wasm"))]
     pub fn square(&self) -> (f32, f32, f32) { let side = CIRCLE / self.scale(); (self.cx - side / 2., self.cy - side / 2., side) }
 }

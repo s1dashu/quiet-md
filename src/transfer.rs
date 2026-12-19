@@ -9,17 +9,9 @@ use crate::model::{Block, BlockKind, Document, RichText};
 use gpui::*;
 use std::path::{Path, PathBuf};
 
-/// The open 导出 Markdown 设置 dialog: the page, and 所有内容 picked.
-pub struct ExportMd {
-    pub id: String,
-    pub all: bool,
-}
-
 const MARKDOWN_EXTS: [&str; 6] = ["md", "markdown", "mdown", "mdx", "mark", "txt"];
 
-/// What the header's 导入 menu picks.
-#[derive(Clone, Copy)]
-pub(crate) enum ImportKind { Markdown, Folder, SiYuan, DocxXml, Csv }
+pub(crate) use crate::import_sources::ImportKind;
 
 /// What a 导入 row does: a kind of file to pick, or the 从其他应用导入… panel.
 #[derive(Clone, Copy)]
@@ -43,10 +35,6 @@ pub(crate) fn import_list() -> Vec<(&'static str, &'static str, &'static str, Op
 pub(crate) const IMPORT_FOLDER_LIMIT: usize = 2000;
 /// Bigger files are not documents.
 const IMPORT_FILE_LIMIT: u64 = 32 * 1024 * 1024;
-
-/// The 从其他应用导入… panel while open: where its imports go (`import_items`' parent), and the
-/// folders of other apps found on this computer (None while still looking).
-pub(crate) struct ImportApps { pub(crate) parent: Option<String>, pub(crate) found: Option<Vec<crate::import_sources::Found>>, pub(crate) choose: Option<Choice> }
 
 /// An Obsidian vault is still Obsidian's: the panel asks whether to use it where it is or copy it
 /// (`Pick`: the vault is yet to be picked; `At`: this vault, found or picked through 导入文件夹…).
@@ -430,6 +418,16 @@ pub fn markdown_document(path: &Path, assets: &Path) -> std::io::Result<Document
         blocks.push(Block::text(""));
     }
     Ok(Document { title: RichText::plain(stem), icon: None, cover: None, blocks, props: None, comments: vec![] })
+}
+
+/// The 导入 rows, bringing things into `parent` (None: the top-level folder in front): the 导入 submenu
+/// of every 新建 menu. `pick` runs the one picked.
+pub(crate) fn items(parent: Option<String>, pick: std::rc::Rc<dyn Fn(ImportPick, Option<String>, &mut Window, &mut App)>) -> Vec<crate::design::MenuItem> {
+    import_list().into_iter().map(|(id, glyph, label, desc, what)| {
+        let (parent, pick) = (parent.clone(), pick.clone());
+        let row = crate::design::MenuItem::new(id).icon(glyph).label(label);
+        match desc { Some(d) => row.description(d), None => row }.on_click(move |_, window, cx| pick(what, parent.clone(), window, cx))
+    }).collect()
 }
 
 #[cfg(test)]

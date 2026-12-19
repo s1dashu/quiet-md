@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::cloud::Cloud;
-use crate::cloud::ui::{Act, OnAct, conflict, page, sidebar};
+use crate::cloud::ui::{Act, OnAct, page, sidebar};
+use crate::editor::conflict_bar as conflict;
 use crate::design::{Avatar, Card, Notice, Progress, Separator, Spinner, StatusDot};
 use fdl_core::remote::cloud::status::*;
 

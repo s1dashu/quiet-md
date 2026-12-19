@@ -154,7 +154,7 @@ impl<'a> Cloudflare<'a> {
     fn database(&self, acc: &str, name: &str, region: &str) -> Result<String> {
         let found = self.call("GET", &format!("/accounts/{acc}/d1/database?name={}", query(name)), None)?;
         if let Some(db) = found.as_array().and_then(|l| l.iter().find(|d| d["name"] == name)) { return Ok(db["uuid"].as_str().unwrap_or_default().into()) }
-        let v = self.call("POST", &format!("/accounts/{acc}/d1/database"), Some(json!({ "name": name, "primary_location_hint": region })))?;
+        let v = self.call("POST", &format!("/accounts/{acc}/d1/database"), Some(json!({ "name": name, "primary_location_hint": storage_region(region).to_uppercase() })))?;
         v["uuid"].as_str().map(String::from).ok_or_else(|| Error::Other("Cloudflare made the database but didn't say its id".into()))
     }
 
@@ -171,7 +171,7 @@ impl<'a> Cloudflare<'a> {
     }
 
     fn bucket(&self, acc: &str, name: &str, region: &str) -> Result<()> {
-        match self.raw("POST", &format!("/accounts/{acc}/r2/buckets"), Some((json!({ "name": name, "locationHint": region }).to_string().into_bytes(), "application/json".into())))? {
+        match self.raw("POST", &format!("/accounts/{acc}/r2/buckets"), Some((json!({ "name": name, "locationHint": storage_region(region) }).to_string().into_bytes(), "application/json".into())))? {
             Ok(_) | Err(Failed { code: 10004, .. }) => Ok(()),
             Err(f) => Err(self.error("r2/buckets", f)),
         }
@@ -242,6 +242,10 @@ pub fn country_here(http: &dyn Http) -> Option<String> {
     http.send(Request { method: "GET".into(), url: "https://www.cloudflare.com/cdn-cgi/trace".into(), headers: vec![], body: None }).ok()
         .and_then(|r| String::from_utf8(r.body).ok()).and_then(|t| t.lines().find_map(|l| l.strip_prefix("loc=").map(str::to_string)))
 }
+
+/// Where D1 and R2 can put `region` (a Durable Objects one): they have no South America, Africa or
+/// Middle East and refuse those (#812), so the nearest of theirs. D1 takes it in capitals.
+fn storage_region(region: &str) -> &str { match region { "sam" => "enam", "afr" => "weur", "me" => "eeur", r => r } }
 
 /// The region nearest this computer; `weur` when it can't tell.
 pub fn region_here(http: &dyn Http) -> String { country_here(http).map_or_else(|| "weur".into(), |c| region_of(&c).into()) }
@@ -453,7 +457,8 @@ mod tests {
                 ("GET", p) if p.starts_with("/accounts/acc1/d1/database?name=") => ok(json!(self.dbs.lock().unwrap().iter().map(|n| json!({ "name": n, "uuid": format!("db-{n}") })).collect::<Vec<_>>())),
                 ("POST", "/accounts/acc1/d1/database") => {
                     let b: Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
-                    assert!(b["primary_location_hint"].is_string());
+                    // D1's own names, in capitals, never a Durable Objects one it doesn't have (#812)
+                    assert!(["WNAM", "ENAM", "WEUR", "EEUR", "APAC", "OC"].contains(&b["primary_location_hint"].as_str().unwrap()));
                     let n = b["name"].as_str().unwrap().to_string();
                     self.dbs.lock().unwrap().push(n.clone());
                     ok(json!({ "uuid": format!("db-{n}") }))
@@ -542,6 +547,12 @@ mod tests {
         assert_eq!(region_of("CN"), "apac");
         assert_eq!(region_of("DE"), "weur");
         assert_eq!(region_of("US"), "enam");
+        // D1 and R2 have no Africa, South America or Middle East (#812)
+        assert_eq!([storage_region("afr"), storage_region("sam"), storage_region("me"), storage_region("apac")], ["weur", "enam", "eeur", "apac"]);
+        let cf = FakeCf::default();
+        let mut o = Options::new("0.2.4");
+        o.region = Some("afr".into());
+        deploy(&cf, "tok", &o, &|_| {}).unwrap();
         assert!(older("0.2.3", "0.2.4") && !older("0.2.4", "0.2.4") && !older("0.3.0", "0.2.4") && older("button", "0.2.4"));
         assert_eq!(worker_name("https://quiet-sync.han.workers.dev").as_deref(), Some("quiet-sync"));
         assert_eq!(worker_name("https://sync.example.com"), None);

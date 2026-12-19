@@ -9,5 +9,7 @@ pub mod groups { pub use crate::board::groups::select_groups_for_selected_elemen
 pub mod history { pub use crate::board::history::CaptureUpdateAction; }
 pub mod mutate { pub use crate::board::mutate::mutate_element; }
 pub mod transform { pub use crate::board::transform::{TransformOpts, convert_to_excalidraw_elements}; }
-pub mod types { pub use crate::board_model::types::{BindMode, Element, StartOrEnd}; }
-pub mod whiteboard { pub use crate::whiteboard::{ApproxMeasure, Board, board_of, file_doc}; }
+pub mod types { pub use crate::board_model::types::{BindMode, Element, FileData, StartOrEnd}; }
+pub mod whiteboard { pub use crate::whiteboard::{ApproxMeasure, Board, DEFAULT_HEIGHT, board_of, file_doc}; }
+pub mod export_svg { pub use crate::board::export_svg::{SvgExportOpts, export_to_svg}; }
+pub mod text_measure { pub use crate::board::text_measure::{Font, Measure, TestMeasure}; }

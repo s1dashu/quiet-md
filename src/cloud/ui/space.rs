@@ -223,7 +223,7 @@ fn help(quota: u64) -> AnyElement {
             .child(crate::design::Popover::new("sync-space-help-pop").padded().w(px(300.)).gap(px(6.))
                 .on_mouse_down_out(|_, window, _| { HELP.set((false, HELP.get().1)); window.refresh() })
                 .children(lines.into_iter().map(|l| div().w_full().min_w_0().text_size(px(geo().text)).line_height(px(geo().text * 1.5)).child(l)))))
-            .with_priority(2)
+            .with_priority(crate::design::layer::MENU)
     });
     div().relative().flex_none().my(px(-4.))
         .child(b)

@@ -85,3 +85,41 @@ pub fn explain(f: &FolderSync, quota: Option<u64>, on: &OnAct) -> Popover {
     for b in fix_buttons(&id, fixes, on) { n = n.action(b); }
     Popover::new(SharedString::from(id)).padded().w(px(crate::design::menu_w::LG + 32.)).child(n)
 }
+
+/// The explanation open in this window (`Cloud::pop`), hung under the dot.
+pub fn pop_in(window: &Window, cx: &mut App) -> Option<AnyElement> {
+    let (at, key, pos) = Cloud::pop(cx)?.clone();
+    if at != window.window_handle() { return None }
+    let s = Cloud::status(cx);
+    let f = s.folders.iter().find(|f| f.key == key && matches!(f.state, SyncState::Attention(_)))?.clone();
+    let quota = s.usage.map(|u| u.quota);
+    let pop = explain(&f, quota, &act::on()).occlude().on_mouse_down_out(|_, window, cx| { Cloud::set_pop(None, cx); window.refresh(); });
+    Some(deferred(anchored().position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(pop)).with_priority(crate::design::layer::MENU).into_any_element())
+}
+
+/// The mark beside top-level folder `key`'s name in the sidebar of window `at`.
+pub fn mark_of(key: &str, at: AnyWindowHandle, cx: &mut App) -> Option<AnyElement> {
+    // a phone's folder only on this device has no library and still shows the dot
+    let f = Cloud::status(cx).folders.iter().find(|f| f.key == key && (f.library.is_some() || matches!(f.state, SyncState::Attention(Reason::LocalOnly)))).cloned()?;
+    // a sync shows once it has gone on for SETTLE; a redraw then puts the ring up if it still is
+    if matches!(f.state, SyncState::Syncing { .. }) {
+        let (fresh, young) = SYNCING.with_borrow_mut(|m| { let fresh = !m.contains_key(key); let at = *m.entry(key.to_string()).or_insert_with(web_time::Instant::now); (fresh, at.elapsed() < SETTLE) });
+        if young {
+            if fresh { cx.spawn(async move |cx| { cx.background_executor().timer(SETTLE).await; let _ = at.update(cx, |_, window, _| window.refresh()); }).detach(); }
+            return None
+        }
+    } else { SYNCING.with_borrow_mut(|m| m.remove(key)); }
+    let k = f.key.clone();
+    mark(&f, move |pos, window, cx| {
+        let open = Cloud::pop(cx).is_some_and(|p| p.0 == window.window_handle() && p.1 == k);
+        Cloud::set_pop((!open).then(|| (window.window_handle(), k.clone(), pos)), cx);
+        window.refresh();
+    }, |window, cx| { crate::cloud::ask(crate::cloud::Ask::In(window.window_handle(), Box::new(crate::cloud::Ask::OpenSync)), cx); })
+}
+
+/// Top-level folder `key` synced and up to date: its hover cloud, at `alpha`.
+pub fn hover_of(key: &str, alpha: f32, cx: &App) -> Option<Stateful<Div>> {
+    let s = Cloud::status(cx);
+    let f = s.folders.iter().find(|f| f.key == key && f.library.is_some() && matches!(f.state, SyncState::Synced { .. }))?;
+    Some(cloud(f, alpha))
+}

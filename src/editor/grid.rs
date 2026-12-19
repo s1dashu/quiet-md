@@ -180,7 +180,7 @@ impl Editor {
         self.col_drag.as_ref()?;
         Some(
             deferred(div().id("col-drag-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ResizeLeftRight))
-                .with_priority(4)
+                .with_priority(crate::design::layer::LIFT)
                 .into_any_element(),
         )
     }

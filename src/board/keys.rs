@@ -29,16 +29,18 @@ actions!(board, [
 
 pub fn bind_keys(cx: &mut App) {
     super::text_editor::watch_keys(cx);
+    // (the layers' key contexts by name: `QuietDialog`, `QuietColorPicker`, not GPUI Kit's `Dialog`
+    // and `ColorPicker`; `tests::board_keys_give_way_to_its_layers`)
     // the chrome's keyboard menus and dialogs keep their keys (Esc, ↩, the arrows, letters); a
     // focused control in the chrome (a tool, an option, a colour, the opacity) its ↩, Esc and
     // arrows (`nav`), an open colour picker its ⇧1–5 (`pick`)
-    let c = Some("Board && !TextField && !Menu && !Dialog");
-    let nav = Some("Board && !TextField && !Menu && !Dialog && !Button && !Slider && !ColorPicker && !IconPicker");
-    let pick = Some("Board && !TextField && !Menu && !Dialog && !ColorPicker");
+    let c = Some("Board && !TextField && !Menu && !QuietDialog");
+    let nav = Some("Board && !TextField && !Menu && !QuietDialog && !Button && !Slider && !QuietColorPicker && !IconPicker");
+    let pick = Some("Board && !TextField && !Menu && !QuietDialog && !QuietColorPicker");
     // view mode (`ViewMode`) keeps the keys of the actions upstream marks
     // `viewMode: true` (the zoom, the grid, the modes, help) and the page keys
-    let e = Some("Board && !TextField && !Menu && !Dialog && !ViewMode");
-    let nav_e = Some("Board && !TextField && !Menu && !Dialog && !Button && !Slider && !ColorPicker && !IconPicker && !ViewMode");
+    let e = Some("Board && !TextField && !Menu && !QuietDialog && !ViewMode");
+    let nav_e = Some("Board && !TextField && !Menu && !QuietDialog && !Button && !Slider && !QuietColorPicker && !IconPicker && !ViewMode");
     // Written for the Mac; `shortcuts::pc_binding` turns cmd into ctrl elsewhere.
     cx.bind_keys([
         KeyBinding::new("escape", Escape, nav),
@@ -145,7 +147,7 @@ pub fn bind_keys(cx: &mut App) {
 /// binding wins a tie, so the app's 文档内查找 (⌘F) and 查看快捷键 (⌘/) wait while the board is open.
 pub fn bind_late_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-f", FindOnCanvas, Some("Board && !BoardText && !Dialog")),
+        KeyBinding::new("cmd-f", FindOnCanvas, Some("Board && !BoardText && !QuietDialog")),
         KeyBinding::new("cmd-/", CommandPalette, Some("Board && !BoardText")),
         KeyBinding::new("cmd-shift-p", CommandPalette, Some("Board && !BoardText")),
     ]);
@@ -454,4 +456,38 @@ fn nudge(me: &mut BoardView, dir: [f64; 2], big: bool, _: &mut Window, cx: &mut 
     super::frame::remove_arrows_without_end_in_frame(&moved, &mut me.scene);
     me.nudged = true;
     me.commit(None, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px};
+
+    /// The board, and in it a layer with the key context `ctx`, which has the keyboard.
+    struct Host { inner: FocusHandle, ctx: &'static str, deleted: usize, escaped: usize }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().key_context("Board").size_full()
+                .on_action(cx.listener(|h, _: &super::Delete, _, _| h.deleted += 1))
+                .on_action(cx.listener(|h, _: &super::Escape, _, _| h.escaped += 1))
+                .child(div().key_context(self.ctx).track_focus(&self.inner).size(px(20.)))
+        }
+    }
+
+    /// 4b232c56 renamed our dialog's and colour picker's key contexts: the board's keys give way to
+    /// them as before (Delete under a dialog deletes nothing on the canvas, Esc in the picker is the
+    /// picker's).
+    #[gpui::test]
+    fn board_keys_give_way_to_its_layers(cx: &mut TestAppContext) {
+        cx.update(super::bind_keys);
+        let press = |cx: &mut TestAppContext, ctx: &'static str| {
+            let (h, vcx) = cx.add_window_view(move |_, cx| Host { inner: cx.focus_handle(), ctx, deleted: 0, escaped: 0 });
+            let inner = vcx.update(|_, cx| h.read(cx).inner.clone());
+            vcx.update(|window, cx| window.focus(&inner, cx));
+            vcx.simulate_keystrokes("delete escape");
+            vcx.update(|_, cx| { let h = h.read(cx); (h.deleted, h.escaped) })
+        };
+        assert_eq!(press(cx, "Shape"), (1, 1), "on the canvas the board takes them");
+        assert_eq!(press(cx, "QuietDialog"), (0, 0), "a dialog keeps them");
+        assert_eq!(press(cx, "QuietColorPicker"), (1, 0), "the colour picker keeps Esc");
+    }
 }

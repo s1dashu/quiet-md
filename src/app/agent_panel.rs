@@ -3,6 +3,7 @@
 #![cfg_attr(not(target_family = "wasm"), allow(dead_code))]
 use crate::app::Workspace;
 use crate::agent_panel::*;
+use crate::agent_context::*;
 #[cfg_attr(not(target_family = "wasm"), allow(unused_imports))]
 use gpui::*;
 

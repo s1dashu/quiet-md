@@ -58,6 +58,7 @@ pub fn set_fullscreen(on: bool) -> bool { FULLSCREEN.swap(on, Ordering::Relaxed)
 /// Switch the look; true when it changed.
 pub fn set_dark(on: bool) -> bool { DARK.swap(on, Ordering::Relaxed) != on }
 /// Run `f` in the dark look (`true`) or the light one, whatever the window shows.
+#[cfg(not(target_family = "wasm"))]
 pub fn with_dark<R>(on: bool, f: impl FnOnce() -> R) -> R {
     let was = SCHEME.with(|s| s.replace(Some(on)));
     let r = f();
@@ -254,6 +255,34 @@ fn srgb(l: f32, oa: f32, ob: f32, a: f32) -> Hsla {
     Rgba { r: enc(r), g: enc(g), b: enc(b), a }.into()
 }
 
+/// The neutral ramp (Tailwind's neutral, which shadcn's Neutral theme is built from).
+pub mod neutral {
+    pub const N0: u32 = 0xffffff;
+    /// oklch(0.985 0 0)
+    pub const N50: u32 = 0xfafafa;
+    /// oklch(0.97 0 0)
+    pub const N100: u32 = 0xf5f5f5;
+    /// oklch(0.922 0 0)
+    pub const N200: u32 = 0xe5e5e5;
+    pub const N300: u32 = 0xd4d4d4;
+    /// oklch(0.708 0 0)
+    pub const N400: u32 = 0xa1a1a1;
+    /// oklch(0.556 0 0)
+    pub const N500: u32 = 0x737373;
+    /// oklch(0.439 0 0)
+    pub const N600: u32 = 0x525252;
+    /// oklch(0.371 0 0)
+    pub const N700: u32 = 0x404040;
+    /// oklch(0.269 0 0)
+    pub const N800: u32 = 0x262626;
+    /// oklch(0.205 0 0)
+    pub const N900: u32 = 0x171717;
+    /// oklch(0.145 0 0)
+    pub const N950: u32 = 0x0a0a0a;
+}
+/// A neutral as the dark look's text takes it (`design::color::foreground`, `muted_foreground`).
+fn fg_dark(v: u32) -> Hsla { rgb(v).into() }
+
 pub fn c(hex: u32) -> Hsla {
     adapt(rgb(hex).into())
 }
@@ -399,7 +428,7 @@ pub struct Theme;
 impl Theme {
     pub fn text() -> Hsla { c(craft::N900) }
     /// Secondary text: dates, meta, captions of controls. Dark: shadcn's `muted-foreground`.
-    pub fn text_caption() -> Hsla { if dark() { crate::design::color::muted_foreground() } else { c(craft::N600) } }
+    pub fn text_caption() -> Hsla { if dark() { fg_dark(neutral::N400) } else { c(craft::N600) } }
     pub fn text_placeholder() -> Hsla { c(craft::N500) }
     /// Empty-block hints: placeholders are text at ~25%.
     pub fn block_placeholder() -> Hsla { ca(craft::N900, 0.25) }
@@ -473,7 +502,7 @@ impl Theme {
     pub fn window() -> Hsla {
         // 外观 › 窗口背景: an opaque window keeps a moving desktop from showing
         // through the sidebar (which some people find distracting).
-        if crate::prefs::prefs().opaque_window || fullscreen() { return ca(craft::WINDOW, 1.) }
+        if OPAQUE.load(Ordering::Relaxed) || fullscreen() { return ca(craft::WINDOW, 1.) }
         // Liquid Glass stays bright over a light desktop even in the dark appearance (a washed grey
         // under light text): in the dark the sidebar lays a deep wash over it, so it reads as Finder's
         // and Notes' dark sidebars do and the desktop only colours it; in the light, none.
@@ -482,9 +511,9 @@ impl Theme {
 
     /// Sidebar row label: text at 85%; dark: shadcn's `sidebar-foreground` (`foreground`), the
     /// adapted ink at 85% read faint on the dark glass (2026-11-26).
-    pub fn sidebar_text() -> Hsla { if dark() { crate::design::color::foreground() } else { ca(craft::N900, 0.85) } }
+    pub fn sidebar_text() -> Hsla { if dark() { fg_dark(neutral::N50) } else { ca(craft::N900, 0.85) } }
     /// A selected or receiving sidebar row's label: the text; dark: `sidebar-foreground` as every row.
-    pub fn sidebar_text_on() -> Hsla { if dark() { crate::design::color::foreground() } else { Theme::text() } }
+    pub fn sidebar_text_on() -> Hsla { if dark() { fg_dark(neutral::N50) } else { Theme::text() } }
     pub fn sidebar_hover() -> Hsla { ca(craft::N1000, 0.045) }
     /// Selected sidebar row (measured #DEDEDF).
     pub fn sidebar_selected() -> Hsla { ca(craft::N1000, 0.072) }
@@ -498,15 +527,15 @@ impl Theme {
     pub fn sidebar_landed() -> Hsla { ca(craft::N1000, 0.07) }
     /// The fold chevron beside a top-level folder's heading: a caption in the light; dark:
     /// `sidebar-foreground`, as a 12pt stroke in `muted-foreground` antialiases to about 3:1 on the glass.
-    pub fn sidebar_chevron() -> Hsla { if dark() { crate::design::color::foreground() } else { Theme::text_caption() } }
+    pub fn sidebar_chevron() -> Hsla { if dark() { fg_dark(neutral::N50) } else { Theme::text_caption() } }
     /// Section headers on the sidebar; dark: `sidebar-foreground`.
-    pub fn sidebar_section() -> Hsla { if dark() { crate::design::color::foreground() } else { c(0x333739) } }
+    pub fn sidebar_section() -> Hsla { if dark() { fg_dark(neutral::N50) } else { c(0x333739) } }
     /// Normal monochrome icons: #191919 measured from the supplied Claude Code screenshot; dark:
     /// `foreground`, as the design system's buttons (the old 60% ink, ≈#919396, read faint).
-    pub fn icon() -> Hsla { if dark() { crate::design::color::foreground() } else { rgb(0x191919).into() } }
+    pub fn icon() -> Hsla { if dark() { fg_dark(neutral::N50) } else { rgb(0x191919).into() } }
     /// Secondary glyphs (disclosure chevrons, a field's type, a breadcrumb's separator): as `icon` in
     /// the light; dark: `muted-foreground`.
-    pub fn icon_muted() -> Hsla { if dark() { crate::design::color::muted_foreground() } else { rgb(0x191919).into() } }
+    pub fn icon_muted() -> Hsla { if dark() { fg_dark(neutral::N400) } else { rgb(0x191919).into() } }
     /// Line above the sidebar footer (1pt, black 3.5%, #E8E8E9 on the sidebar).
     /// Line under the page title.
     /// White pill buttons on the note (back / + / share): hairline.
@@ -546,8 +575,17 @@ impl Theme {
 /// Module level on purpose — callers reach it as `theme::ui_font()`.
 pub fn ui_font() -> f32 {
     // Touch: the HIG's 17pt body, whatever the desktop size is set to.
-    if crate::design::touch() { return crate::platform::text(17.) }
-    match crate::prefs::prefs().ui_font.as_str() { "small" => 12., "large" => 15., _ => 13. }
+    if cfg!(mobile) { return crate::platform::text(17.) }
+    [13., 12., 15.][UI_FONT.load(Ordering::Relaxed) as usize % 3]
+}
+
+static OPAQUE: AtomicBool = AtomicBool::new(false);
+static UI_FONT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// 外观 › 窗口背景 (`opaque`) and 界面字号 (`ui_font`: "small", "large" or the default), as the
+/// preferences say (`settings::effects`): read on every frame, so kept here.
+pub fn set_window_prefs(opaque: bool, ui_font: &str) {
+    OPAQUE.store(opaque, Ordering::Relaxed);
+    UI_FONT.store(match ui_font { "small" => 1, "large" => 2, _ => 0 }, Ordering::Relaxed);
 }
 
 /// The same scale for secondary rows (descriptions, counts).

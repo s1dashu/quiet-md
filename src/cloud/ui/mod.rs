@@ -5,11 +5,12 @@
 //!
 //! The pieces are built from plain data ([`CloudStatus`] and friends) and report what the person
 //! asked for as an [`Act`] through a handler, so the 组件库 panel draws every state from made-up
-//! data and the app routes the acts to [`super::Cloud`] and the window ([`Workspace::cloud_act`]).
+//! data and [`act`] does what they ask: sync's own work, and what the window does asked of it ([`super::Ask`]).
 //! Words follow §0.3: nothing about commits, pushes, branches or device ids — folders, this
 //! computer, the cloud.
 
-pub mod conflict;
+pub mod act;
+pub mod conflicts;
 pub mod e2ee;
 pub mod email;
 pub mod mobile;

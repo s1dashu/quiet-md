@@ -14,7 +14,7 @@ pub(crate) fn under(mut d: Stateful<Div>, own: impl FnOnce(Stateful<Div>) -> Sta
 }
 
 /// Text in the UI face that keeps full-width punctuation at full width.
-pub(crate) fn label(s: SharedString) -> crate::ui::UiText { crate::ui::ui_text(s) }
+pub(crate) fn label(s: SharedString) -> crate::design::ui_text::UiText { crate::design::ui_text::ui_text(s) }
 
 /// The traits that let a component take the caller's styling, handlers and tooltips.
 macro_rules! element {
@@ -22,8 +22,8 @@ macro_rules! element {
         impl gpui::Styled for $t { fn style(&mut self) -> &mut gpui::StyleRefinement { gpui::Styled::style(&mut self.base) } }
         impl gpui::InteractiveElement for $t { fn interactivity(&mut self) -> &mut gpui::Interactivity { self.base.interactivity() } }
         impl gpui::StatefulInteractiveElement for $t {}
-        impl crate::ui::TipExt for $t {
-            fn tip_label(mut self, label: String, side: crate::ui::TipSide) -> Self { self.base = self.base.tip_label(label, side); self }
+        impl crate::design::tooltip::TipExt for $t {
+            fn tip_label(mut self, label: String, side: crate::design::tooltip::TipSide) -> Self { self.base = self.base.tip_label(label, side); self }
         }
     };
     ($t:ty, parent) => {
@@ -44,8 +44,14 @@ const EDITOR_ICONS: &[&str] = &["calendar", "columns-2", "table", "layout-grid",
 /// `icons/` lacks, else the shell's.
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
     let editor = EDITOR_ICONS.contains(&name) || crate::assets::get(&format!("icons/{name}.svg")).is_none();
-    if editor { crate::editor_ui::icon(name, size, color) } else { crate::ui::icon(name, size, color) }
+    if editor { editor_icon(name, size, color) } else { shell_icon(name, size, color) }
 }
+/// An icon of the shell's set (`icons/`).
+pub fn shell_icon(name: &str, size: f32, color: Hsla) -> Svg {
+    svg().path(SharedString::from(format!("icons/{name}.svg"))).size(px(size)).flex_none().text_color(color)
+}
+/// An icon of the editor's set (`editor-icons/`).
+pub fn editor_icon(name: &str, size: f32, color: Hsla) -> Svg { svg().path(SharedString::from(format!("editor-icons/{name}.svg"))).size(px(size)).flex_none().text_color(color) }
 
 thread_local! {
     /// Raised surfaces (a popover, a dialog, a card) being laid out around the current element.

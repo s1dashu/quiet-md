@@ -222,10 +222,12 @@ impl Core {
         if self.table(id).is_none() {
             return false;
         }
-        self.checkpoint(EditKind::Other);
-        let t = self.table_mut(id).unwrap();
-        f(t);
-        t.repair();
+        self.hinted(&[id], None, |c| {
+            c.checkpoint(EditKind::Other);
+            let t = c.table_mut(id).unwrap();
+            f(t);
+            t.repair();
+        });
         true
     }
 

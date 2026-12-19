@@ -238,7 +238,11 @@ pub fn author() -> String { crate::profile::name() }
 impl Editor {
     /// Anchors and open threads, once per document change.
     pub(super) fn sync_comments(&mut self) {
-        if self.cm.generation != Some(self.core.generation) { self.sync_anchors() }
+        if self.cm.generation != Some(self.core.generation) {
+            // words typed where no comment is, blocks split, pasted, moved or gone none of which holds one:
+            // the anchors are where they were
+            if self.plain_since(self.cm.generation) || self.anchors_stay() { self.cm.generation = Some(self.core.generation) } else { self.sync_anchors() }
+        }
         // The selection moved: the thread under the caret is the selected one (飞书: a click in the highlight picks its card).
         let sel = self.core.sel;
         if self.cm.sel_seen != Some(sel) {
@@ -249,6 +253,16 @@ impl Editor {
                 self.cm.pin_off = None;
             }
         }
+    }
+
+    /// Since the anchors were found, only blocks without a comment changed, came, went or moved
+    /// (the page's anchors took ~3 ms to find again in a million characters).
+    fn anchors_stay(&self) -> bool {
+        let Some(c) = self.cm.generation.and_then(|g| self.core.changes_since(g)) else { return false };
+        let held: HashSet<BlockId> = self.cm.spans.iter().map(|s| s.block).collect();
+        let commented = |b: &Block| !b.comments.is_empty() || b.text.runs.iter().any(|r| !r.marks.comments.is_empty());
+        !c.gone.iter().chain(&c.ids).chain(&c.moved).any(|id| held.contains(id))
+            && !c.ids.iter().chain(&c.moved).any(|id| self.core.block(*id).is_some_and(commented))
     }
 
     fn sync_anchors(&mut self) {
@@ -1121,9 +1135,9 @@ impl Editor {
             // a right-click's menu: at the pointer, as every context menu is
             Some(at) => {
                 let m = px(crate::design::menu::EDGE);
-                deferred(anchored().position(at).snap_to_window_with_margin(Edges::all(m)).child(p)).with_priority(3).into_any_element()
+                deferred(anchored().position(at).snap_to_window_with_margin(Edges::all(m)).child(p)).with_priority(crate::design::layer::DIALOG).into_any_element()
             }
-            None => self.hang_off_tools(h, p, 3),
+            None => self.hang_off_tools(h, p),
         }
     }
 
@@ -1250,17 +1264,17 @@ impl Editor {
         let p = Popover::new("cm-react-menu").p(px(6.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.reacting.take().is_some() { cx.notify() } }))
             .child(grid);
-        self.hang_off_tools(2. * 32. + 2. + 12., p, 3)
+        self.hang_off_tools(2. * 32. + 2. + 12., p)
     }
 
     /// A popover `p` off a reply's tools (its 回应, its 更多), `h` tall: Radix's, below them 4 off and
     /// right-aligned, above when it doesn't fit there, scrolling inside where neither side holds it.
-    fn hang_off_tools(&self, h: f32, p: Popover, priority: usize) -> AnyElement {
+    fn hang_off_tools(&self, h: f32, p: Popover) -> AnyElement {
         let Some(b) = self.cm.tools_box.get() else { return div().into_any_element() };
         let (pos, corner) = crate::design::hang(b, crate::design::Align::End, Some(h));
         let m = px(crate::design::menu::EDGE);
         deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(Edges { top: px(0.), bottom: px(0.), left: m, right: m })
-            .child(p.fit(crate::design::room(pos, corner)))).with_priority(priority).into_any_element()
+            .child(p.fit(crate::design::room(pos, corner)))).with_priority(crate::design::layer::DIALOG).into_any_element()
     }
 
     /// A reply's 更多: 编辑, 删除 (the first reply's 删除 takes the whole thread, as 飞书's does, without asking).
@@ -1285,7 +1299,7 @@ impl Editor {
         let (t3, r3) = (t.clone(), r.clone());
         p = p.child(MenuItem::new("cm-delete").label(tr("删除", "Delete"))
             .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.delete_thread(&t3, if first { None } else { Some(r3.as_str()) }, window, cx) })));
-        self.hang_off_tools(2. * crate::design::menu::PAD + 3. * crate::design::menu::ROW_H, p, 3)
+        self.hang_off_tools(2. * crate::design::menu::PAD + 3. * crate::design::menu::ROW_H, p)
     }
 
     // ---- 历史评论
@@ -1335,7 +1349,7 @@ impl Editor {
             .child(list);
         // hung under the top bar's 更多, at the pane's top right (飞书)
         Some(div().absolute().top(px(4.)).right(px(12.)).on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.history { e.cm.history = false; cx.notify() } }))
-            .child(deferred(p).with_priority(3)).into_any_element())
+            .child(deferred(p).with_priority(crate::design::layer::DIALOG)).into_any_element())
     }
 
     // ---- @ 文档 in a box
@@ -1517,7 +1531,7 @@ impl Editor {
         }
         // kept inside the window across only: up and down `fit` has it in its room already
         let m = px(crate::design::menu::EDGE);
-        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(Edges { top: px(0.), bottom: px(0.), left: m, right: m }).child(p)).with_priority(4).into_any_element())
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(Edges { top: px(0.), bottom: px(0.), left: m, right: m }).child(p)).with_priority(crate::design::layer::LIFT).into_any_element())
     }
 
     // ---- 全文评论 at the page's end

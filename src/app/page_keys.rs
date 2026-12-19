@@ -31,10 +31,10 @@ impl Workspace {
         if let Some(i) = at {
             let id = ids[i].clone();
             match k.key.as_str() {
-                "enter" | "space" => { self.card_click(&id, window, cx); if self.view == crate::shell::View::Folder && self.batch.is_some() { window.focus(&self.page_nav.handle, cx); } cx.notify(); return true }
+                "enter" | "space" => { self.card_click(&id, window, cx); if self.view == crate::shell::View::Folder && self.batch.read(cx).on() { window.focus(&self.page_nav.handle, cx); } cx.notify(); return true }
                 "f2" => { self.start_rename(&id, window, cx); return true }
                 _ if menu => {
-                    let b = self.folder_page.folders.slots.borrow().get(&id).copied();
+                    let b = self.folder_page.read(cx).folders.slots.borrow().get(&id).copied();
                     let pos = b.map_or(point(px(0.), px(0.)), |b| point(b.left() + px(16.), b.top() + px(16.)));
                     self.row_menu = Some(RowMenu { id, pos, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
                     cx.notify();
@@ -46,15 +46,15 @@ impl Workspace {
         let cols = self.page_nav.cols.get();
         let Some(to) = page_step(ids.len(), cols, at, &k.key) else { return false };
         self.page_nav.cursor = Some(ids[to].clone());
-        self.page_reveal(to / cols.max(1));
+        self.page_reveal(to / cols.max(1), cx);
         crate::design::focus::show(window);
         cx.notify();
         true
     }
 
     /// Scrolls the page so row `row` (of cards, or the list's) shows.
-    fn page_reveal(&self, row: usize) {
-        let s = if self.folder_page.grid { &self.folder_page.folder_grid_scroll } else { &self.folder_page.folder_list_scroll };
+    fn page_reveal(&self, row: usize, cx: &App) {
+        let s = if self.folder_page.read(cx).grid { &self.folder_page.read(cx).folder_grid_scroll } else { &self.folder_page.read(cx).folder_list_scroll };
         s.scroll_to_item(row, ScrollStrategy::Nearest);
     }
 

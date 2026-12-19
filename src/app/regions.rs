@@ -1,7 +1,10 @@
 //! The window's side of `regions` (its `impl Workspace`): moved here from src/regions.rs,
 //! which keeps the feature's own types and logic.
 use crate::app::Workspace; use crate::shell::View;
-use gpui::*;
+use gpui::{prelude::FluentBuilder, *};
+use crate::design::Button;
+use crate::theme;
+use crate::ui::{TipExt, TitleBarExt};
 use crate::regions::{Part, next_part};
 
 /// A part's container: its focus handle, never taken by a click (a press on its blank space does what
@@ -76,4 +79,45 @@ impl Workspace {
         self.enter_part(Part::Page, window, cx);
         true
     }
+}
+
+
+/// The page header, as tall as the document's so the header pills sit in
+/// the same place: a 17pt semibold view title, and the open-sidebar
+/// button (and a downloaded update's) when the sidebar is hidden.
+pub(crate) fn page_header(ws: &Workspace, title: &'static str, left: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    page_header_with(ws, div().text_size(px(17.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(crate::l10n::label(title)), left, cx)
+}
+
+/// `page_header` with any title element (a folder page puts its breadcrumbs there).
+pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f32, cx: &mut Context<Workspace>) -> Stateful<Div> {
+    // iOS: the drawer's button on its icon column (回收站's 展开侧栏 places its own)
+    let ios = cfg!(mobile);
+    div()
+        .id("page-header")
+        .h(px(crate::design::HEADER_H))
+        .flex_none()
+        .flex()
+        .items_center()
+        // Clear of the traffic lights, like the document header.
+        .pl(if !ws.tabs.corner.get() { px(left) } else if ios && ws.view != crate::shell::View::Trash { px(crate::sidebar::TOUCH_BUTTON_X) } else { px(theme::traffic_lights_w()) })
+        .pr(px(crate::ui::header_right_inset()))
+        .title_bar()
+        // 回收站 (设置's sidebar): 展开侧栏, as 设置's own header; a folder's page: the toggle. Either
+        // way then the document header's rule, so the text after it starts where a document's
+        // path does (a plain title 4 further in: a path's links carry 4 of padding).
+        .when(ws.tabs.corner.get() && ws.view == crate::shell::View::Trash, |d| d.child(ws.header_navigation(cx))
+            .child(div().ml(px(12.)).mr(px(16.)).child(crate::design::Separator::new().vertical().h(px(18.)))))
+        .when(ws.tabs.corner.get() && ws.view != crate::shell::View::Trash, |d| {
+            d.child(
+                if ios { Button::ghost("open-sidebar").no_drag().icon(crate::sidebar::toggle_glyph(false)) } else { crate::ui::sidebar_opener("open-sidebar").ml(px(4.)) }
+                    .tip(crate::l10n::tr("展开侧栏", "Show sidebar"), Some(crate::shortcuts::hint("workspace::ToggleSidebar", "⌘ + ⌥ + B")))
+                    .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
+            )
+            // the sidebar's update button (a downloaded update), by its button while it is hidden, as on a document's header
+            .children(if ios { None } else { crate::app::settings::update_pill(cx) }.map(|p| div().ml(px(crate::design::HEADER_ACTIONS_GAP)).flex().child(p)))
+            .child(div().mx(px(12.)).child(crate::design::Separator::new().vertical().h(px(18.))))
+        })
+        .child(title)
+        .child(div().flex_1())
 }

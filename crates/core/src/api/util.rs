@@ -12,5 +12,5 @@ pub mod vfs {
     pub use crate::vfs::{PathExt, TestDir, create_dir_all, file_times, made_time, metadata, plain, read, read_bounded, read_dir, read_to_string, remove_dir_all, remove_file, rename, set_modified, unjournaled, write};
     /// The web build's backend: what it holds in memory and loads, and what was written.
     #[cfg(target_family = "wasm")]
-    pub use crate::vfs::{evict, journal, seed, seed_backed, set_loader, take_journal};
+    pub use crate::vfs::{backing_key, evict, journal, seed, seed_backed, set_head_loader, set_loader, take_journal};
 }

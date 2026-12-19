@@ -3,9 +3,12 @@
 //! says what to pick and which import brings it in.
 
 use crate::l10n::tr;
-use crate::transfer::ImportKind;
 use fdl_core::vfs::{KindExt as _, PathExt as _};
 use std::path::{Path, PathBuf};
+
+/// What the header's 导入 menu picks.
+#[derive(Clone, Copy)]
+pub(crate) enum ImportKind { Markdown, Folder, SiYuan, DocxXml, Csv }
 
 /// An app the panel offers, in its order. Notion is not one yet: its export's
 /// names, nesting, links and databases need their own import (see the report of
@@ -202,7 +205,7 @@ pub(crate) fn short_path(p: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{found_name, Found, Source, SIYUAN};
+    use super::{found_name, Found, ImportKind, Source, SIYUAN};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -218,8 +221,7 @@ mod tests {
     /// a found folder by the import of its app.
     #[test]
     fn each_source_names_its_import() {
-        use crate::transfer::ImportKind;
-        assert_eq!(Source::ALL.iter().filter(|s| matches!(s.kind(), ImportKind::SiYuan)).collect::<Vec<_>>(), [&Source::SiYuan]);
+                assert_eq!(Source::ALL.iter().filter(|s| matches!(s.kind(), ImportKind::SiYuan)).collect::<Vec<_>>(), [&Source::SiYuan]);
         let found = |app| Found { app, name: "x".into(), path: PathBuf::from("/x"), count: 1 };
         assert_eq!(found(SIYUAN).source(), Source::SiYuan);
         assert_eq!(found("Obsidian").source(), Source::Obsidian);

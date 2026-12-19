@@ -23,6 +23,27 @@ impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0
 
 const MIN: u64 = 60_000;
 
+#[cfg(unix)]
+#[test]
+fn a_save_that_changed_nothing_leaves_the_head_file_alone() {
+    use std::os::unix::fs::MetadataExt;
+    let d = Dir::new("idle");
+    let o = d.store("a");
+    d.write("a.md", "one");
+    o.baseline(&[], 0).unwrap();
+    o.note(["a.md"]).unwrap();
+    o.commit_pending(&|_| "".into(), 1000).unwrap().unwrap();
+    let head = o.head_path("a");
+    let ino = std::fs::metadata(&head).unwrap().ino();
+    // Recorded again as it was: nothing new.
+    assert_eq!(o.record(&[("a.md".into(), Some(b"one".to_vec()))], &|_| "".into(), 2000).unwrap(), None);
+    assert_eq!(std::fs::metadata(&head).unwrap().ino(), ino, "the head file was written over");
+    d.write("a.md", "two");
+    o.note(["a.md"]).unwrap();
+    assert!(o.commit_pending(&|_| "".into(), 3000).unwrap().is_some());
+    assert_ne!(std::fs::metadata(&head).unwrap().ino(), ino);
+}
+
 #[test]
 fn objects_are_the_clouds_and_checked_when_read() {
     let d = Dir::new("put");

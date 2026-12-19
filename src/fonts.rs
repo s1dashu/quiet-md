@@ -87,7 +87,7 @@ pub fn check_cjk_punct(cx: &App) {
     if cfg!(any(target_os = "macos", target_os = "ios")) || CHECKED.swap(true, Ordering::Relaxed) { return }
     // The browser has no families to ask for (asking panics): its Chinese comes from canvas text.
     if cfg!(target_family = "wasm") { CJK_PUNCT_MISSING.store(true, Ordering::Relaxed); return }
-    CJK_PUNCT_MISSING.store(!resolves(crate::editor_ui::CJK_PUNCT_FONT, cx), Ordering::Relaxed);
+    CJK_PUNCT_MISSING.store(!resolves(CJK_PUNCT_FONT, cx), Ordering::Relaxed);
 }
 
 /// Whether `CJK_PUNCT_FONT` is here to draw (`check_cjk_punct`).
@@ -118,13 +118,18 @@ static OWN_GLYPHS: RwLock<Vec<(String, Glyphs)>> = RwLock::new(Vec::new());
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Glyphs { pub cjk_punct: bool, pub quotes: bool }
 
+/// Whether `family` is a downloadable font not registered yet, told by `font_downloads` as it starts
+/// (the fonts are below the downloads, which fetch over the network).
+static LOADING: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+pub fn set_loading(f: fn(&str) -> bool) { let _ = LOADING.set(f); }
+
 /// Record which of those characters `family` draws itself.
 pub fn probe(family: &str, cx: &App) {
     let family = family.trim();
     if family.is_empty() || OWN_GLYPHS.read().unwrap().iter().any(|(f, _)| f == family) { return }
     other_name(family, cx);
     // a downloaded font still loading: probed once it is registered (`added`)
-    if crate::font_downloads::by_family(family).is_some_and(|e| !crate::font_downloads::registered(&e.id) && !installed(family, cx)) { return }
+    if LOADING.get().is_some_and(|f| f(family)) && !installed(family, cx) { return }
     let ts = cx.text_system();
     let id = ts.resolve_font(&gpui::font(family.to_string()));
     let width = |ch| ts.advance(id, gpui::px(16.), ch).ok().map(|s| s.width);
@@ -146,6 +151,30 @@ pub fn own_glyphs(family: &str) -> Glyphs {
 pub(crate) fn set_families_for_test(list: Option<Vec<String>>) {
     *FAMILIES.write().unwrap() = list.map(|l| Arc::new(tidy(l)));
 }
+
+/// Full-width CJK punctuation (、。〈〉《》「」『』【】〔〕（）：，… in U+3001–301B / U+FF01–FF65).
+pub fn is_cjk_punct(ch: char) -> bool {
+    matches!(ch, '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301B}'
+        | '\u{FF01}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF65}')
+}
+
+/// Font for full-width punctuation, and curly quotes in Chinese text. When
+/// CoreText falls back from the system UI font it squeezes these (an opening
+/// paren after a CJK character loses ~5px). Browsers draw them full width
+/// with PingFang SC. Each system's own Chinese sans, which has bold: a
+/// missing family would draw every weight and style in one regular face
+/// (`cjk_punct_font`).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub const CJK_PUNCT_FONT: &str = "PingFang SC";
+#[cfg(target_os = "windows")]
+pub const CJK_PUNCT_FONT: &str = "Microsoft YaHei";
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+pub const CJK_PUNCT_FONT: &str = "Noto Sans CJK SC";
+
+/// `CJK_PUNCT_FONT`, unless this system was found not to have it
+/// (`fonts::check_cjk_punct`): then that text keeps its own family, as
+/// before there was one.
+pub fn cjk_punct_font() -> Option<&'static str> { cjk_punct_installed().then_some(CJK_PUNCT_FONT) }
 
 #[cfg(test)]
 mod tests {

@@ -138,7 +138,7 @@ pub(crate) fn selection_bar(v: &TableView, cx: &Context<TableView>) -> Option<An
 
 /// The selection as an agent's context quotes it (`agent_panel::TablePick`): ticked rows with the columns in
 /// sight, else the columns picked down every row of the view, else the cell range.
-pub(crate) fn ask_pick(v: &TableView, cx: &App) -> Option<crate::agent_panel::TablePick> {
+pub(crate) fn ask_pick(v: &TableView, cx: &App) -> Option<crate::agent_context::TablePick> {
     let st = v.state.read(cx);
     let base = &st.doc.base;
     let t = base.table(v.table)?;
@@ -156,7 +156,7 @@ pub(crate) fn ask_pick(v: &TableView, cx: &App) -> Option<crate::agent_panel::Ta
         (cells.first()?.iter().map(|c| c.1).collect(), cells.iter().filter_map(|r| r.first().map(|c| c.0)).collect())
     };
     if fields.is_empty() || rows.is_empty() { return None; }
-    Some(crate::agent_panel::TablePick { table: t.name.clone(), header: fields.iter().map(name).collect(), rows: rows.into_iter().map(|r| (r, fields.iter().map(|f| show(r, *f)).collect())).collect() })
+    Some(crate::agent_context::TablePick { table: t.name.clone(), header: fields.iter().map(name).collect(), rows: rows.into_iter().map(|r| (r, fields.iter().map(|f| show(r, *f)).collect())).collect() })
 }
 
 /// Delete the ticked rows, or else the rows of the selected cells.
@@ -210,7 +210,7 @@ pub(crate) fn popup(v: &TableView, base: &Base, t: &Table, view: &View, _window:
         Popup::Fill => fill_menu(v, cx),
     };
     // hung from its button by the corner `hang` gave; at the pointer, by its top left
-    Some(deferred(anchored().anchor(v.popup_corner.unwrap_or(Anchor::TopLeft)).position(*pos).snap_to_window_with_margin(crate::design::menu::margin()).child(el)).with_priority(5).into_any_element())
+    Some(deferred(anchored().anchor(v.popup_corner.unwrap_or(Anchor::TopLeft)).position(*pos).snap_to_window_with_margin(crate::design::menu::margin()).child(el)).with_priority(crate::design::layer::PAGE).into_any_element())
 }
 
 /// The list on top of a popup (a form's select boxes).
@@ -226,7 +226,7 @@ pub(crate) fn dropdown(v: &TableView, cx: &Context<TableView>) -> Option<AnyElem
             .when(it.on, |d| d.child(icon("check", 14., crate::design::color::foreground())))
             .on_click(cx.listener(move |v, _, window, cx| { v.dropdown = None; pick(v, i, window, cx); cx.notify(); })));
     }
-    Some(deferred(anchored().anchor(d.corner).position(d.pos).snap_to_window_with_margin(crate::design::menu::margin()).child(list)).with_priority(6).into_any_element())
+    Some(deferred(anchored().anchor(d.corner).position(d.pos).snap_to_window_with_margin(crate::design::menu::margin()).child(list)).with_priority(crate::design::layer::PAGE_MENU).into_any_element())
 }
 
 /// 飞书's column menu.

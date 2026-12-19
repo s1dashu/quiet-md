@@ -14,6 +14,9 @@ authors = ["s1dashu"]
 # build, which fetches crates/web-parts for it the first time a page has a diagram.
 default = ["mermaid"]
 mermaid = ["dep:pele-rs"]
+# 数据表 in the web client (webapp/packages/table): `table::sqlite` on SQLite compiled to wasm
+# (sqlite-wasm-rs), its files in the library's own file system (`table::sqlite_vfs`).
+web-sqlite = ["dep:rusqlite", "dep:sqlite-wasm-rs"]
 # What the tests make end-to-end encrypted libraries with, as 0.2.8–0.2.13 did (the keys set up, a
 # folder encrypted): for the web client's tests of making them plaintext. Goes with the migration.
 e2ee-fixtures = []
@@ -101,6 +104,8 @@ libc = "0.2"
 uuid = { version = "1.28.0", features = ["v4", "js"] }
 js-sys = "0.3"
 getrandom = { version = "0.3", features = ["wasm_js"] }
+rusqlite = { version = "0.43", optional = true }
+sqlite-wasm-rs = { version = "0.6.3", optional = true, features = ["wasm-bindgen"] }
 
 [lints]
 workspace = true

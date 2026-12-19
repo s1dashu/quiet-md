@@ -9,6 +9,9 @@
  
 
 /// How many of the folder's changes the drawer lists.
+mod drawer;
+pub(crate) use drawer::drawer;
+
 pub(crate) const LIMIT: usize = 200;
 
 /// The folder's own files, not the library's bookkeeping under `.quiet/` (as `quiet log` without --all).

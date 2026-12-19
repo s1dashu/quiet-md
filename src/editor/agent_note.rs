@@ -7,7 +7,8 @@
 
 use super::core::{Pos, Selection};
 use super::view::Editor;
-use crate::agent_panel::{self as panel, Doc, Passage};
+use crate::agent_context as panel;
+use crate::agent_context::{Doc, Passage};
 use crate::model::BlockId;
 use gpui::*;
 

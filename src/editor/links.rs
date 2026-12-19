@@ -180,6 +180,9 @@ impl Editor {
 
     /// Distinct link targets of the open document, in order.
     pub(super) fn doc_refs(&mut self) -> &[String] {
+        if self.links.refs.0 != Some(self.core.generation) && self.plain_since(self.links.refs.0) {
+            self.links.refs.0 = Some(self.core.generation);
+        }
         if self.links.refs.0 != Some(self.core.generation) {
             let mut seen = HashSet::new();
             let refs = self.core.doc.doc_links().into_iter().map(|l| l.target).filter(|t| seen.insert(t.clone())).collect();

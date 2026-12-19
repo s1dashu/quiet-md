@@ -119,6 +119,13 @@ pub(crate) fn launch(url: &str) -> bool {
     { let _ = url; false }
 }
 
+/// The window's side of following a file's or another app's link (`app::local_files::follow`,
+/// which asks first where it should), given at the start.
+static FOLLOW: std::sync::OnceLock<fn(&mut gpui::App, &str) -> bool> = std::sync::OnceLock::new();
+pub fn on_follow(follow: fn(&mut gpui::App, &str) -> bool) { let _ = FOLLOW.set(follow); }
+/// `url` (a file's or an app's) followed: false when it does not open.
+pub fn follow(cx: &mut gpui::App, url: &str) -> bool { FOLLOW.get().is_some_and(|f| f(cx, url)) }
+
 #[cfg(test)]
 mod tests {
     use super::{Kind, app_scheme, file_url, kind, link_input, local_path, shown};

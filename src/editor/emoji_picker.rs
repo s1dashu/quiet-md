@@ -431,7 +431,7 @@ impl Editor {
                 .child(div().absolute().left_0().right_0().bottom_0().pb(px(if ime > 0. { ime } else { bottom })).bg(color::popover())
                     .rounded_t(px(crate::design::R + 6.)).shadow(crate::design::shadow::dialog()).occlude()
                     .child(picker.w_full().rounded_none().rounded_t(px(crate::design::R + 6.)).shadow_none())),
-        )).with_priority(3).into_any_element()
+        )).with_priority(crate::design::layer::DIALOG).into_any_element()
     }
 }
 

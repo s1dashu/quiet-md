@@ -317,5 +317,5 @@ pub fn toaster(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .child(stack_el);
     let at = match BOTTOM { Some(b) => anchored().anchor(Anchor::BottomLeft).position(point(px(0.), window.viewport_size().height - px(b))), None => anchored().position(point(px(0.), px(TOP) + window.insets().safe_area.top)) };
     Some(deferred(at.position_mode(AnchoredPositionMode::Window)
-        .child(div().w(vw).flex().map(|d| match BOTTOM { Some(b) => d.justify_end().pr(px(b)), None => d.justify_center() }).child(area))).with_priority(20).into_any_element())
+        .child(div().w(vw).flex().map(|d| match BOTTOM { Some(b) => d.justify_end().pr(px(b)), None => d.justify_center() }).child(area))).with_priority(crate::design::layer::TOAST).into_any_element())
 }

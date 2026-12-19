@@ -1,7 +1,10 @@
 //! The header's 编辑 / 阅读 mode switch, the 快捷键 drawer (⌘ + /) and the
 //! "?" help button at the bottom right of the page that opens it.
 
+use crate::design::{MenuItem, Popover};
+use gpui::prelude::FluentBuilder;
 use gpui::*;
+use std::{cell::Cell, rc::Rc};
 
 use crate::shell::{EditMode, ReadMode, ToggleShortcuts};
 
@@ -131,4 +134,90 @@ pub(crate) fn caps(key: &str) -> AnyElement {
 pub(crate) fn section(title: &'static str) -> Div {
     let g = crate::design::geo();
     div().pb(px(4.)).text_size(px(g.text_xs)).line_height(px(crate::design::text::XS_LINE)).font_weight(FontWeight::SEMIBOLD).text_color(crate::design::color::muted_foreground()).child(title)
+}
+
+/// The mode menu: a native menu with two-line rows (name over a
+/// description); hovering paints the accent, the current mode carries a check.
+/// `btn` is the mode button's place (the menu hangs off it, and a click on it toggles the menu
+/// itself), `pick` switches the open page's mode, `close` closes the menu.
+pub(crate) fn mode_menu(btn: Rc<Cell<Option<Bounds<Pixels>>>>, reading: bool, pick: Rc<dyn Fn(bool, &mut Window, &mut App)>, close: Rc<dyn Fn(&mut Window, &mut App)>) -> Option<AnyElement> {
+    let at = btn.get()?;
+    let item = |id: &'static str, ic: &'static str, title: &'static str, desc: &'static str, selected: bool, to_reading: bool| {
+        MenuItem::new(id).icon(ic).label(crate::l10n::label(title)).description(crate::l10n::label(desc)).checked(selected)
+            .on_click({ let pick = pick.clone(); move |_, window, cx| pick(to_reading, window, cx) })
+    };
+    let shut = close.clone();
+    let menu = Popover::new("doc-mode-menu")
+        .menu()
+        .w(px(crate::design::menu_w::MD))
+        .on_mouse_down_out(move |ev: &MouseDownEvent, window, cx| {
+            // The button toggles the menu itself.
+            if btn.get().is_none_or(|b| !b.contains(&ev.position)) { shut(window, cx) }
+        })
+        .keyboard(move |window, cx| close(window, cx))
+        .child(item("mode-edit", "pen-line", crate::l10n::text("编辑"), crate::l10n::text("可编辑文档"), !reading, false))
+        .child(item("mode-read", "eye-open", crate::l10n::text("阅读"), crate::l10n::text("仅查看或评论文档"), reading, true));
+    let (pos, corner) = crate::design::hang(at, crate::design::Align::Start, None);
+    Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner)))).with_priority(crate::design::layer::MENU).into_any_element())
+}
+
+/// The 快捷键 drawer to the right of the page, below the top bar: shadcn's `Sheet` (side
+/// right) — `background`, a `border` on its open side, the title in `font-semibold` beside a
+/// ghost ✕, then the keys in labelled groups split by a `Separator`.
+/// `close` is its ✕.
+pub(crate) fn shortcuts_drawer(close: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
+    let g = crate::design::geo();
+        div()
+            .id("shortcuts")
+            .flex_none()
+            .w(px(DRAWER_W))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(crate::design::color::border())
+            .bg(crate::design::color::background())
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(52.))
+                    .pl(px(16.))
+                    .pr(px(10.))
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).text_color(crate::design::color::foreground()).child(crate::l10n::tr("快捷键", "Keyboard shortcuts")))
+                    .child(crate::design::Button::ghost("shortcuts-close").sized(crate::design::ButtonSize::Sm).icon("x").on_click(move |_, window, cx| close(window, cx))),
+            )
+            .child(
+                div()
+                    .id("shortcuts-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&crate::design::scroll::handle("shortcuts-body"))
+                    .pt(px(4.))
+                    .px(px(16.))
+                    .pb(px(24.))
+                    .child(section(crate::l10n::text("键盘快捷键")))
+                    .children(crate::shortcuts::rows(cx).into_iter().map(|(_, title, key)| row(title, None, caps(&key))))
+                    .children(rows(STANDARD))
+                    // a link, a row, a card or a result: where it opens (tabs.rs `OpenIn`)
+                    .child(row(crate::l10n::tr("在后台标签页中打开", "Open in background tab"), None, seq(crate::shortcuts::keys(crate::l10n::tr("⌘ + 点击 / 中键点击", "⌘ + Click / Middle-click")))))
+                    .child(row(crate::l10n::tr("在新标签页中打开搜索结果", "Open search result in new tab"), None, seq(crate::shortcuts::keys("⌘ + Enter"))))
+                    .child(crate::design::Separator::new().my(px(16.)))
+                    .child(section("Markdown"))
+                    .child(
+                        div()
+                            .pb(px(8.))
+                            .text_size(px(g.text_xs))
+                            .line_height(px(crate::design::text::XS_LINE + 2.))
+                            .text_color(crate::design::color::muted_foreground())
+                            .child(crate::l10n::text("Markdown 是一种快速输入带格式文本的方式，让你书写文档时行云流水，一气呵成，例如输入#空格，即可输入一级标题。")),
+                    )
+                    .children(rows(MARKDOWN))
+                    .when(crate::prefs::vim(), |d| d.child(crate::design::Separator::new().my(px(16.))).child(section(crate::l10n::tr("Vim 编辑模式", "Vim mode"))).children(vim_rows()))
+                    // the shared scrollbar, down to the window's corner (the rows keep 16 from the side: room enough)
+                    .child(crate::design::scroll::bar_corners("shortcuts-body", &crate::design::scroll::handle("shortcuts-body"), 0., crate::design::scroll::WINDOW_R)),
+            )
+            .into_any_element()
 }

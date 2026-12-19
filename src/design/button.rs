@@ -197,7 +197,7 @@ impl RenderOnce for Button {
             let d = d.when(invalid && !ringed, |d| d.when(!placed, |d| d.relative()).child(super::focus::halo(r, true, tint.ring, super::focus::RING_W)));
             let d = if disabled { d } else { super::focus::control_tinted(d, r, true, autofocus, tint, window, cx) };
             d.when_some(mark, |d, p| d.child(svg().path(p).size(px(sz.icon(square))).flex_none().text_color(fg)))
-                .when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
+                .when_some(icon_l, |d, n| d.child(if editor { crate::design::base::editor_icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
                 .when_some(label_s, |d, s| d.child(if optical { label(s).optical() } else { label(s) }))
                 .when_some(icon_r, |d, n| d.child(icon(&n, sz.icon(square), fg)))
                 // `disabled:pointer-events-none`: a sheet over it takes the pointer, so its click, its

@@ -767,7 +767,7 @@ impl Editor {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| e.close_countdown(window, cx)))
             .child(dialog);
-        deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.), px(0.))).child(layer)).with_priority(10).into_any_element()
+        deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.), px(0.))).child(layer)).with_priority(crate::design::layer::VIEWER).into_any_element()
     }
 
     fn cd_dropdown(&self, d: &Dialog, drop: Drop, vp: Size<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -826,7 +826,7 @@ impl Editor {
         let below = f32::from(a.bottom()) + 4.;
         let y = if below + h > f32::from(vp.height) - 8. { f32::from(a.top()) - 4. - h } else { below };
         let layer = div().occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(panel);
-        Some(deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(x), px(y))).child(layer)).with_priority(11).into_any_element())
+        Some(deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(x), px(y))).child(layer)).with_priority(crate::design::layer::VIEWER_MENU).into_any_element())
     }
 
     /// One scrolling column of 0…n-1 (two digits), the current value in the accent.

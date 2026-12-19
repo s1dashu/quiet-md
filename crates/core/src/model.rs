@@ -1064,6 +1064,48 @@ pub struct Document {
     pub comments: Vec<Thread>,
 }
 
+/// `Document::for_each_block` over some blocks: each, then what it holds (children, then table cells).
+pub fn each_block(blocks: &[Block], f: &mut dyn FnMut(&Block)) {
+    for b in blocks {
+        f(b);
+        each_block(&b.children, f);
+        if let BlockKind::Table(t) = &b.kind { t.rows.iter().flatten().for_each(|cell| each_block(&cell.blocks, f)) }
+    }
+}
+
+/// `each_block`, able to change them.
+pub fn each_block_mut(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
+    for b in blocks {
+        f(b);
+        each_block_mut(&mut b.children, f);
+        if let BlockKind::Table(t) = &mut b.kind { t.rows.iter_mut().flatten().for_each(|cell| each_block_mut(&mut cell.blocks, f)) }
+    }
+}
+
+/// `Document::map_links` over some blocks.
+pub fn map_links_in(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>) -> bool {
+    fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>, changed: &mut bool) {
+        for b in blocks {
+            if b.text.runs.iter().any(|r| r.marks.link.is_some()) {
+                let mut out = RichText::default();
+                for (r, m) in b.text.spans() {
+                    let mut m = m.clone();
+                    if let Some(new) = m.link.as_deref().and_then(&mut *f) { m.link = Some(new); *changed = true; }
+                    out.push(&b.text.text[r], m);
+                }
+                b.text = out;
+            }
+            walk(&mut b.children, f, changed);
+            if let BlockKind::Table(t) = &mut b.kind {
+                for row in &mut t.rows { for cell in row { walk(&mut cell.blocks, f, changed); } }
+            }
+        }
+    }
+    let mut changed = false;
+    walk(blocks, f, &mut changed);
+    changed
+}
+
 /// 封面: a local image plus `offset_ratio_x/y` (0 = centred).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cover {
@@ -1180,36 +1222,10 @@ impl Document {
     }
 
     /// `for_each_block`, able to change them.
-    pub fn for_each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) {
-        fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
-            for b in blocks {
-                f(b);
-                walk(&mut b.children, f);
-                if let BlockKind::Table(t) = &mut b.kind {
-                    t.rows.iter_mut().flatten().for_each(|cell| walk(&mut cell.blocks, f));
-                }
-            }
-        }
-        walk(&mut self.blocks, &mut f);
-    }
+    pub fn for_each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) { each_block_mut(&mut self.blocks, &mut f) }
 
     /// Visit every block in document order, including table cells.
-    pub fn for_each_block(&self, mut f: impl FnMut(&Block)) {
-        fn walk(blocks: &[Block], f: &mut dyn FnMut(&Block)) {
-            for b in blocks {
-                f(b);
-                walk(&b.children, f);
-                if let BlockKind::Table(t) = &b.kind {
-                    for row in &t.rows {
-                        for cell in row {
-                            walk(&cell.blocks, f);
-                        }
-                    }
-                }
-            }
-        }
-        walk(&self.blocks, &mut f);
-    }
+    pub fn for_each_block(&self, mut f: impl FnMut(&Block)) { each_block(&self.blocks, &mut f) }
 
     /// Every link (`[text](url)`), in order, tables' cells included.
     pub fn links(&self) -> Vec<String> {
@@ -1219,28 +1235,7 @@ impl Document {
     }
 
     /// Change links: `f` gives the new URL of one it changes. Whether any changed.
-    pub fn map_links(&mut self, f: &mut dyn FnMut(&str) -> Option<String>) -> bool {
-        fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&str) -> Option<String>, changed: &mut bool) {
-            for b in blocks {
-                if b.text.runs.iter().any(|r| r.marks.link.is_some()) {
-                    let mut out = RichText::default();
-                    for (r, m) in b.text.spans() {
-                        let mut m = m.clone();
-                        if let Some(new) = m.link.as_deref().and_then(&mut *f) { m.link = Some(new); *changed = true; }
-                        out.push(&b.text.text[r], m);
-                    }
-                    b.text = out;
-                }
-                walk(&mut b.children, f, changed);
-                if let BlockKind::Table(t) = &mut b.kind {
-                    for row in &mut t.rows { for cell in row { walk(&mut cell.blocks, f, changed); } }
-                }
-            }
-        }
-        let mut changed = false;
-        walk(&mut self.blocks, f, &mut changed);
-        changed
-    }
+    pub fn map_links(&mut self, f: &mut dyn FnMut(&str) -> Option<String>) -> bool { map_links_in(&mut self.blocks, f) }
 
     /// The 日期提醒 in the document.
     pub fn reminders(&self) -> Vec<InlineReminder> {

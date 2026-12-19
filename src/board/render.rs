@@ -727,7 +727,7 @@ fn paint_rotated_text(path: &SharedString, r: [f64; 4], d: &ElementDisplay, view
 /// decoded here once for data URLs.
 fn image_of(fd: &FileData, long: f32, data_images: &mut HashMap<String, Option<Arc<RenderImage>>>, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
     if let Some(p) = fd.path.as_deref().and_then(crate::store::image_path) {
-        if p.fs_exists() { return crate::editor::image::board_picture(&p, long, window, cx) }
+        if p.fs_exists() { return crate::pictures::board_picture(&p, long, window, cx) }
         // the web demo fetches it now; its arrival redraws the board
         if fdl_core::vfs::pending(&p) { return None }
     }
@@ -738,7 +738,7 @@ fn image_of(fd: &FileData, long: f32, data_images: &mut HashMap<String, Option<A
 /// A data URL's picture: a raster image, or an SVG (`image/svg+xml`, which
 /// excalidraw.com's scenes hold) drawn at its size, at most `cap` on the long edge.
 fn load_picture(bytes: &[u8], cap: u32) -> Option<image::DynamicImage> {
-    if crate::editor::image::is_svg(bytes) { return crate::editor::image::svg_pixels(bytes, cap).map(|(im, ..)| im); }
+    if crate::pictures::is_svg(bytes) { return crate::pictures::svg_pixels(bytes, cap).map(|(im, ..)| im); }
     image::load_from_memory(bytes).ok()
 }
 
@@ -857,7 +857,7 @@ fn source_of(fd: &FileData, cap: u32) -> Option<geom::Src> {
 
 fn decode_source(fd: &FileData, cap: u32) -> Option<geom::Src> {
     let im = match fd.path.as_deref().and_then(crate::store::image_path).filter(|p| p.fs_exists()) {
-        Some(p) => crate::editor::image::decode_rgba(&p, cap)?,
+        Some(p) => crate::pictures::decode_rgba(&p, cap)?,
         None => {
             use base64::Engine;
             let (_, b64) = fd.data_url.as_deref()?.split_once(";base64,")?;

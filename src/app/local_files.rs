@@ -1,13 +1,41 @@
-//! The window's side of `local_files` (its `impl Workspace`): moved here from src/local_files.rs,
-//! which keeps the feature's own types and logic.
-use crate::local_files::{BEHIND, DELIVERING};
+//! Opening files and links in the window (its routing): Markdown files picked or handed over by the
+//! system, a page's own link, and a file's or another app's link (`external_link`, asking first where
+//! it should). `local_files` and `external_link` keep the features' own types and logic.
+use crate::local_files::DELIVERING;
+#[cfg(not(target_family = "wasm"))]
+use crate::local_files::{BEHIND, arrived, is_link};
 use fdl_core::vfs::PathExt as _;
-use crate::app::Workspace;
+use crate::app::{Confirm, Workspace};
+use crate::external_link::{Kind, kind, launch, opens_paths};
+use std::path::Path;
 use crate::l10n::tr;
 use crate::ui::ToastKind;
 use gpui::*;
 use std::path::PathBuf;
-use crate::local_files::{Incoming, Landing, arrived, bring_forward, is_link, is_markdown_path, next_arrival, nudge, open_behind, pick};
+use crate::local_files::{Incoming, Landing, bring_forward, is_markdown_path, next_arrival, open_behind, pick};
+
+/// The front window's workspace, which shows the asks.
+fn front(cx: &mut App) -> Option<WindowHandle<Workspace>> {
+    cx.active_window().and_then(|w| w.downcast::<Workspace>()).or_else(|| cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>()))
+}
+
+/// Opens a link from anywhere (a note, a table cell, a button): a web page at once (`link::open`);
+/// a path or another app through the front window, asking first where it should. False when it is
+/// not a link that opens (the caller says so with `link::not_opened`).
+pub(crate) fn follow(cx: &mut App, url: &str) -> bool {
+    match kind(url) {
+        Kind::Web => crate::urls::open(cx, url),
+        Kind::Refused => false,
+        Kind::Path(_) if !opens_paths() => false,
+        Kind::Path(_) | Kind::App(_) => {
+            let Some(h) = front(cx) else { return false };
+            let url = url.to_string();
+            // The caller may be updating that window (a click in it): after it is done.
+            cx.defer(move |cx| { let _ = h.update(cx, |w, window, cx| w.follow_link(&url, crate::shell::OpenIn::Here, window, cx)); });
+            true
+        }
+    }
+}
 
 impl Workspace {
     /// 打开文件…: pick Markdown files and open them in place, each in a tab.
@@ -38,7 +66,7 @@ impl Workspace {
             }
         }
         self.entries.set(self.store.list());
-        self.sort();
+        self.sort(cx);
         if !opened.is_empty() {
             // This window is being updated: the others are looked through once it is done.
             let here = window.window_handle();
@@ -53,7 +81,7 @@ impl Workspace {
         match self.store.open_local(path) {
             Ok(id) => {
                 self.entries.set(self.store.list());
-                self.sort();
+                self.sort(cx);
                 // This window is being updated: the others are looked through once it is done.
                 let here = window.window_handle();
                 cx.defer(move |cx| show_opened(id, here, Landing::Tab, cx));
@@ -169,18 +197,85 @@ impl Workspace {
         self.open_local_path(&path, &anchor, how, window, cx);
     }
 
+
+    // Links (`external_link`): what a file's or another app's link names, opened here or asked about first.
+    /// A path or another app's link (`follow`): what it names opens, or the ask comes up.
+    pub(crate) fn follow_link(&mut self, url: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+        // a page's own link (复制链接), straight to it: where `how` says, not through the system
+        if crate::local_files::is_link(url) { return self.open_link_in(url, how, window, cx) }
+        match kind(url) {
+            Kind::Path(p) => self.open_local_path(&p, "", how, window, cx),
+            Kind::App(scheme) => {
+                if crate::prefs::prefs().link_schemes.contains(&scheme) { self.open_app_link(url, &scheme, cx) }
+                else { self.confirm = Some(Confirm::OpenApp { url: url.to_string(), scheme, always: false }); cx.notify(); }
+            }
+            Kind::Web => { crate::urls::open(cx, url); }
+            Kind::Refused => self.show_toast_kind(ToastKind::Info, crate::urls::not_opened(), cx),
+        }
+    }
+
+    /// A file or folder a link names, by its full path (a relative link's, resolved, too): a page
+    /// of the library opens as that page, a Markdown file here, a folder in the system's file
+    /// manager, a file that would run a program asks first, any other file in its app.
+    pub(crate) fn open_local_path(&mut self, path: &Path, anchor: &str, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = path.fs_canonicalize().ok().filter(|p| p.fs_exists()) else {
+            return self.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx);
+        };
+        // A folder of the library (a Markdown page's `@` mention of one, #471) opens as its page.
+        let folder = path.fs_is_dir().then(|| self.entries.iter().find(|e| e.meta.folder.is_some()
+            && self.store.folder_dir(Some(&e.id)).and_then(|d| d.fs_canonicalize().ok()).is_some_and(|d| d == path)).map(|e| e.id.clone())).flatten();
+        if let Some(id) = folder { self.open_in(&id, how, window, cx); return; }
+        let existing = self.entries.iter().find(|e| self.store.file_path(&e.id)
+            .is_some_and(|p| p.file_name() == path.file_name() && p.fs_canonicalize().is_ok_and(|p| p == path))).map(|e| e.id.clone());
+        if existing.is_none() && !(crate::local_files::is_markdown_path(&path) && path.fs_is_file()) {
+            if !path.fs_is_dir() && crate::local_files::runs_program(&path) { self.confirm = Some(Confirm::RunFile(path)); cx.notify(); }
+            else if crate::devtools::scripted() { eprintln!("devtools: open {}", path.display()) }
+            else { cx.open_with_system(&path) }
+            return;
+        }
+        let id = existing.or_else(|| self.store.open_local(&path).ok());
+        let Some(id) = id else { return };
+        self.entries.set(self.store.list());
+        self.sort(cx);
+        if self.open_in(&id, how, window, cx) && !anchor.is_empty() && let Some(ed) = &self.editor {
+            ed.update(cx, |e, cx| {
+                if let Some(id) = crate::markdown::find_heading(&e.core.doc, anchor) { e.scroll_to_block(id, cx); }
+            });
+        }
+    }
+
+    /// Another app's link, allowed: handed to the system; a toast when nothing took it.
+    pub(crate) fn open_app_link(&mut self, url: &str, scheme: &str, cx: &mut Context<Self>) {
+        if cfg!(target_os = "macos") || crate::devtools::scripted() {
+            if !launch(url) { self.show_toast_kind(ToastKind::Error, &crate::localized_format!("没有能打开 {}: 链接的应用", "No app can open {}: links", scheme), cx) }
+        } else { cx.open_url(url) }
+    }
+
+    /// 运行 in the ask for a file that would run a program: opened as the system opens it.
+    pub(crate) fn run_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if crate::devtools::scripted() { eprintln!("devtools: run {}", path.display()); return }
+        cx.open_with_system(path);
+    }
+
+    /// 打开 in the ask for another app's link, with 始终允许 kept for its scheme.
+    pub(crate) fn allow_app_link(&mut self, url: &str, scheme: &str, always: bool, cx: &mut Context<Self>) {
+        if always { self.set_pref(|p| if !p.link_schemes.iter().any(|s| s == scheme) { p.link_schemes.push(scheme.to_string()) }, cx) }
+        self.open_app_link(url, scheme, cx);
+    }
 }
 
 impl Incoming {
     /// Markdown files, folders and links named on the command line (Windows and Linux
     /// "Open with", and a link the system starts the app with there; the Linux desktop
     /// entry's `%U` hands files over as `file://` links).
+    #[cfg(not(target_family = "wasm"))]
     pub fn from_args() -> Self {
         let me = Self::default();
         me.push_args(std::env::args_os().skip(1).filter_map(|a| a.into_string().ok()).collect());
         me
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn push_args(&self, args: Vec<String>) {
         let (links, paths): (Vec<String>, Vec<String>) = args.into_iter().partition(|a| is_link(a) || a.starts_with("file://"));
         let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).filter(|p| (is_markdown_path(p) && p.fs_is_file()) || p.fs_is_dir()).collect();
@@ -198,6 +293,7 @@ impl Incoming {
         q.0.iter().filter_map(|p| std::path::absolute(p).ok()?.into_os_string().into_string().ok()).chain(q.1.iter().cloned()).collect()
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub fn push_urls(&self, urls: Vec<String>) {
         // `deliver` hands over what a copy sent (often nothing) on each pass: only news wakes it.
         if urls.is_empty() { return }
@@ -243,9 +339,9 @@ impl Incoming {
                         // Files and links wait for the folders to be listed: what they name may be in one,
                         // and the tabs the window had come back first (`open_start`), the files' beside them.
                         if w.starting() { cold.set(true); return }
-                        // `quiet open` without --focus: shown where the window is, the keyboard left
-                        // where it is (the user may be typing in another app); the Dock or taskbar says so.
-                        if behind { nudge(window) } else { bring_forward(window, cx) }
+                        // `quiet open` without --focus: shown where the user can see it, the keyboard left
+                        // where it is (they may be typing in another app; `show_aside`).
+                        if behind { if !crate::devtools::scripted() { crate::show_aside::present(window, crate::show_aside::On::from_pref(&crate::prefs::prefs().agent_open_on), cx) } } else { bring_forward(window, cx) }
                         let paths = std::mem::take(&mut self.0.borrow_mut().0);
                         // Quiet already running: each file a window of its own (browser-like, the user's
                         // call, 2026-12-15); the window just started for them (the app launched, or its

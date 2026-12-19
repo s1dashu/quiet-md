@@ -91,7 +91,7 @@ impl SharedStore {
         s
     }
     /// After top-level folders came or went: whether there is a top-level folder's look to use.
-    fn folders_changed(&self) { crate::prefs::set_has_folders(self.0.borrow().tops.first().is_some()); crate::disk_watch::look_again(); }
+    fn folders_changed(&self) { crate::prefs::set_has_folders(self.0.borrow().tops.first().is_some(), crate::prefs::Looks { read: crate::store::Store::look_at, write: crate::store::Store::save_look_at }); crate::disk_watch::look_again(); }
     pub fn file_task_busy(&self) -> bool { self.1.load(Ordering::Acquire) }
     pub fn begin_file_task(&self) -> Option<FileTaskGuard> {
         self.1.compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed).is_ok().then(|| FileTaskGuard(self.1.clone()))
@@ -366,9 +366,11 @@ impl SharedStore {
     }
     /// The first listing goes off the main thread: until `end_loading`,
     /// `list` reads no document (one opened from the Finder still works).
+    #[cfg(not(target_family = "wasm"))]
     pub fn begin_loading(&self) { let mut sh = self.0.borrow_mut(); sh.loading = true; sh.listed_meanwhile = false; }
     /// Takes over each top-level folder's `tree_writer` that listed it; true
     /// when something was written (and listed) meanwhile, so a `list` is due.
+    #[cfg(not(target_family = "wasm"))]
     pub fn end_loading(&self, done: Vec<(String, Store)>) -> bool {
         let mut sh = self.0.borrow_mut();
         for (key, w) in done { if let Some(s) = sh.tops.store(&key) { s.adopt(w); } }
@@ -472,6 +474,7 @@ impl SharedStore {
     }
     /// `separate` for every top-level folder, before what writers listed is shown (the first
     /// listing): true when ids changed, so those lists are out of date.
+    #[cfg(not(target_family = "wasm"))]
     pub fn separate_all(&self) -> bool {
         let mut sh = self.0.borrow_mut();
         let Shared { tops, entries, .. } = &mut *sh;

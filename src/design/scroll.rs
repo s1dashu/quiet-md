@@ -144,7 +144,7 @@ pub struct Tone { at: Cell<Option<(f32, Instant)>> }
 
 impl Tone {
     pub fn step(&self, target: f32, window: &mut Window, cx: &mut App) -> f32 {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let (v, t) = self.at.get().unwrap_or((target, now));
         let d = now.duration_since(t).as_secs_f32() / FADE.as_secs_f32();
         let v = if target > v { (v + d).min(target) } else if target < v { (v - d).max(target) } else { v };
@@ -169,7 +169,7 @@ pub struct Fade {
 impl Fade {
     /// `active`: the pointer is over the box or the thumb is held; `offset`: the scroll position.
     pub fn step(&self, active: bool, offset: f32, window: &mut Window, cx: &mut App) -> f32 {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         match self.moved.get() {
             Some((o, _)) if (o - offset).abs() < 0.5 => {}
             // The first frame is not a scroll.
@@ -318,9 +318,10 @@ impl ScrollBar {
                 let on_thumb = hitbox.is_hovered(window) && mouse.y >= top && mouse.y <= top + h;
                 sb.on_thumb.set(on_thumb);
                 let first = sb.shown.get().is_none();
-                let shown = *sb.shown.get().get_or_insert(Instant::now());
+                let now = cx.background_executor().now();
+                let shown = *sb.shown.get().get_or_insert(now);
                 sb.shown.set(Some(shown));
-                let flash = super::touch() && shown.elapsed() < FLASH;
+                let flash = super::touch() && now.duration_since(shown) < FLASH;
                 // `Fade` sets no timer while told to show: one wakes it when the flash is over
                 if flash && first { wake(window, cx, FLASH + Duration::from_millis(1)); }
                 let a = sb.fade.step(over || held || flash, f32::from(offset), window, cx);
@@ -447,12 +448,12 @@ mod tests {
     fn fade_holds_at_full(cx: &mut gpui::TestAppContext) {
         let (fade, seen) = (Rc::new(Fade::default()), Rc::new(RefCell::new(vec![])));
         let (_, vcx) = { let (f, s) = (fade.clone(), seen.clone()); cx.add_window_view(move |_, _| Over(f, s)) };
-        let mut frame = || { vcx.update(|window, _| window.refresh()); vcx.run_until_parked(); };
-        frame();
-        std::thread::sleep(FADE + Duration::from_millis(30));
-        frame();
+        // the fade runs on the executor's clock: the test's, moved on by hand
+        let mut frame = |ms: u64| { vcx.executor().advance_clock(Duration::from_millis(ms)); vcx.update(|window, _| window.refresh()); vcx.run_until_parked(); };
+        frame(0);
+        frame((FADE + Duration::from_millis(30)).as_millis() as u64);
         seen.borrow_mut().clear();
-        for _ in 0..6 { std::thread::sleep(Duration::from_millis(8)); frame(); }
+        for _ in 0..6 { frame(8); }
         let shown = seen.borrow().clone();
         assert!(!shown.is_empty() && shown.iter().all(|a| *a == 1.), "held at full under the pointer: {shown:?}");
     }

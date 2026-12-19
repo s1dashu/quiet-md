@@ -99,66 +99,11 @@ fn guides() -> Late {
     }.boxed_local().shared()).clone())
 }
 
-/// A window has drawn a frame (src/app.rs `render`): the skeleton can go without a blank between.
-pub static DRAWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The first time: the skeleton goes right after this frame's task (by then the canvas holds the frame),
-/// not at the next tick.
-pub fn drawn() {
-    if DRAWN.swap(true, std::sync::atomic::Ordering::Relaxed) { return }
-    let Some(w) = web_sys::window() else { return };
-    let f = wasm_bindgen::closure::Closure::once_into_js(skeleton_off);
-    let _ = w.set_timeout_with_callback(f.unchecked_ref());
-}
-/// Pictures for the next visit (web/boot.js `picture`): the sidebar's, from what the sidebar showed at
-/// the last picture and what it shows now (`Workspace::note_snap`, every frame) with since when; and the
-/// whole window's, every few seconds at rest (boot.js skips one that looks as the last did).
-struct Snap { taken: u64, taken_at: f64, full_at: f64, sig: u64, since: f64, rest: bool, side: f32, foot: f32 }
-thread_local! { static SNAP: std::cell::RefCell<Snap> = const { std::cell::RefCell::new(Snap { taken: 0, taken_at: f64::MIN, full_at: f64::MIN, sig: 0, since: 0., rest: false, side: 0., foot: 0. }) }; }
-fn now_ms() -> f64 { web_sys::window().and_then(|w| w.performance()).map_or(0., |p| p.now()) }
-pub fn note_snap(sig: u64, rest: bool, side: f32, foot: f32) {
-    SNAP.with(|s| { let mut s = s.borrow_mut(); if s.sig != sig || !rest { s.since = now_ms() } s.sig = sig; s.rest = rest; s.side = side; s.foot = foot; });
-}
-/// The sidebar a second after it last changed and while it is at rest, or a minute after its last
-/// picture; the whole window every 3 s at rest: the next frame is taken (boot.js reads the canvas in
-/// the frame's own task, the only time it holds the picture).
-fn snap_tick(cx: &mut App) {
-    let t = now_ms();
-    let want = SNAP.with(|s| { let mut s = s.borrow_mut();
-        // not in the first seconds: the account's picture comes from Google after the first frames
-        let ok = t > 3000. && s.rest && t - s.since > 1000.;
-        let side = ok && (s.sig != s.taken || t - s.taken_at > 60_000.);
-        let full = ok && t - s.full_at > 3000.;
-        if side { s.taken = s.sig; s.taken_at = t; }
-        if full { s.full_at = t; }
-        (side || full).then(|| (s.side, s.foot, side, full)) });
-    let Some((side, foot, side_too, full)) = want else { return };
-    let Some(w) = web_sys::window() else { return };
-    let o = js_sys::Object::new();
-    let _ = js_sys::Reflect::set(&o, &"side".into(), &side.into());
-    let _ = js_sys::Reflect::set(&o, &"foot".into(), &foot.into());
-    let _ = js_sys::Reflect::set(&o, &"dark".into(), &theme::dark().into());
-    let _ = js_sys::Reflect::set(&o, &"side_too".into(), &side_too.into());
-    let _ = js_sys::Reflect::set(&o, &"full".into(), &full.into());
-    let _ = js_sys::Reflect::set(&w, &"quietSnapWanted".into(), &o);
-    cx.refresh_windows();
-}
 /// Set when a lazy fetch settled: the windows redraw the picture, or its missing state.
 static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn status(text: &str) {
     if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("status")) { el.set_text_content(Some(text)); }
-}
-
-/// The page's own picture of the window (web/boot.js) gives way: to ours, or to a message.
-fn skeleton_off() {
-    let Some(w) = web_sys::window() else { return };
-    if let Some(el) = w.document().and_then(|d| d.get_element_by_id("skeleton")) {
-        // web/boot.js fades it out; without that, it just goes.
-        let fade = js_sys::Reflect::get(&w, &"quietDrawn".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok());
-        match fade { Some(f) => { let _ = f.call0(&w); } None => el.remove() }
-        // When the window took over, for measuring (`performance.getEntriesByName("quiet-drawn")`).
-        if let Some(p) = w.performance() { let _ = p.mark("quiet-drawn"); }
-    }
 }
 
 pub fn main() {
@@ -209,7 +154,7 @@ fn cloud_main() {
         let (booted, fonts, _) = futures::join!(crate::cloud::web::boot(), futures::future::join_all(FONTS.iter().map(|f| fetch_font(f))), crate::l10n::load(crate::prefs::prefs().lang()));
         let (empty, signed_in) = match booted {
             Ok(b) => (b.folders == 0, b.signed_in),
-            Err(e) => { skeleton_off(); status(&e); log::error!("{e}"); return }
+            Err(e) => { crate::web_boot::skeleton_off(); status(&e); log::error!("{e}"); return }
         };
         fdl_core::vfs::journal(true);
         crate::cloud::web::editing();
@@ -400,10 +345,10 @@ fn run(fonts: Vec<Cow<'static, [u8]>>) {
         start(true, false, false, || (fdl_core::top_folders::TopFolders::load(), None), local_files::Incoming::default(), cx);
         cx.spawn(async |cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-            if DRAWN.load(std::sync::atomic::Ordering::Relaxed) { skeleton_off() }
+            if crate::web_boot::DRAWN.load(std::sync::atomic::Ordering::Relaxed) { crate::web_boot::skeleton_off() }
             if ARRIVED.swap(false, std::sync::atomic::Ordering::Relaxed) | crate::web_panel::CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) { cx.update(|cx| cx.refresh_windows()) }
             save_tick();
-            if crate::platform::web_client() { cx.update(crate::cloud::web::pump); cx.update(snap_tick); cx.update(crate::app::web_state::tick); }
+            if crate::platform::web_client() { cx.update(crate::cloud::web::pump); cx.update(crate::web_boot::snap_tick); cx.update(crate::app::web_state::tick); }
         }).detach();
         // italics and the rest of the monospace family: after the first frame
         cx.spawn(async |cx| {

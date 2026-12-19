@@ -87,7 +87,7 @@ pub(super) fn at(rel: Point<Pixels>, corner: Anchor, el: impl IntoElement) -> An
                     .snap_to_window_with_margin(crate::design::menu::margin())
                     .child(el),
             )
-            .with_priority(1),
+            .with_priority(crate::design::layer::DOC),
         )
         .into_any_element()
 }
@@ -102,7 +102,7 @@ pub(super) fn at_beside(menu: Bounds<Pixels>, gap: f32, el: impl IntoElement) ->
         .absolute()
         .top_0()
         .left_0()
-        .child(deferred(crate::design::beside(menu, gap, false).position_mode(AnchoredPositionMode::Local).child(el)).with_priority(1))
+        .child(deferred(crate::design::beside(menu, gap, false).position_mode(AnchoredPositionMode::Local).child(el)).with_priority(crate::design::layer::DOC))
         .into_any_element()
 }
 
@@ -1499,19 +1499,26 @@ impl Editor {
             .pb(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child({
-                // A long source scrolls (#516): it was cut off at 500 with no way to its end.
+                // A long source scrolls (#516): it was cut off at 500 with no way to its end. The box
+                // doesn't scroll itself, a box inside it does (#814): the focus halo is a child of the box,
+                // and as a child of the scrolling one it made a one-line source overflow by 24pt and scroll
+                // up out of sight as it was typed, its corners showing as grey patches.
                 let h = crate::design::scroll::handle("equation-input");
-                Textarea::new("equation-input")
+                let g = crate::design::geo();
+                Textarea::new("equation-input-box")
                     .focused(focused)
-                    .max_h(px(500.))
-                    .overflow_y_scroll()
-                    .track_scroll(&h)
                     .relative()
                     .flex()
-                    // the field keeps its own height (stretched to the box, it had nothing to scroll)
-                    .items_start()
-                    .child(self.eq_field.clone())
-                    .child(crate::design::scroll::bar("equation-input", &h, crate::design::geo().area_r))
+                    .child(div().id("equation-input")
+                        .flex_1()
+                        .max_h(px(500. - 2. * g.area_py - 2.))
+                        .overflow_y_scroll()
+                        .track_scroll(&h)
+                        .flex()
+                        // the field keeps its own height (stretched to the box, it had nothing to scroll)
+                        .items_start()
+                        .child(self.eq_field.clone()))
+                    .child(crate::design::scroll::bar("equation-input", &h, g.area_r))
             })
             .child(
                 div()

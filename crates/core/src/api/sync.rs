@@ -56,3 +56,17 @@ pub mod history_ops { pub use crate::history_ops::{Hist, Past, Problem, Undo, fi
 pub mod mirror { pub use crate::mirror::{MIN_INTERVAL_MS, Mirror, Place, normalize, place_in}; }
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod control { pub use crate::control::{Instance, ask, forget, instances}; }
+
+use crate::remote::cloud::conflict::{self, Conflict, Pending, Pick};
+use std::path::{Path, PathBuf};
+
+/// 待确认的改动 of a top-level folder at `root` (`key` its cloud library's id): the conflict records sync
+/// left in this process's app data, each on its file as it is now.
+pub fn conflicts(key: &str, root: &Path) -> Vec<Pending> { conflict::pending(&crate::app_dirs::local_data_dir(), key, root) }
+
+/// A document's conflict records (`path` in the folder), each with what it kept and the other side's
+/// blocks: the bars over it.
+pub fn conflicts_of(key: &str, path: &str) -> Vec<(PathBuf, Conflict)> { conflict::load(&crate::app_dirs::local_data_dir(), key, path) }
+
+/// A pick on record `record` of the folder at `root` (mine, theirs, both): applied to the file, the record gone.
+pub fn settle(root: &Path, record: &Path, pick: Pick) -> crate::remote::Result<()> { conflict::settle(root, record, pick) }

@@ -1,12 +1,15 @@
 //! A log file installed before anything else starts, so a failed launch still
 //! leaves a trace: the Windows build has no console for `eprintln!`. Paths stay
 //! `PathBuf` end to end (wide APIs on Windows), never UTF-8 or ANSI strings.
-use std::fs::{File, OpenOptions};
+use std::fs::File;
+#[cfg(not(target_family = "wasm"))]
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 static FILE: OnceLock<Mutex<File>> = OnceLock::new();
+#[cfg(not(target_family = "wasm"))]
 static OPENED: OnceLock<PathBuf> = OnceLock::new();
 
 /// `~/Library/Logs/quiet.md` on macOS, `%LOCALAPPDATA%\quiet.md\logs` on
@@ -21,6 +24,7 @@ pub fn dir() -> PathBuf {
 }
 
 /// The file actually written (the temp fallback included).
+#[cfg(not(target_family = "wasm"))]
 pub fn path() -> PathBuf { OPENED.get().cloned().unwrap_or_else(|| dir().join("quiet-md.log")) }
 
 /// One line from a process that does not keep the log open (the update's helper on Windows,
@@ -35,8 +39,10 @@ pub fn append(line: &str) {
 /// GPUI warns of it each time; the log leaves that out (#660's log read like a font was missing).
 pub const NO_SUCH_FAMILY: &str = "Quiet: no such family";
 
+#[cfg(not(target_family = "wasm"))]
 struct Logger;
 
+#[cfg(not(target_family = "wasm"))]
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool { m.level() <= log::Level::Warn || m.target().starts_with("quiet_md") }
     fn log(&self, r: &log::Record) {
@@ -50,6 +56,7 @@ impl log::Log for Logger {
 /// included) and panics (`crash::install`, called right after, keeps a structured
 /// record of them too). Falls back to the temp directory when the usual one
 /// cannot be created; never fails the launch.
+#[cfg(not(target_family = "wasm"))]
 pub fn init() {
     let open = |dir: PathBuf| -> std::io::Result<File> {
         std::fs::create_dir_all(&dir)?;
@@ -75,6 +82,7 @@ pub fn init() {
 /// release builds carry no symbols, so the backtrace above reads as unknown
 /// frames. Resolve with the debug info scripts/release.sh keeps, e.g.
 /// `atos -o quiet_md.dSYM -l <base> <addresses>` on macOS.
+#[cfg(not(target_family = "wasm"))]
 fn frames() -> String {
     use std::ffi::c_void;
     #[cfg_attr(target_family = "wasm", allow(unused_mut))]
@@ -141,6 +149,7 @@ pub fn write(line: &str) {
 
 /// A launch that cannot continue: logged, shown (Windows has no console),
 /// exit code 1.
+#[cfg(not(target_family = "wasm"))]
 pub fn fatal(what: &str, err: &anyhow::Error) -> ! {
     write(&format!("ERROR {what}: {err:#} (log: {})", path().display()));
     #[cfg(target_os = "windows")]

@@ -47,10 +47,44 @@ pub(crate) fn local_base(root: &Path) -> PathBuf {
         let home = PathBuf::from(home);
         return tmp.join("quiet-md-local").join("homes").join(library_key(&home.fs_canonicalize().unwrap_or(home)));
     }
-    if cfg!(test) || (!root.as_os_str().is_empty() && (root.starts_with(&tmp) || tmp.fs_canonicalize().is_ok_and(|t| root.starts_with(t)))) { tmp.join("quiet-md-local") }
+    if cfg!(test) || in_temp(root) { tmp.join("quiet-md-local") }
     else { data_local().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md") }
+}
+
+/// A library in the temporary folder (a test's, a script's): what this computer keeps about it
+/// stays there too. Both sides canonical: on macOS the library is often reached through
+/// /private/var/folders and the temporary folder named as /var/folders, and every such library
+/// left a file in the cache folder (fifteen thousand, 3 GB, by 12-19).
+pub(crate) fn in_temp(root: &Path) -> bool {
+    if root.as_os_str().is_empty() { return false; }
+    let tmp = crate::vfs::temp_dir();
+    let canon = |p: &Path| p.fs_canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    root.starts_with(&tmp) || canon(root).starts_with(canon(&tmp))
+}
+
+/// The cache folder (`quiet-md/`) for what this computer keeps about `root`: a temporary one for
+/// tests and temporary libraries.
+pub(crate) fn cache_base(root: &Path) -> PathBuf {
+    let tmp = crate::vfs::temp_dir();
+    if cfg!(test) || in_temp(root) { tmp.join("quiet-md-local") } else { cache().unwrap_or(tmp).join("quiet-md") }
 }
 
 /// This computer's application data folder (`quiet-md/`), a temporary one
 /// for tests and each scripted run's home (`QUIET_MD_HOME`): cloud sync keeps its state there.
 pub fn local_data_dir() -> PathBuf { local_base(Path::new("")) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_in_the_temporary_folder_by_either_name_is_temporary() {
+        let tmp = crate::vfs::temp_dir();
+        let lib = tmp.join(format!("in-temp-{}", std::process::id()));
+        crate::vfs::create_dir_all(&lib).unwrap();
+        let real = lib.fs_canonicalize().unwrap();
+        assert!(in_temp(&lib) && in_temp(&real), "{} / {}", lib.display(), real.display());
+        assert!(!in_temp(Path::new("")) && !in_temp(Path::new("/Users/nobody/Documents/Quiet Notes")));
+        let _ = crate::vfs::remove_dir_all(&lib);
+    }
+}

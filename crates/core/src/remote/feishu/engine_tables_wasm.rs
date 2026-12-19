@@ -11,9 +11,9 @@ pub struct TableSync<'a>(std::marker::PhantomData<&'a ()>);
 pub(super) type Done = RefCell<BTreeSet<String>>;
 
 #[derive(Default)]
-pub(super) struct DocTables;
+pub(super) struct DocTables { _none: () } // a field, so the engine builds it as it does the real one (`default()`)
 
-pub(super) fn doc_tables(_: &TableSync) -> Result<DocTables> { Ok(DocTables) }
+pub(super) fn doc_tables(_: &TableSync) -> Result<DocTables> { Ok(DocTables::default()) }
 
 impl DocTables {
     pub(super) fn block(&self, _: &crate::table::TableRef) -> Option<Block> { None }
@@ -21,7 +21,7 @@ impl DocTables {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn prepare(_: &TableSync, _: Option<&dyn LocalAssets>, _: &str, _: Option<&Document>, _: &mut DocState, _: &Done, _: &mut TableTally, _: &mut Vec<String>) -> Result<(DocTables, bool)> { Ok((DocTables, false)) }
+pub(super) fn prepare(_: &TableSync, _: Option<&dyn LocalAssets>, _: &str, _: Option<&Document>, _: &mut DocState, _: &Done, _: &mut TableTally, _: &mut Vec<String>) -> Result<(DocTables, bool)> { Ok((DocTables::default(), false)) }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lift(_: &TableSync, _: Option<&dyn LocalAssets>, _: &mut Document, _: &mut DocTables, _: bool, _: &Done, _: &mut TableTally, _: &mut Vec<String>) -> Result<()> { Ok(()) }
 pub(super) fn sync_rest(_: &TableSync, _: Option<&dyn LocalAssets>, _: &Done, _: &mut TableTally, _: &mut Vec<String>) -> Result<()> { Ok(()) }
