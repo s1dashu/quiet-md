@@ -2057,6 +2057,7 @@ impl Editor {
         // Overlays are positioned from last frame's layout, so build them
         // before the caches are reset for this frame.
         let overlays = self.render_overlays(window, cx);
+        let link_rects = self.pointer_rects();
         let comments = self.comment_layer(window, cx);
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
@@ -2172,7 +2173,6 @@ impl Editor {
         let flash = self.render_flash_overlay(cx);
         let origin = self.content_origin.clone();
         let pane0 = self.pane_size();
-        let link_rects = self.pointer_rects();
         let (drawn, pages) = (self.cm.drawn.clone(), self.list.clone());
         let root_canvas = canvas(
             move |b, window, _| {
@@ -2378,6 +2378,7 @@ impl Editor {
             .font_family(theme::ui_family())
             .text_color(Theme::text())
             .on_mouse_move(cx.listener(Self::on_hover_move))
+            .on_modifiers_changed(cx.listener(|ed, ev: &ModifiersChangedEvent, _, cx| ed.link_modifiers(&ev.modifiers, cx)))
             .on_scroll(cx.listener(|ed, _: &ScrollEvent, _, _| ed.wheel_stops_glide()))
             .on_mouse_up(
                 MouseButton::Left,

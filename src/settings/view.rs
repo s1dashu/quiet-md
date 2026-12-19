@@ -968,10 +968,18 @@ impl SettingsView {
                     segmented("pref-code-indent", &[tr("4 个空格", "4 spaces"), tr("2 个空格", "2 spaces"), tr("制表符", "Tab")], match p.code_indent.as_str() { "2" => 1, "tab" => 2, _ => 0 },
                         |w, i, cx| w.set_pref(|p| p.code_indent = ["", "2", "tab"][i].into(), cx), cx)).into_any_element(),
             ]))
+            .when(!ios, |d| d.child(group("group-links", Some(tr("链接", "Links")), vec![
+                row(tr("打开链接方式", "How to open links"), None,
+                    segmented("pref-link-modifier", &[tr("直接点击", "Click"), crate::shortcuts::keys(tr("⌘ + 点击", "⌘ + Click"))], usize::from(p.link_requires_modifier),
+                        |w, i, cx| w.set_pref(|p| p.link_requires_modifier = i == 1, cx), cx)).into_any_element(),
+            ])))
             .child(group("group-paste", Some(tr("粘贴", "Paste")), vec![
                 row(tr("粘贴其他应用的内容", "Pasting from other apps"), desc(tr("从网页和其他应用复制的内容，保留标题、列表、粗体等格式，或只粘贴文字。从 Quiet 复制的和图片照原样粘贴。", "Content copied from web pages and other apps keeps its headings, lists, bold and so on, or comes in as text only. Copies from Quiet and pictures paste as they are.")),
                     segmented("pref-paste-plain", &[tr("保留格式", "Keep formatting"), tr("只粘贴文字", "Text only")], usize::from(p.paste_plain),
                         |w, i, cx| w.set_pref(|p| p.paste_plain = i == 1, cx), cx)).into_any_element(),
+                row(tr("粘贴链接时", "When pasting a link"), None,
+                    segmented("pref-paste-url", &[tr("替换文字", "Replace text"), tr("添加链接", "Add link")], usize::from(p.paste_url_as_link),
+                        |w, i, cx| w.set_pref(|p| p.paste_url_as_link = i == 1, cx), cx)).into_any_element(),
             ]))
             .when(crate::printing::SUPPORTED, |d| d.child(group("group-print", Some(tr("打印和 PDF", "Printing and PDF")), vec![
                 row(tr("页码", "Page numbers"), desc(tr("打印和导出 PDF 时，在每页底部中间写上页码。", "Printed pages and exported PDFs have their number at the bottom centre.")),

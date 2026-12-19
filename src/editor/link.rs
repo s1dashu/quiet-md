@@ -1,7 +1,7 @@
 //! Links: the URL rules, the link panel, the hover card
 //! with its 更多 menu, and opening links on click.
 
-use super::core::{EditKind, Pos, Selection, TITLE};
+use super::core::{Core, EditKind, Pos, Selection, TITLE};
 use super::overlays::{Tool, at, row};
 use super::view::{Editor, Mark, Menu};
 use crate::l10n::text;
@@ -78,6 +78,23 @@ pub fn link_at(t: &RichText, offset: usize) -> Option<(Range<usize>, String)> {
 
 type LinkRef = (BlockId, Range<usize>);
 
+fn opens_link(m: &Modifiers, cx: &App) -> bool {
+    !m.shift && (!crate::prefs::link_requires_modifier() || m.secondary(cx))
+}
+
+/// Ordinary paste over selected words. Keep the selection and its other marks.
+pub(super) fn paste_url(core: &mut Core, text: &str) -> bool {
+    if core.sel.is_collapsed() || core.in_block_mode() || core.cell_sel.is_some() { return false }
+    let url = text.trim();
+    let url = if is_link_input(url) { normalize(url) }
+        else if url.contains("://") && let Some(u) = crate::external_link::link_input(url) { u }
+        else { return false };
+    let (start, end) = core.ordered();
+    if start.block == TITLE || core.is_code(start.block) || core.is_code(end.block) { return false }
+    core.apply_marks(|m| if m.inline.is_none() { m.link = Some(url.clone()) });
+    true
+}
+
 /// What `link_ui.click` holds for a pressed `#标签` (no URL starts so).
 const TAG_CLICK: &str = "\u{0}tag:";
 
@@ -96,6 +113,8 @@ pub struct LinkUi {
     held: Option<LinkRef>,
     /// The link under the pointer.
     pub(super) target: Option<LinkRef>,
+    /// Whether a click on the hovered link would open it with the current keys.
+    pointing: bool,
     /// The `#标签` under the pointer (a pointer cursor, no card).
     pub(super) tag: Option<LinkRef>,
     /// The link the hover card is showing.
@@ -177,6 +196,7 @@ impl Editor {
 
     pub(super) fn link_input_ok(&self, cx: &App) -> bool {
         let link = self.link_field.read(cx).text.trim();
+        if link.is_empty() { return !self.link_ui.orig.1.is_empty() }
         is_link_input(link) || is_anchor_input(link) || self.keeps_file_link(link) || crate::external_link::link_input(link).is_some()
     }
 
@@ -216,6 +236,11 @@ impl Editor {
     pub(super) fn submit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Menu::Link { block, range, only_link }) = self.menu.clone() else { return };
         let link = self.link_field.read(cx).text.trim().to_string();
+        if link.is_empty() {
+            if self.link_ui.orig.1.is_empty() { return }
+            self.close_link_panel(window, cx);
+            return self.remove_link((block, range), window, cx);
+        }
         let file = self.keeps_file_link(&link);
         let anchor = is_anchor_input(&link);
         // A file or folder on this computer, or another app's link (`external_link`): kept as such, not made into `http://`.
@@ -386,21 +411,30 @@ impl Editor {
     }
 
     /// Pointer moved over the page (no button pressed).
-    pub(super) fn link_hover(&mut self, p: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let target = p.and_then(|p| self.link_under(p)).filter(|(b, _)| *b != TITLE);
-        let tag = if target.is_some() { None } else { p.and_then(|p| self.tag_under(p)).map(|(r, _)| r) };
+    pub(super) fn link_hover(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let target = self.link_under(ev.position).filter(|(b, _)| *b != TITLE);
+        let tag = if target.is_some() { None } else { self.tag_under(ev.position).map(|(r, _)| r) };
         if target != self.link_ui.target || tag != self.link_ui.tag {
             self.link_ui.target = target;
             self.link_ui.tag = tag;
             cx.notify();
         }
+        self.link_modifiers(&ev.modifiers, cx);
         self.sync_card(cx);
+    }
+
+    pub(super) fn link_modifiers(&mut self, modifiers: &Modifiers, cx: &mut Context<Self>) {
+        let pointing = self.link_ui.target.is_some() && opens_link(modifiers, cx);
+        if self.link_ui.pointing != pointing {
+            self.link_ui.pointing = pointing;
+            cx.notify();
+        }
     }
 
     /// Move the card towards what the pointer is over, after the delay.
     fn sync_card(&mut self, cx: &mut Context<Self>) {
         let u = &mut self.link_ui;
-        let busy = matches!(self.menu, Some(Menu::Link { .. })) || self.dragging;
+        let busy = self.read_only || matches!(self.menu, Some(Menu::Link { .. })) || self.dragging;
         let want = if busy {
             None
         } else if u.over[0] || u.over[2] {
@@ -624,13 +658,14 @@ impl Editor {
 
     // ---- click
 
-    /// A plain press on a link remembers it; the release opens it.
-    pub(super) fn link_press(&mut self, p: Pos) {
-        self.link_ui.click = self.core.text_of(p.block).and_then(|t| link_at(t, p.offset)).map(|(_, l)| l);
+    pub(super) fn link_press(&mut self, ev: &MouseDownEvent, cx: &App) {
+        // The caret can land just past the last glyph of the link.
+        if let Some(link) = self.link_under(ev.position) {
+            if opens_link(&ev.modifiers, cx) { self.link_ui.click = self.link_url(&link); }
+        } else if let Some((_, tag)) = self.tag_under(ev.position) {
+            self.link_ui.click = Some(format!("{TAG_CLICK}{tag}"));
+        }
     }
-
-    /// A plain press on a `#标签`: the release searches for it, as a tag chip in 属性 does.
-    pub(super) fn tag_press(&mut self, tag: String) { self.link_ui.click = Some(format!("{TAG_CLICK}{tag}")); }
 
     pub(super) fn link_release(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = self.link_ui.click.take()
@@ -669,7 +704,9 @@ impl Editor {
 
     /// Window rects of the link under the pointer (pointer cursor).
     pub(super) fn pointer_rects(&self) -> Vec<Bounds<Pixels>> {
-        let Some((b, r)) = self.link_ui.target.as_ref().or(self.link_ui.tag.as_ref()) else { return vec![] };
+        if self.dragging { return vec![] }
+        let target = if self.link_ui.pointing { &self.link_ui.target } else { &self.link_ui.tag };
+        let Some((b, r)) = target else { return vec![] };
         self.cache.borrow().get(b).map(|l| l.rects_for(r.clone())).unwrap_or_default()
     }
 
@@ -759,8 +796,65 @@ use crate::input::TextField;
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_url, is_link_input, link_at, normalize, openable};
+    use super::{Core, Editor, Pos, Selection, contains_url, is_link_input, link_at, normalize, openable, paste_url};
     use crate::model::{Marks, RichText};
+
+    #[test]
+    fn paste_url_keeps_selected_words_and_styles_in_one_undo_step() {
+        let mut core = Core::new(crate::docxml::parse("<title>T</title><p>a<b>字</b>b</p><p>cd</p>").unwrap());
+        let (a, b) = (core.doc.blocks[0].id, core.doc.blocks[1].id);
+        core.sel = Selection { anchor: Pos::new(b, 1), head: Pos::new(a, 1) };
+        let original = core.doc.clone();
+        assert!(!paste_url(&mut core, "see https://example.org"));
+        assert!(!paste_url(&mut core, "https://a.org\nhttps://b.org"));
+        assert!(paste_url(&mut core, " example.org "));
+        assert_eq!(core.selected_text(), "字b\nc");
+        let first = core.text_of(a).unwrap();
+        assert_eq!(link_at(first, 1), Some((1..5, "http://example.org".into())));
+        assert!(first.all_marks(1..4, |m| m.bold));
+        assert_eq!(link_at(core.text_of(b).unwrap(), 0), Some((0..1, "http://example.org".into())));
+        core.undo();
+        assert_eq!(core.doc, original);
+        core.sel = Selection::caret(Pos::new(a, 1));
+        assert!(!paste_url(&mut core, "https://example.org"));
+    }
+
+    #[gpui::test]
+    fn link_cursor_tracks_modifiers_without_mouse_motion(cx: &mut gpui::TestAppContext) {
+        use gpui::{CursorStyle, Modifiers};
+        let doc = crate::docxml::parse(r#"<title>T</title><p><a href="https://example.org">name</a></p>"#).unwrap();
+        let id = doc.blocks[0].id;
+        let (editor, cx) = cx.add_window_view(|window, cx| Editor::new(doc, 0, None, window, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus.clone(), cx));
+        cx.run_until_parked();
+        let p = cx.update(|_, cx| editor.read(cx).cache.borrow()[&id].rects_for(0..4)[0].center());
+        let key = cx.update(|_, cx| if cx.platform_info().is_mac() { Modifiers::command() } else { Modifiers::control() });
+        cx.simulate_mouse_move(p, None, key);
+        for (mods, expected) in [(key, CursorStyle::PointingHand), (Modifiers::shift(), CursorStyle::IBeam), (key, CursorStyle::PointingHand)] {
+            cx.simulate_modifiers_change(mods);
+            cx.run_until_parked();
+            assert_eq!(cx.update(|window, _| window.cursor_style_at(p)), Some(expected));
+        }
+    }
+
+    #[gpui::test]
+    fn empty_url_removes_only_the_link(cx: &mut gpui::TestAppContext) {
+        let doc = crate::docxml::parse(r#"<title>T</title><p><a href="https://example.org"><b>name</b></a></p>"#).unwrap();
+        let id = doc.blocks[0].id;
+        let (editor, cx) = cx.add_window_view(|window, cx| Editor::new(doc, 0, None, window, cx));
+        cx.update(|window, cx| editor.update(cx, |e, cx| {
+            e.core.sel = Selection::caret(Pos::new(id, 1));
+            e.link_from_selection(window, cx);
+            e.link_field.update(cx, |f, cx| f.set_text("  ", cx));
+            assert!(e.link_input_ok(cx));
+            e.submit_link(window, cx);
+            let t = e.core.text_of(id).unwrap();
+            assert_eq!(t.text, "name");
+            assert!(t.all_marks(0..4, |m| m.bold && m.link.is_none()));
+            e.core.undo();
+            assert_eq!(link_at(e.core.text_of(id).unwrap(), 1), Some((0..4, "https://example.org".into())));
+        }));
+    }
 
     #[test]
     fn input_rule() {

@@ -999,6 +999,7 @@ impl Editor {
             // an edit (typing over the words, 粘贴) closes the touch edit menu, as the system's text does
             self.touch.menu = false;
             self.hide_link_card(cx);
+            self.link_ui.target = None;
             cx.emit(EditorEvent::Changed);
             self.refresh_find(false, cx);
         }
@@ -2733,16 +2734,15 @@ impl Editor {
     /// images win over their text fallback; plain text is read as Markdown.
     /// 设置 › 编辑 › 粘贴其他应用的内容 › 只保留文字: other apps' text pastes as ⌘⇧V's.
     fn on_paste(&mut self, _: &k::Paste, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste_with(false, crate::prefs::prefs().paste_plain, window, cx);
+        self.paste_with(false, window, cx);
     }
 
     /// ⌘⇧V 粘贴为纯文本: the characters as they are, no Markdown parsing.
     fn on_paste_plain(&mut self, _: &k::PastePlain, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste_with(true, false, window, cx);
+        self.paste_with(true, window, cx);
     }
 
-    /// `text_only`: plain unless it is a copy from Quiet, a picture or files.
-    fn paste_with(&mut self, plain: bool, text_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn paste_with(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
         }
@@ -2771,6 +2771,12 @@ impl Editor {
             ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
             _ => None,
         }));
+        let prefs = crate::prefs::prefs();
+        let text_clip = image.is_none() && file_refs.is_none_or(|f| f.is_empty());
+        if !plain && prefs.paste_url_as_link && text_clip && let Some(s) = &text && super::link::paste_url(&mut self.core, s) {
+            self.slash = None;
+            return self.changed(window, cx);
+        }
         // A picture file copied in the Finder comes with a bitmap too (its icon, a small thumbnail):
         // the file itself wins while it can be read; WeChat's, out of reach, still gives its bitmap
         // (#450, from Acaibird's patch).
@@ -2787,7 +2793,7 @@ impl Editor {
         let md = self.markdown;
         let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
         let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
-        let plain = plain || (text_only && internal.is_none() && image.is_none() && file_refs.is_none_or(|f| f.is_empty()));
+        let plain = plain || (prefs.paste_plain && internal.is_none() && text_clip);
         // Board JSON (elements copied from a board, ours or excalidraw.com's, or a whole
         // `.excalidraw`): a 画板 block holding them, its pictures put into `.assets`.
         // A Markdown file can't keep a board: it takes the text.
@@ -3283,7 +3289,6 @@ impl Editor {
         self.marked = None;
         self.tables.danger = false;
         self.hide_link_card(cx);
-        self.link_ui.target = None;
         self.link_ui.click = None;
         self.link_ui.click_in = crate::shell::OpenIn::click(&ev.modifiers, cx);
         self.btn_press_reset();
@@ -3323,11 +3328,8 @@ impl Editor {
             window.prevent_default();
             return self.open_equation_editor(Pos::new(pos.block, ix), window, cx);
         }
-        // A plain click opens a link (the caret still lands).
-        if ev.click_count == 1 && !ev.modifiers.shift && self.link_under(ev.position).is_some() {
-            self.link_press(pos);
-        } else if ev.click_count == 1 && !ev.modifiers.shift && let Some((_, tag)) = self.tag_under(ev.position) {
-            self.tag_press(tag);
+        if ev.click_count == 1 && !ev.modifiers.shift {
+            self.link_press(ev, cx);
         }
         self.core.clear_block_sel();
         self.goal_x = None;
@@ -3691,13 +3693,15 @@ impl Editor {
         if matches!(self.menu, Some(Menu::CalloutColor { .. })) {
             return;
         }
-        if ev.pressed_button.is_none() { self.comment_peek_hover(Some(p), cx) }
+        if ev.pressed_button.is_none() {
+            self.comment_peek_hover(Some(p), cx);
+            self.link_hover(ev, cx);
+        }
         if self.read_only {
             return;
         }
         if ev.pressed_button.is_none() {
             self.image_hover(p, cx);
-            self.link_hover(Some(p), cx);
             self.button_hover(Some(p), cx);
         }
         if ev.pressed_button.is_some() || matches!(self.menu, Some(Menu::Block { .. }) | Some(Menu::Add { .. })) {
