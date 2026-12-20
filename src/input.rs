@@ -528,7 +528,7 @@ impl TextField {
 
     /// Move the caret a line up (`-1`) or down; past the first/last line it
     /// goes to the start/end.
-    fn move_line(&mut self, dir: f32, cx: &mut Context<Self>) {
+    pub(crate) fn move_line(&mut self, dir: f32, cx: &mut Context<Self>) {
         let target = {
             let cache = self.cache.borrow();
             let Some(l) = cache.get(&self.id) else { return };

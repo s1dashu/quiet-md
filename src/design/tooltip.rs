@@ -217,10 +217,22 @@ impl TipExt for Stateful<Div> {
 /// while the pointer is on it: only when `cut` says it was cut (`UiText::cut`), broken into lines
 /// at most `CUT_TIP_W` wide, at most `CUT_TIP_LINES` of them.
 pub fn tip_cut_text(el: Stateful<Div>, text: SharedString, cut: impl Fn() -> bool + 'static) -> Stateful<Div> {
+    tip_cut_text_lines(el, text, CUT_TIP_LINES, cut)
+}
+
+/// A database cell can use the available space above or below the row.
+pub(crate) fn tip_lines_in(room: Pixels) -> usize {
+    // GPUI Kit's Popup keeps WINDOW_MARGIN from the window edge.
+    const WINDOW_MARGIN: f32 = 8.;
+    ((f32::from(room) - WINDOW_MARGIN - TIP_GAP - 2. * super::geo().tip_py) / TIP_LINE).max(1.) as usize
+}
+
+pub(crate) fn tip_cut_text_lines(el: Stateful<Div>, text: SharedString, limit: usize, cut: impl Fn() -> bool + 'static) -> Stateful<Div> {
     tip_with(el, TipSide::Below, move |window| {
         if !cut() { return None; }
         let mut wrap = window.text_system().line_wrapper(font(theme::ui_family()), px(crate::design::geo().text_xs));
         let mut lines = vec![];
+        let text = if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n").into() } else { text.clone() };
         for para in text.split('\n') {
             let mut at = 0;
             for b in wrap.wrap_line(&[LineFragment::text(para)], px(CUT_TIP_W), IndentAdjustment::NoIndent) {
@@ -229,7 +241,7 @@ pub fn tip_cut_text(el: Stateful<Div>, text: SharedString, cut: impl Fn() -> boo
             }
             lines.push(para[at..].to_string());
         }
-        if lines.len() > CUT_TIP_LINES { lines.truncate(CUT_TIP_LINES); lines.last_mut().unwrap().push('…'); }
+        if lines.len() > limit { lines.truncate(limit); lines.last_mut().unwrap().push('…'); }
         Some(lines.join("\n").into())
     })
 }

@@ -682,6 +682,11 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 let pos = rec_pos(*i).unwrap_or(0);
                 let number = place.unwrap_or(pos) + 1;
                 let checked = v.rows_sel.contains(&rid);
+                let y = v.body.get().top() + px(top);
+                let tip_lines = crate::ui::tip_lines_in(y.max(window.viewport_size().height - y - px(row_h)));
+                let tall = row_h > one_line_h();
+                // A taller row shows whole lines only, never part of the next.
+                let text_h = px(((row_h - 20.) / 20.).floor() * 20.);
                 let tint = query::row_color(base, t, r, view, today);
                 let dragging = matches!(&v.drag, Some(Drag::RowMove { ids, moved: true, .. }) if ids.contains(&rid));
                 let gutter = div().id(("tb-gutter", rid as usize)).relative().flex_none().w(px(GUTTER_W)).h_full().flex().items_center().justify_center()
@@ -723,10 +728,13 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                     // a link's cell: ⌘-click opens it (in the browser 设置 picks), as a link in a page does
                     let link = match r.get(f.id) { Value::Text(s) if matches!(f.ty, FieldType::Url | FieldType::Email) && !s.trim().is_empty() => Some(href(f.ty, s.trim())), _ => None };
                     // text is edited in the cell grown to fit it (`edit_overlay`), the cell left blank under it
-                    // 自动换行 off: one line in any row, the whole text shown on hover when the ellipsis cut it
-                    let wrap = row_h > one_line_h() && !view.opts.nowrap.contains(&f.id);
-                    let cut = (!editing && !wrap && matches!(r.get(f.id), Value::Text(_) | Value::Date(_) | Value::List(_) | Value::Error(_))).then(|| Rc::new(std::cell::Cell::new(false)));
+                    let wrap = tall && !view.opts.nowrap.contains(&f.id);
+                    let cut = (v.editing.is_none() && link.is_none() && f.ty != FieldType::Note && matches!(r.get(f.id), Value::Text(_) | Value::Date(_) | Value::List(_) | Value::Error(_))).then(|| Rc::new(Cell::new(false)));
                     let content: AnyElement = if editing && f.ty.textual() { div().into_any_element() } else if editing { div().w_full().child(v.input.clone()).into_any_element() } else { cell::content(v, base, t, f, r, wrap, cut.clone(), cx) };
+                    let content = div().w_full().when(tall, |d| d.max_h(text_h).overflow_hidden()).child(content)
+                        .when_some(cut.clone().filter(|_| wrap), |d, cut| d.on_children_prepainted(move |children, _, _| {
+                            if children[0].size.height > text_h { cut.set(true); }
+                        }));
                     div().id(("tb-cell", (rid as usize) << 12 | (f.id as usize & 0xfff))).relative().flex_none().w(px(cols.w[ci])).h_full().flex().items_start().px(px(cell_pad_x())).overflow_hidden()
                         .border_b_1().border_r_1().border_color(line())
                         .when(v.col_sel.contains(&f.id), |d| d.bg(sel_bg()))
@@ -734,11 +742,12 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                         // a range is filled but for its active cell, which keeps its ring (`cursor_ring`), as 飞书's
                         .when(in_sel && multi && sel_anchor != Some(id), |d| d.bg(range_bg()))
                         .when(editing, |d| d.bg(Theme::bg_body()))
-                        .child(div().w_full().h(px(row_h.min(one_line_h()) - 1.)).flex().items_center().when(row_h > one_line_h(), |d| d.h_full().items_start().py(px(10.)))
-                            // a taller row shows whole lines only, the rest cut at a line's end (not halfway through the next)
-                            .child(div().w_full().when(row_h > one_line_h(), |d| d.max_h(px(((row_h - 20.) / 20.).floor() * 20.)).overflow_hidden()).child(content)))
-                        .when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(crate::shortcuts::keys(crate::l10n::text("⌘ + 点击")))) })
-                        .when_some(cut.filter(|_| link.is_none()), |d, cut| crate::ui::tip_cut_text(d, match r.get(f.id) { Value::Text(s) | Value::Error(s) => s.clone(), v => field::display_in(base, f, v) }.into(), move || cut.get()))
+                        .child(div().w_full().h(px(row_h.min(one_line_h()) - 1.)).flex().items_center().when(tall, |d| d.h_full().items_start().py(px(10.))).child(content))
+                        .when(v.editing.is_none() && link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(crate::shortcuts::keys(crate::l10n::text("⌘ + 点击")))) })
+                        .when_some(cut, |d, cut| {
+                            let text = match r.get(f.id) { Value::Text(s) | Value::Error(s) => s.clone(), v => field::display_in(base, f, v) };
+                            crate::ui::tip_cut_text_lines(d, text.into(), tip_lines, move || cut.get())
+                        })
                         .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
                             if crate::shortcuts::secondary(&ev.modifiers) && let Some(url) = &link { if !crate::urls::follow(cx, url) { cx.emit(super::TableEvent::Toast(crate::urls::not_opened())); } return; }
                             if v.editing == Some(id) { return; }
@@ -1204,4 +1213,98 @@ fn col_edge(v: &TableView, cols: &Cols) -> Option<AnyElement> {
     if scrolled && edge < cols.frozen_w { return None }
     let end = header_h() + v.tops.last().copied().unwrap_or(0.) - v.scroll.y;
     Some(div().absolute().top_0().h(px(end.max(header_h()))).left(px(edge - 1.)).w(px(RING_W)).bg(ring()).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Base, BaseState, CellId, Doc, RowHeight, TableRef, TableView, Value};
+    use crate::design::tooltip::{TIP_AT, TIP_LINE};
+    use gpui::{AppContext, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px};
+    use std::{path::PathBuf, time::Duration};
+
+    fn grid(cx: &mut TestAppContext, height: RowHeight, text: &str) -> (Entity<TableView>, VisualTestContext, CellId) {
+        cx.update(crate::input::bind_keys);
+        let mut base = Base::blank(0);
+        let t = &mut base.tables[0];
+        t.views[0].opts.row_height = height;
+        let cell = (t.records[0].id, t.fields[0].id);
+        t.records[0].set(cell.1, Value::Text(text.into()));
+        let (view, cx) = crate::design::kit::test_window(cx, move |window, cx| {
+            let state = cx.new(|_| BaseState { doc: Doc::new(base), path: PathBuf::new(), error: None, stamp: None, save: None, read_only: false, folder: None });
+            cx.new(|cx| TableView::new(state, &TableRef::new(""), true, true, window, cx))
+        });
+        cx.run_until_parked();
+        (view, cx, cell)
+    }
+
+    fn edit(view: &Entity<TableView>, cx: &mut VisualTestContext, cell: CellId) {
+        cx.update(|window, cx| view.update(cx, |v, cx| v.begin_edit(cell, None, window, cx)));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn arrows_move_in_the_cell_and_enter_still_commits(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, "甲乙\n丙丁");
+        edit(&view, &mut cx, cell);
+        for (key, offset) in [("up", "甲乙".len()), ("down", "甲乙\n丙丁".len())] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(view.read_with(&cx, |v, cx| v.input.read(cx).caret()), offset);
+        }
+        cx.simulate_keystrokes("shift-enter x enter");
+        cx.run_until_parked();
+        view.read_with(&cx, |v, cx| {
+            assert!(v.editing.is_none());
+            assert_eq!(v.state.read(cx).doc.base.tables[0].records[0].get(cell.1), &Value::Text("甲乙\n丙丁\nx".into()));
+        });
+    }
+
+    #[gpui::test]
+    fn arrows_follow_soft_wraps(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, &"word ".repeat(30));
+        edit(&view, &mut cx, cell);
+        cx.simulate_keystrokes("home down");
+        cx.run_until_parked();
+        view.read_with(&cx, |v, cx| {
+            let t = v.input.read(cx);
+            assert!((1..t.text.len()).contains(&t.caret()));
+        });
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(&cx, |v, cx| v.input.read(cx).caret()), 0);
+    }
+
+    fn hover(cx: &mut VisualTestContext, pos: Point<Pixels>) -> Option<Pixels> {
+        cx.simulate_mouse_move(pos, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        TIP_AT.set(None);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        TIP_AT.get().map(|b| b.size.height)
+    }
+
+    #[gpui::test]
+    fn hidden_lines_show_on_hover_except_while_editing_another_cell(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, "a\r\nb");
+        let (p, w, _) = view.read_with(&cx, |v, cx| v.cell_origin(cell, cx).unwrap());
+        let pos = p + point(px(10.), px(10.));
+        assert_eq!(hover(&mut cx, pos), Some(px(2. * crate::design::geo().tip_py + 2. * TIP_LINE)));
+        cx.simulate_click(pos + point(px(w), px(0.)), Modifiers::default());
+        cx.simulate_keystrokes("f2");
+        cx.run_until_parked();
+        assert!(view.read_with(&cx, |v, _| v.editing.is_some()));
+        assert_eq!(hover(&mut cx, pos), None);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(hover(&mut cx, pos + point(px(5.), px(0.))), Some(px(2. * crate::design::geo().tip_py + 2. * TIP_LINE)));
+    }
+
+    #[gpui::test]
+    fn tall_row_shows_the_lines_below_the_clip(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Tall, &["a"; 14].join("\n"));
+        let (p, _, _) = view.read_with(&cx, |v, cx| v.cell_origin(cell, cx).unwrap());
+        assert_eq!(hover(&mut cx, p + point(px(10.), px(10.))), Some(px(2. * crate::design::geo().tip_py + 14. * TIP_LINE)));
+    }
 }

@@ -597,7 +597,10 @@ impl TableView {
                 if base.table(v.table).is_none() && let Some(t) = base.tables.first() { v.table = t.id; v.view = t.views.first().map_or(0, |x| x.id); }
                 cx.notify()
             }),
-            cx.subscribe_in(&input, window, |v, _, ev: &TextFieldEvent, window, cx| match ev {
+            cx.subscribe_in(&input, window, |v, input, ev: &TextFieldEvent, window, cx| match ev {
+                TextFieldEvent::Up | TextFieldEvent::Down if input.read(cx).wrap => {
+                    input.update(cx, |t, cx| t.move_line(if *ev == TextFieldEvent::Up { -1. } else { 1. }, cx));
+                }
                 TextFieldEvent::Submit => { v.commit_edit(true, window, cx); v.step(1, 0, false, window, cx); }
                 TextFieldEvent::Tab => { v.commit_edit(true, window, cx); v.step(0, 1, false, window, cx); }
                 TextFieldEvent::ShiftTab => { v.commit_edit(true, window, cx); v.step(0, -1, false, window, cx); }
