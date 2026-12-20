@@ -40,6 +40,10 @@ const WIDTH_STEP: f32 = 40.;
 pub struct Diagram {
     pub image: Arc<Image>,
     pub size: (f32, f32),
+    /// `image` rasterized here (not by GPUI, which keeps an SVG `Image` in its
+    /// cache and atlas until `drop_image`): `State::insert` hands it back when
+    /// the cache lets it go. None on the web.
+    pub picture: Option<Arc<RenderImage>>,
     /// The web: `image` as the browser drew it (`browser::raster`).
     #[cfg(target_family = "wasm")]
     pub raster: Option<Arc<RenderImage>>,
@@ -50,6 +54,7 @@ impl Diagram {
     pub fn source(&self) -> ImageSource {
         #[cfg(target_family = "wasm")]
         if let Some(r) = &self.raster { return ImageSource::Render(r.clone()); }
+        if let Some(p) = &self.picture { return ImageSource::Render(p.clone()); }
         ImageSource::Image(self.image.clone())
     }
 }
@@ -168,6 +173,16 @@ enum Done {
     Failed(String),
 }
 
+impl Done {
+    /// The picture GPUI holds for this drawing, if any.
+    fn picture(self) -> Option<Arc<RenderImage>> {
+        match self {
+            Done::Ready(d) => d.picture,
+            Done::Failed(_) => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     done: FxHashMap<u64, Done>,
@@ -189,15 +204,19 @@ static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 pub fn generation() -> u64 { GENERATION.load(std::sync::atomic::Ordering::Relaxed) }
 
 impl State {
-    fn insert(&mut self, key: u64, d: Done) {
-        if self.done.insert(key, d).is_none() {
-            self.order.push_back(key);
+    /// Caches `d` under `key`; returns the pictures it pushes out, for GPUI to drop.
+    fn insert(&mut self, key: u64, d: Done) -> Vec<Arc<RenderImage>> {
+        let mut gone = Vec::new();
+        match self.done.insert(key, d) {
+            None => self.order.push_back(key),
+            Some(old) => gone.extend(old.picture()),
         }
         while self.order.len() > MEMORY {
             for k in self.order.drain(..MEMORY / 2) {
-                self.done.remove(&k);
+                gone.extend(self.done.remove(&k).and_then(Done::picture));
             }
         }
+        gone
     }
 }
 
@@ -247,16 +266,19 @@ pub fn look(block: u64, source: &str, width: f32, cx: &mut App) -> Look {
                     Ok(d) => Done::Ready(d),
                     Err(m) => Done::Failed(m),
                 };
-                STATE.with(|s| {
+                let gone = STATE.with(|s| {
                     let mut s = s.borrow_mut();
                     s.drawing.remove(&block);
                     if let Done::Ready(d) = &done {
                         s.last.insert(block, d.clone());
                     }
-                    s.insert(key, done);
+                    s.insert(key, done)
                 });
                 GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                cx.update(|cx| cx.refresh_windows());
+                cx.update(|cx| {
+                    for picture in gone { cx.drop_image(picture, None); }
+                    cx.refresh_windows();
+                });
             })
             .detach();
             Look::Pending(last)
@@ -268,12 +290,15 @@ pub fn look(block: u64, source: &str, width: f32, cx: &mut App) -> Look {
 /// that draws it, in the same fonts.
 #[cfg(not(target_family = "wasm"))]
 pub fn draw(source: &str, style: &Style, frame: Frame, renderer: &SvgRenderer) -> Result<Diagram, String> {
-    let renderer = renderer.clone();
+    let measuring = renderer.clone();
     let measure: fdl_core::diagram::Measure = std::rc::Rc::new(move |text: &str, f: &fdl_core::diagram::TextFont| {
         let font = SvgTextFont { family: f.family, size: f.size as f32, weight: if f.bold { "bold" } else { "normal" }, style: if f.italic { "italic" } else { "normal" } };
-        renderer.measure_text_width(text, &font).map(f64::from).unwrap_or(0.)
+        measuring.measure_text_width(text, &font).map(f64::from).unwrap_or(0.)
     });
-    fdl_core::diagram::draw(source, style, frame.core(true), measure).map(drawn).map_err(message)
+    let mut d = fdl_core::diagram::draw(source, style, frame.core(true), measure).map(drawn).map_err(message)?;
+    // as GPUI would rasterize the SVG for `img()` on its own: the same picture, here so it can be dropped
+    d.picture = Some(d.image.to_image_data(renderer.clone()).map_err(|e| e.to_string())?);
+    Ok(d)
 }
 
 /// A drawing as the block shows it.
@@ -281,6 +306,7 @@ fn drawn(d: fdl_core::diagram::Drawn) -> Diagram {
     Diagram {
         image: Arc::new(Image::from_bytes(ImageFormat::Svg, d.svg.into_bytes())),
         size: (d.width as f32, d.height as f32),
+        picture: None,
         #[cfg(target_family = "wasm")]
         raster: None,
     }
@@ -728,4 +754,32 @@ mod tests {
         ("quadrantChart", "quadrantChart\n  title Reach\n  x-axis Low --> High\n  y-axis Low --> High\n  A: [0.3, 0.6]\n  B: [0.45, 0.23]"),
         ("xychart", "xychart-beta\n  title \"Sales\"\n  x-axis [jan, feb, mar]\n  y-axis \"Revenue\" 0 --> 100\n  bar [30, 60, 90]\n  line [20, 50, 80]"),
     ];
+}
+
+#[cfg(test)]
+mod evict_tests {
+    // Not `super::*`, as in `tests` above: that brings in gpui's `test` attribute.
+    use super::{Arc, Diagram, Done, Image, ImageFormat, MEMORY, RenderImage, State};
+
+    /// A cached drawing holding `picture`, so the cache has something to hand back.
+    fn ready(picture: Arc<RenderImage>) -> Done {
+        let image = Arc::new(Image::from_bytes(ImageFormat::Svg, Vec::new()));
+        Done::Ready(Diagram { image, size: (1., 1.), picture: Some(picture), #[cfg(target_family = "wasm")] raster: None })
+    }
+
+    #[test]
+    fn pictures_pushed_out_of_the_cache_are_returned_once() {
+        let mut s = State::default();
+        let pic = || Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(1, 1))]));
+        let mut gone = Vec::new();
+        for k in 0..=MEMORY as u64 {
+            gone.extend(s.insert(k, ready(pic())));
+        }
+        // the 257th drawing halves the cache: its oldest 128 pictures come back
+        assert_eq!(gone.len(), MEMORY / 2);
+        assert_eq!(s.done.len(), MEMORY + 1 - MEMORY / 2);
+        // redrawing a cached key replaces its picture and hands the old one back
+        let back = s.insert(MEMORY as u64, ready(pic()));
+        assert_eq!(back.len(), 1);
+    }
 }
