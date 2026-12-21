@@ -44,22 +44,22 @@ impl Workspace {
 
     fn close_swipe(&mut self, cx: &mut Context<Self>) { if self.phone.close_swipe() { cx.notify(); } }
 
-    fn phone_act(&mut self, id: &str, a: crate::phone::Action, cx: &mut Context<Self>) {
+    fn phone_act(&mut self, id: &str, a: crate::phone::Action, window: &mut Window, cx: &mut Context<Self>) {
         self.close_swipe(cx);
         let doc = self.note_or(id);
         match a {
             crate::phone::Action::Pin => self.toggle_pin(&doc, cx),
-            crate::phone::Action::Delete => self.ask_delete(id, cx),
+            crate::phone::Action::Delete => self.ask_delete(id, window, cx),
         }
     }
 
     /// A row's pan (`Phone::pan`); a full swipe deletes.
-    fn phone_pan(&mut self, ev: &ScrollEvent, row: Option<(String, f32)>, drawer: bool, cx: &mut Context<Self>) -> bool {
+    fn phone_pan(&mut self, ev: &ScrollEvent, row: Option<(String, f32)>, drawer: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let busy = self.phone_busy(cx);
         let mut phone = std::mem::take(&mut self.phone);
         let pan = phone.pan(ev, row, drawer, busy, self.phone_actions_of());
         self.phone = phone;
-        if let Some(id) = pan.delete { self.phone_act(&id, crate::phone::Action::Delete, cx); }
+        if let Some(id) = pan.delete { self.phone_act(&id, crate::phone::Action::Delete, window, cx); }
         cx.notify();
         pan.taken
     }
@@ -97,9 +97,9 @@ impl Workspace {
                 if phase != DispatchPhase::Capture { return }
                 let on = hitbox.is_hovered(window);
                 let taken = ws.update(cx, |w, cx| match ev.touch_phase {
-                    TouchPhase::Started if on => w.phone_pan(ev, Some((id.clone(), f32::from(b.size.width))), true, cx),
+                    TouchPhase::Started if on => w.phone_pan(ev, Some((id.clone(), f32::from(b.size.width))), true, window, cx),
                     TouchPhase::Started => false,
-                    _ if w.phone.swipe.as_ref().is_some_and(|s| s.drawer && s.id == id) => w.phone_pan(ev, None, true, cx),
+                    _ if w.phone.swipe.as_ref().is_some_and(|s| s.drawer && s.id == id) => w.phone_pan(ev, None, true, window, cx),
                     _ => false,
                 });
                 if taken { cx.stop_propagation(); }
@@ -111,7 +111,7 @@ impl Workspace {
     pub(crate) fn swipe_strip(&self, e: &crate::store::Entry, x: f32, cx: &mut Context<Self>) -> Div {
         let full = self.phone.swipe.as_ref().map_or(f32::MAX, |s| s.full);
         let ws = cx.entity();
-        crate::phone::swipe_strip(e, x, full, Rc::new(move |id, a, _, cx| ws.update(cx, |w, cx| w.phone_act(id, a, cx))))
+        crate::phone::swipe_strip(e, x, full, Rc::new(move |id, a, window, cx| ws.update(cx, |w, cx| w.phone_act(id, a, window, cx))))
     }
 
     /// A long press on a drawer row: its menu, as on a list's row. The finger still
@@ -142,7 +142,7 @@ impl Workspace {
 
     /// A long press on a list row: it lifts over its menu; moving on, the finger carries it.
     /// Returns whether the press was a row's.
-    fn phone_hold(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+    fn phone_hold(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) -> bool {
         if self.batch.read(cx).on() { return false }
         let Some(id) = self.phone.row_at(at) else { return false };
         let Some(e) = self.entries.iter().find(|e| e.id == id).cloned() else { return false };
@@ -150,7 +150,7 @@ impl Workspace {
         crate::platform::haptic(crate::platform::Haptic::Medium);
         // Rows with menus of their own (a top-level folder, a file outside the library): that menu, at the finger.
         if crate::shared_store::top_of_row(&e.id).is_some() || e.meta.local() {
-            self.row_menu = Some(RowMenu { id, pos: at, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
+            self.row_menu = Some(self.row_menu_at(id, at, false, window));
         } else {
             // The finger moving on carries the row, as a card's (`folder_card.rs`).
             self.phone.hold(&id, Some(at), true);
@@ -174,11 +174,11 @@ impl Workspace {
                 if phase != DispatchPhase::Capture { return }
                 if ev.touch_phase == TouchPhase::Started && !h1.is_hovered(window) { return }
                 let vw = f32::from(window.viewport_size().width);
-                if w1.update(cx, |w, cx| { let row = w.phone.row_at(ev.position).map(|id| (id, vw)); w.phone_pan(ev, row, false, cx) }) { cx.stop_propagation(); }
+                if w1.update(cx, |w, cx| { let row = w.phone.row_at(ev.position).map(|id| (id, vw)); w.phone_pan(ev, row, false, window, cx) }) { cx.stop_propagation(); }
             });
             window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble || ev.phase != TouchPhase::Started || !hitbox.is_hovered(window) { return }
-                if ws.update(cx, |w, cx| w.phone_hold(ev.position, cx)) { window.prevent_default(); cx.stop_propagation(); }
+                if ws.update(cx, |w, cx| w.phone_hold(ev.position, window, cx)) { window.prevent_default(); cx.stop_propagation(); }
             });
         }).absolute().inset_0()
     }
@@ -201,7 +201,8 @@ impl Workspace {
         use crate::phone::{BAR_H, FAB, SEARCH_H, TITLE_H};
         let insets = window.insets();
         let (top, bottom) = (f32::from(insets.safe_area.top), f32::from(insets.safe_area.bottom));
-        let (vw, vh) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
+        let (left, right) = if cfg!(mobile) { (f32::from(insets.safe_area.left).max(0.), f32::from(insets.safe_area.right).max(0.)) } else { (0., 0.) };
+        let (vw, vh) = ((f32::from(window.viewport_size().width) - left - right).max(0.), f32::from(window.viewport_size().height));
         let fid = self.folder_current.clone().unwrap_or_default();
         let title = self.entries.iter().find(|e| e.id == fid).map(|e| display_title(&e.title)).unwrap_or_else(|| crate::l10n::tr("文件夹", "Folder").to_string());
         let root = crate::phone_nav::at_root(&crate::phone_nav::Place::Folder(fid.clone()));
@@ -345,7 +346,7 @@ impl Workspace {
         // 文件夹级排序, as a folder's row menu has it
         if folder { rows.push(item("ph-sort", "sort-down", crate::l10n::text("排序")).on_click(done(|w, id, _, cx| w.open_folder_sort(id, cx), &e.id)).into_any_element()); }
         rows.push(MenuSeparator::new().into_any_element());
-        rows.push(item("ph-del", "bin", crate::l10n::text("删除")).destructive(true).on_click(done(|w, id, _, cx| w.ask_delete(id, cx), &e.id)).into_any_element());
+        rows.push(item("ph-del", "bin", crate::l10n::text("删除")).destructive(true).on_click(done(|w, id, window, cx| w.ask_delete(id, window, cx), &e.id)).into_any_element());
         let n = self.entries.iter().filter(|c| c.meta.parent.as_deref() == Some(e.id.as_str())).count();
         let open = e.id.clone();
         let preview = crate::phone::held_preview(&e, n, f32::from(window.viewport_size().width), crate::phone::held_room(rows.len(), window), |r| self.thumb_page(&e, r, cx).into_any_element(),

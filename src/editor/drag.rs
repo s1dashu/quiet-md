@@ -712,7 +712,7 @@ impl Editor {
         let anchor = started.and_then(|d| d.drop.as_ref().map(|x| x.target).or(d.ids.first().copied()))
             .and_then(|id| Some((id, self.block_bounds.borrow().get(&id)?.top())));
         let fx = self.drag_fx.get_mut();
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         fx.dt = fx.last.replace(now).map_or(1. / 120., |l| now.duration_since(l).as_secs_f32().min(0.032));
         fx.frame += 1;
         let frame = fx.frame;

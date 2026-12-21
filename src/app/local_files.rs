@@ -160,14 +160,39 @@ impl Workspace {
         window.request_virtual_keyboard();
     }
 
-    /// The file of a page in `vault` whose 属性 aliases include `name` (Obsidian's
-    /// `[[别名]]` with no file of that name), letter case aside; the shortest path first.
-    pub(crate) fn alias_file(&self, name: &str, vault: &std::path::Path) -> Option<std::path::PathBuf> {
-        let name = name.trim().to_lowercase();
-        if name.is_empty() { return None }
-        self.entries.iter().filter(|e| e.aliases.iter().any(|a| a.to_lowercase() == name))
-            .filter_map(|e| self.store.file_path(&e.id)).filter(|p| p.starts_with(vault))
-            .min_by_key(|p| (p.components().count(), p.as_os_str().len()))
+    /// A bare name from another library: resolve at click time without rewriting the note.
+    fn open_named_file(&mut self, name: String, wiki: bool, anchor: String, how: crate::shell::OpenIn, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.current.clone() else { return };
+        let Some(source) = self.store.file_path(&id) else { return };
+        let vault = crate::markdown::wiki_vault(&source, self.store.folder_dir(None).as_deref(), &self.store.top_dirs());
+        let scan = cx.background_spawn(async move {
+            let files = crate::markdown::link_files(&name, &vault, wiki);
+            (files, name, vault)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (files, name, vault) = scan.await;
+            let _ = this.update_in(cx, |w, window, cx| {
+                if w.current.as_ref() != Some(&id) || w.view != crate::shell::View::Doc || w.confirm.is_some() { return }
+                let Some(mut paths) = files else {
+                    return w.show_toast_kind(ToastKind::Error, tr("无法检查全部文件，请在链接中指定路径", "Couldn't check all files. Specify the path in the link."), cx)
+                };
+                if wiki && paths.is_empty() {
+                    let key = name.to_lowercase();
+                    paths = w.entries.iter().filter(|e| e.aliases.iter().any(|a| a.to_lowercase() == key))
+                        .filter_map(|e| w.store.file_path(&e.id)).filter(|p| p.starts_with(&vault)).collect();
+                    paths.sort();
+                    paths.dedup();
+                }
+                match paths.as_slice() {
+                    [] => w.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx),
+                    [path] => w.open_local_path(path, &anchor, how, window, cx),
+                    _ => {
+                        w.confirm = Some(Confirm::ChooseLink { vault, paths, anchor, how });
+                        cx.notify();
+                    }
+                }
+            });
+        }).detach();
     }
 
     /// A relative link (`[周报](../工作/周报.md)`, `[报告](附件/报告.pdf)`,
@@ -178,20 +203,25 @@ impl Workspace {
         let Some(source) = self.current.as_deref().and_then(|id| self.store.file_path(id)) else { return };
         // A move may have just rewritten the link on disk.
         let url = &self.follow_moved_links(cx).and_then(|m| m.get(url).cloned()).unwrap_or_else(|| url.to_string());
+        let bare = |name: &str| !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']);
         let wiki = url.strip_prefix("quiet-wiki:");
         let (path, anchor) = match wiki {
             // `[[page]]`, looked up across the vault the way Obsidian does.
             Some(raw) => {
                 let (name, anchor) = crate::markdown::wiki_parts(raw);
+                if bare(name) { return self.open_named_file(name.into(), true, anchor.into(), how, window, cx) }
                 let vault = crate::markdown::wiki_vault(&source, self.store.folder_dir(None).as_deref(), &self.store.top_dirs());
-                let found = crate::markdown::resolve_wiki(name, &source, &vault).or_else(|| self.alias_file(name, &vault));
+                let found = crate::markdown::resolve_wiki(name, &source, &vault);
                 (found.unwrap_or_default(), anchor.to_string())
             }
             None => {
                 let (name, anchor) = url.split_once('#').unwrap_or((url, ""));
                 let name = fdl_core::paths::percent_decode(name);
                 let Some(dir) = source.parent() else { return };
-                (if name.is_empty() { source.clone() } else { dir.join(&name) }, fdl_core::paths::percent_decode(anchor))
+                let path = if name.is_empty() { source.clone() } else { dir.join(&name) };
+                let anchor = fdl_core::paths::percent_decode(anchor);
+                if bare(&name) && !path.fs_exists() { return self.open_named_file(name, false, anchor, how, window, cx) }
+                (path, anchor)
             }
         };
         self.open_local_path(&path, &anchor, how, window, cx);

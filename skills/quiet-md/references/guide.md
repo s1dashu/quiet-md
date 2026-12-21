@@ -366,6 +366,7 @@ Top-level `await` and `return` work; a returned value is printed. `help()` and
 - `doc.path`, `doc.title`, `doc.kind`, `doc.rev`, `doc.block_count`
 - `doc.outline()` → `{headings: [{ref, level, seq_auto, text, chars}], top?, chars, …}`
 - `doc.blocks({kind, grep, done, within})` → `[{ref, id, kind, text, depth, level?, seq_auto?, done?, children?}]`
+  (a block in a table's cell comes after its table with `table`, `row`, `col` in place of `ref` and `id`: it can't be set by ref)
 - `doc.block(ref)`, `doc.section(ref)` → block objects
 - `doc.markdown(ref?, {section, heading})`, `doc.text(ref?, {section, heading})` → string (whole, uncut; `heading: false` leaves the section's heading out)
 - `doc.insert(md, where)` → `[{ref, id}]`; where: `"start"`, `"end"` (default), `{after: ref}`, `{before: ref}`, `{into: ref}` (as last child), `{endOf: heading}` (end of its section)
@@ -436,7 +437,7 @@ Check off every todo that mentions a shipped feature, then show what is left:
 
 ```js
 const doc = lib.doc("发布计划");
-for (const t of doc.blocks({ kind: "todo", done: false, grep: "导出" })) doc.setDone(t);
+for (const t of doc.blocks({ kind: "todo", done: false, grep: "导出" }).filter(t => t.ref)) doc.setDone(t);
 return doc.blocks({ kind: "todo", done: false }).map(t => t.text);
 ```
 

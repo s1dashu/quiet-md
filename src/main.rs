@@ -226,14 +226,22 @@ use gpui::*;
 fn set_app_icon() {
     use objc::{class, msg_send, sel, sel_impl};
     use objc::runtime::Object;
+    // scripts/hot.sh's instance: dx bundles no icon file (its Info.plist names one all the same), so it
+    // takes the preview's, with the dev ribbon, from the binary; only a hot build carries it.
+    #[cfg(feature = "hotpatch")]
+    let png: &[u8] = include_bytes!("../assets/branding/app-icon-dev.png");
+    #[cfg(not(feature = "hotpatch"))]
     let Some(png) = crate::assets::get("branding/app-icon-352.png") else { return };
     unsafe {
         // A bundle with its own icon keeps it (the preview's has a dev ribbon);
         // only a bare binary (`cargo run`) borrows the app icon.
-        let bundle: *mut Object = msg_send![class!(NSBundle), mainBundle];
-        let key: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"CFBundleIconFile".as_ptr()];
-        let own: *mut Object = msg_send![bundle, objectForInfoDictionaryKey: key];
-        if !own.is_null() { return }
+        #[cfg(not(feature = "hotpatch"))]
+        {
+            let bundle: *mut Object = msg_send![class!(NSBundle), mainBundle];
+            let key: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c"CFBundleIconFile".as_ptr()];
+            let own: *mut Object = msg_send![bundle, objectForInfoDictionaryKey: key];
+            if !own.is_null() { return }
+        }
         let data: *mut Object = msg_send![class!(NSData), dataWithBytes:png.as_ptr() length:png.len()];
         let image: *mut Object = msg_send![class!(NSImage), alloc];
         let image: *mut Object = msg_send![image, initWithData:data];
@@ -303,29 +311,31 @@ pub(crate) fn open_main_window(scripted: bool, at: Option<Bounds<Pixels>>, cx: &
 /// Everything that needs the library, then the main window.
 /// `opening` hands over the top-level folders: the desktop's waits for its thread.
 fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce() -> (fdl_core::top_folders::TopFolders, Option<(std::path::PathBuf, anyhow::Error)>), incoming: local_files::Incoming, cx: &mut App) {
+    use fdl_core::perf;
+    perf::mark("start");
     changelog::startup(existed);
-    shortcuts::init(cx);
+    perf::timed("shortcuts", || shortcuts::init(cx));
     // No top-level folder is fatal: one that can't be opened shows as such in the sidebar.
-    let (tops, failed) = opening();
-    cx.set_global(shared_store::SharedStore::with_top_folders(tops));
+    let (tops, failed) = perf::timed("opening.wait", opening);
+    perf::timed("store", || cx.set_global(shared_store::SharedStore::with_top_folders(tops)));
     let mut moved = vec![];
     cx.global::<shared_store::SharedStore>().each(|s| moved.extend(s.migrated.take()));
     for r in moved { changelog::migrated(&r); }
     // The top-level folder in front brings its own look (W21).
-    app::settings::top_switched(cx);
+    perf::timed("top_switched", || app::settings::top_switched(cx));
     // The web build has no global shortcut to register; a scripted run takes ⌘⇧N but registers none.
-    if !cfg!(target_family = "wasm") { app::quick_note::install(cx, !scripted); }
-    app::set_menus(cx);
+    if !cfg!(target_family = "wasm") { perf::timed("quick_note", || app::quick_note::install(cx, !scripted)); }
+    perf::timed("menus", || app::set_menus(cx));
     app::update::host();
-    update::init(cx);
+    perf::timed("update.init", || update::init(cx));
     cloud::on_ask(app::cloud::answer);
     #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
     let _ = cloud::SYNCED.set(mirror_settings::synced);
     external_link::on_follow(app::local_files::follow);
     app::Workspace::host_views();
-    cloud::init(cx);
-    usage::init(cx);
-    crash::init(cx);
+    perf::timed("cloud.init", || cloud::init(cx));
+    perf::timed("usage.init", || usage::init(cx));
+    perf::timed("crash.init", || crash::init(cx));
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if !scripted { agent_connect::prefetch_panel_web(); }
     devtools::set_driver(app::devtools::start);
@@ -335,7 +345,7 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     let quiet = background && failed.is_none() && (cfg!(target_os = "macos") || tray::keeps_running());
     if quiet { logging::write("started at login: no window") }
     // Started to open files too: they come in its tabs once it has listed its folders (`Incoming::deliver`).
-    else { open_main_window(scripted, None, cx) }
+    else { perf::timed("window.open", || open_main_window(scripted, None, cx)) }
     // A synced library (or one used elsewhere) moves to real folders only once the user agrees.
     if let store::MigrationState::NeedsConsent(r) = store::Store::migration_state(&store::Store::active_dir()) && crate::prefs::migrate_ask_due()
         && let Some(ws) = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)) {
@@ -344,8 +354,9 @@ fn start(existed: bool, scripted: bool, background: bool, opening: impl FnOnce()
     if let Some((at, err)) = failed && let Some(ws) = cx.windows().into_iter().find_map(|w| crate::app::Win::of(w, cx)) {
         let _ = ws.update(cx, |w, _, cx| { w.confirm = Some(app::session::top_folders::library_failed(at, &err)); cx.notify(); });
     }
-    incoming.deliver(cx);
+    perf::timed("incoming", || incoming.deliver(cx));
     app::session::top_folders::follow_folder_list(cx);
+    perf::mark("started");
     // In an agent's panel: what the page asks for and what the host is told (agent_panel.rs).
     #[cfg(target_family = "wasm")]
     if platform::embedded() { app::agent_panel::start(cx); }
@@ -357,13 +368,15 @@ pub(crate) fn init_app(cx: &mut App) {
     // (`pointer_hidden`); GPUI would also hide it for shortcuts.
     cx.set_cursor_hide_mode(CursorHideMode::Never);
     // GPUI Kit's globals and keys before ours (theirs live in their own key contexts)
-    design::kit::init(cx);
+    use fdl_core::perf;
+    perf::timed("kit", || design::kit::init(cx));
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     editor::emoji::load_font(cx);
-    rich_text::math::load_fonts(cx);
-    font_downloads::init(cx);
-    board::fonts::load(cx);
+    perf::timed("fonts.math", || rich_text::math::load_fonts(cx));
+    perf::timed("fonts.downloads", || font_downloads::init(cx));
+    perf::timed("fonts.board", || board::fonts::load(cx));
     editor::image::init_pictures(cx);
+    let keys = perf::span("keys");
     input::bind_keys(cx);
     editor::keymap::bind_keys(cx);
     editor::image::bind_keys(cx);
@@ -374,12 +387,13 @@ pub(crate) fn init_app(cx: &mut App) {
     board::bind_keys(cx);
     board::bind_late_keys(cx);
     regions::bind_keys(cx);
-    crate::prefs::load();
+    drop(keys);
+    perf::timed("prefs", crate::prefs::load);
     settings::apply_appearance(&crate::prefs::prefs().appearance);
     settings::sync_dark(cx);
-    themes::load(&crate::prefs::prefs().theme_id(), false, || cx.text_system().all_font_names());
-    emoji_style::init(cx);
-    settings::check_fonts(cx);
+    perf::timed("theme", || themes::load(&crate::prefs::prefs().theme_id(), false, || cx.text_system().all_font_names()));
+    perf::timed("emoji_style", || emoji_style::init(cx));
+    perf::timed("check_fonts", || settings::check_fonts(cx));
     cx.observe_global::<font_downloads::Changed>(app::settings::font_changed).detach();
     cx.observe_global::<crate::prefs::Changed>(app::settings::prefs_changed).detach();
     shell::set_asker(|h, ask, cx| if let Some(h) = crate::app::Win::of(h, cx) { let _ = h.update(cx, |w, window, cx| w.ask(&ask, window, cx)); });
@@ -402,6 +416,7 @@ fn cli_args() -> Option<Vec<String>> {
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    fdl_core::perf::mark("main");
     settings::install();
     // The restart into an update's helper (Windows), started by the copy that quits.
     #[cfg(windows)]
@@ -413,7 +428,7 @@ fn main() {
     if std::env::args().nth(1).is_some_and(|a| a == printing::webkit::FLAG) { std::process::exit(printing::webkit::helper_main(&std::env::args().skip(2).collect::<Vec<_>>())) }
     // `--self-test`: runs the built-in release checks in launches of its own.
     if let Some(code) = selftest::command() { std::process::exit(code) }
-    logging::init();
+    fdl_core::perf::timed("logging", logging::init);
     // A structured record of a panic too (and the handlers for crashes that are not panics).
     crash::install();
     hotpatch::start();
@@ -464,22 +479,23 @@ fn main() {
     let seed = local && (fixed || !existed) && (!scripted || selftest::active() || (cfg!(feature = "devtools") && std::env::var_os("FDL_SEED").is_some()));
     let first = local && !existed && !scripted && !fixed;
     let chinese = seed && crate::prefs::prefs().lang() == crate::l10n::Lang::Zh;
-    let opening = std::thread::spawn(move || {
+    fdl_core::perf::mark("opening");
+    let opening = std::thread::Builder::new().name("opening".into()).spawn(move || {
         let mut failed = None;
-        if seed && let Err(err) = guides::initialize(&root, chinese) {
+        if seed && let Err(err) = fdl_core::perf::timed("opening.guides", || guides::initialize(&root, chinese)) {
             // First launch refused in Documents (#660: Windows' 受控文件夹访问, an antivirus) opens anyway and
             // asks where else (`Confirm::LibraryFailed`); nothing is written down, so the next launch tries again.
             if !first { logging::fatal(&format!("无法初始化文档库 / Could not set up the library at {}", root.display()), &err) }
             logging::write(&format!("ERROR could not set up the library at {}: {err:#}", root.display()));
             failed = Some((root.clone(), err));
         }
-        let mut tops = fdl_core::top_folders::TopFolders::load();
+        let mut tops = fdl_core::perf::timed("opening.tops", fdl_core::top_folders::TopFolders::load);
         // First launch's library is a top-level folder even beside a list older builds left.
         if first && failed.is_none() { let _ = tops.add(&root); }
         (tops, failed)
-    });
+    }).expect("start the library's thread");
     // Whether closing the last window quits is decided below (on_window_closed: macOS and the tray keep running).
-    let app = platform_application().with_assets(assets::Assets).with_quit_mode(gpui::QuitMode::Explicit);
+    let app = fdl_core::perf::timed("gpui.app", || platform_application().with_assets(assets::Assets).with_quit_mode(gpui::QuitMode::Explicit));
     let urls = incoming.clone();
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay
@@ -492,9 +508,10 @@ fn main() {
         }).detach();
     });
     let launch = move |cx: &mut App| {
+        fdl_core::perf::mark("launch");
         #[cfg(target_os = "macos")]
-        set_app_icon();
-        init_app(cx);
+        fdl_core::perf::timed("app_icon", set_app_icon);
+        fdl_core::perf::timed("init_app", || init_app(cx));
         hotpatch::watch(cx);
         // `quiet window`: the CLI's own channel to the windows
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -511,7 +528,7 @@ fn main() {
         if local_files::came_behind() { local_files::open_behind() }
         // Before `start`: whether there is a tray decides whether a login start opens a window.
         let _ = tray::HANDLE.set(app::tray::handle);
-        tray::init(cx);
+        fdl_core::perf::timed("tray", || tray::init(cx));
         start(existed, scripted, background, move || opening.join().unwrap_or_else(|e| std::panic::resume_unwind(e)), incoming, cx);
         cx.on_window_closed(move |cx, _| {
             if !cx.windows().is_empty() || quick_enabled && cfg!(target_os = "macos") { return }

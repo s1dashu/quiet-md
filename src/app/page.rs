@@ -275,7 +275,7 @@ impl Workspace {
                 self.close_doc_menu(cx);
                 if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.toggle_history(cx)); }
             }
-            Act::Delete(id) => self.ask_delete(&id, cx),
+            Act::Delete(id) => self.ask_delete(&id, window, cx),
             Act::Shortcuts => { self.close_doc_menu(cx); self.shortcuts = true; cx.notify(); }
             Act::Settings => { self.close_doc_menu(cx); self.show_view(crate::shell::View::Settings, cx); }
             Act::Width(w) => self.set_page_width(w, cx),

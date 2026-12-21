@@ -131,17 +131,29 @@ pub fn encode_png_metadata(png: &[u8], metadata: &str) -> Result<Vec<u8>, String
     let mut data: Vec<u8> = mime::EXCALIDRAW.bytes().collect();
     data.push(0);
     data.extend(text.chars().map(|c| c as u32 as u8));
-    let at = chunks.len().saturating_sub(1);
+    // Readers that only inspect the first text chunk should find the new
+    // drawing, not a previous export or another program's image description.
+    let key = &data[..mime::EXCALIDRAW.len() + 1];
+    chunks.retain(|(name, bytes)| name != b"tEXt" || !bytes.starts_with(key));
+    let at = chunks.iter().position(|(name, _)| name == b"tEXt" || name == b"IEND").unwrap_or(chunks.len());
     chunks.insert(at, (*b"tEXt", data));
     Ok(encode_png_chunks(&chunks))
 }
 
 /// `decodePngMetadata`: the scene JSON embedded in a PNG.
 pub fn decode_png_metadata(png: &[u8]) -> Result<String, SceneDataError> {
-    match get_text_chunk(png) {
-        Some((k, text)) if k == mime::EXCALIDRAW => decode_encoded_json(&text),
-        _ => Err(SceneDataError::NoScene),
+    // Graphics tools often put their own tEXt before the embedded drawing.
+    // Re-exports may contain more than one scene, newest last.
+    let mut error = SceneDataError::NoScene;
+    for (name, data) in png_chunks(png).map_err(|_| SceneDataError::NoScene)?.into_iter().rev() {
+        if name != *b"tEXt" { continue }
+        let Some(payload) = data.strip_prefix(mime::EXCALIDRAW.as_bytes()).and_then(|s| s.strip_prefix(&[0])) else { continue };
+        match decode_encoded_json(&to_byte_string(payload)) {
+            Ok(scene) => return Ok(scene),
+            Err(e) => error = e,
+        }
     }
+    Err(error)
 }
 
 // ---------------------------------------------------------------------------
@@ -160,10 +172,10 @@ pub fn encode_svg_base64_payload(payload: &str) -> String {
 /// `decodeSvgBase64Payload`: the scene JSON embedded in an SVG.
 pub fn decode_svg_base64_payload(svg: &str) -> Result<String, SceneDataError> {
     if !svg.contains(&format!("payload-type:{}", mime::EXCALIDRAW)) { return Err(SceneDataError::NoScene); }
-    let re = regex::Regex::new(r"<!-- payload-start -->\s*(.+?)\s*<!-- payload-end -->").unwrap();
+    let re = regex::Regex::new(r"<!-- payload-start -->\s*([A-Za-z0-9+/=\s]+?)\s*<!-- payload-end -->").unwrap();
     let Some(m) = re.captures(svg) else { return Err(SceneDataError::NoScene) };
     let version = regex::Regex::new(r"<!-- payload-version:(\d+) -->").unwrap().captures(svg).map_or("1".to_string(), |c| c[1].to_string());
-    let bytes = base64::engine::general_purpose::STANDARD.decode(m[1].trim()).map_err(|_| SceneDataError::Failed)?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(m[1].split_ascii_whitespace().collect::<String>()).map_err(|_| SceneDataError::Failed)?;
     let json = if version != "1" { to_byte_string(&bytes) } else { String::from_utf8(bytes).map_err(|_| SceneDataError::Failed)? };
     decode_encoded_json(&json)
 }

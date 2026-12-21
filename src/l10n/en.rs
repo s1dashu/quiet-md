@@ -227,7 +227,6 @@ pub(crate) fn localize(text: &str, english: bool) -> &str {
         "点击折叠" => "Click to collapse",
         "批量操作" => "Select documents",
         "批量管理" => "Manage",
-        "无法选中，选择的页面数已到达上限" => "Selection limit reached",
         "在新窗口中打开" => "Open in new window",
         "评论" => "Comment",
         "搜索目标位置" => "Search destinations",

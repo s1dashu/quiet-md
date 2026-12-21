@@ -253,6 +253,7 @@ fn draggable(s: Swatch, board: EntityId, slot: Option<&'static str>, color: &str
 fn is_dark(color: &str, threshold: f64) -> bool {
     if is_transparent(color) { return false; }
     let c = crate::board::color::color_or_black(color);
+    let c = if crate::theme::dark() { crate::board::color::apply_dark_mode_filter(c) } else { c };
     (c.r as f64 * 299. + c.g as f64 * 587. + c.b as f64 * 114.) / 1000. < threshold
 }
 

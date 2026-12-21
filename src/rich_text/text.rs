@@ -300,6 +300,7 @@ pub struct TextSpec {
     pub wrap: bool,
     /// CSS letter-spacing in px (headings use -0.02em).
     pub letter_spacing: f32,
+    pub first_line_indent: bool,
     /// Text colours and highlights at .7 opacity (inside a quote:
     /// `.docx-quote_container-block .textHighlight { opacity: .7 }`).
     pub dim_marks: bool,
@@ -351,6 +352,7 @@ impl TextSpec {
             strike_all: false,
             wrap: true,
             letter_spacing: 0.,
+            first_line_indent: false,
             dim_marks: false,
             link_underline: false,
             doc_font: true,
@@ -1115,7 +1117,8 @@ impl Element for RichTextElement {
             {
                 return size(known.width.unwrap_or(if fit { p.width } else { px(0.) }), p.height);
             }
-            let custom = spacing != px(0.) || !eq_src.is_empty() || breaks.is_some() || justify || !code_spans.is_empty();
+            let indent = spec.first_line_indent && wrap_width.is_none_or(|w| w >= font_size * 3.);
+            let custom = indent || spacing != px(0.) || !eq_src.is_empty() || breaks.is_some() || justify || !code_spans.is_empty();
             let mut lines = window
                 .text_system()
                 .shape_text(text.clone(), font_size, &runs, if custom { None } else { wrap_width }, None)
@@ -1150,7 +1153,8 @@ impl Element for RichTextElement {
                     break_line(&mut l, &rows);
                 } else if custom {
                     let edges: Vec<(usize, Pixels)> = code_spans.iter().flat_map(|r| [r.start, r.end]).filter(|&i| i >= start && i <= start + len).map(|i| (i - start, px(code_room))).collect();
-                    adjust_line(&mut l, spacing, &line_eqs, start, wrap_width, justify, &edges);
+                    let inset = if indent && start == 0 && !line_eqs.iter().any(|e| e.display) { font_size * 2. } else { px(0.) };
+                    adjust_line(&mut l, (spacing, inset), &line_eqs, start, wrap_width, justify, &edges);
                 }
                 let (ascent, descent) = metrics;
                 // A line in the text's font alone keeps its own (the same, to rounding).
@@ -1816,7 +1820,7 @@ fn code_edge(spec: &TextSpec) -> f32 {
     if spec.mono { 0. } else { theme::style().num("code.pad") + CODE_GAP }
 }
 
-fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, justify: bool, edges: &[(usize, Pixels)]) {
+fn adjust_line(line: &mut WrappedLine, (ls, inset): (Pixels, Pixels), eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, justify: bool, edges: &[(usize, Pixels)]) {
     let text = line.text.clone();
     let src = line.unwrapped_layout.clone();
     if bidi::has_rtl(&text) {
@@ -1834,7 +1838,9 @@ fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize
     // Extra width added after each byte offset.
     let mut shift = vec![px(0.); text.len() + 1];
     let mut n = 0;
-    let mut acc = px(0.);
+    // Absolute glyph positions include the first-line inset. A soft wrap
+    // starts at the next glyph's x, so continuation lines stay flush.
+    let mut acc = inset;
     for (i, ch) in text.char_indices() {
         acc += edges.iter().filter(|e| e.0 == i).map(|e| e.1).sum::<Pixels>();
         shift[i] = acc;
@@ -1872,10 +1878,11 @@ fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize
         len: src.len,
     };
     let marks: Vec<(usize, bool)> = eqs.iter().map(|e| (e.ix - start, e.display)).collect();
-    let wraps = wrap_width.map(|w| wrap_spaced(&text, &layout, w, &marks)).unwrap_or_default();
+    let wraps = wrap_width.map(|w| wrap_inset(&text, &layout, w, &marks, inset)).unwrap_or_default();
     let mut layout = layout;
     if justify && let Some(w) = wrap_width {
-        justify_rows(&text, &mut layout, &wraps, w);
+        if inset == px(0.) { justify_rows(&text, &mut layout, &wraps, w); }
+        else { justify_inset(&text, &mut layout, &wraps, w, inset); }
     }
     let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
     *wrapped = std::sync::Arc::new(WrappedLineLayout {
@@ -1922,11 +1929,15 @@ fn justify_gaps(text: &str, glyphs: &[(usize, Pixels)], start: usize, end: usize
     offsets.into_iter().map(|ix| (ix, per)).collect()
 }
 
+fn justify_rows(text: &str, layout: &mut LineLayout, wraps: &[WrapBoundary], width: Pixels) {
+    justify_inset(text, layout, wraps, width, px(0.));
+}
+
 /// Justify every row but the last of a hard line: widen its gaps so the row
 /// reaches `width`, moving the glyphs after each gap. Positions stay
 /// absolute along the line, so the caret, selection and find marks reuse
 /// the geometry painting uses.
-fn justify_rows(text: &str, layout: &mut LineLayout, wraps: &[WrapBoundary], width: Pixels) {
+fn justify_inset(text: &str, layout: &mut LineLayout, wraps: &[WrapBoundary], width: Pixels, inset: Pixels) {
     let glyphs: Vec<(usize, Pixels)> = layout.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x))).collect();
     let total = glyphs.len();
     if wraps.is_empty() || total == 0 {
@@ -1944,7 +1955,7 @@ fn justify_rows(text: &str, layout: &mut LineLayout, wraps: &[WrapBoundary], wid
     let mut carry = px(0.);
     for w in starts.windows(2) {
         let (s, e) = (w[0], w[1]);
-        let gaps = justify_gaps(text, &glyphs, s, e, glyphs[e].1, width);
+        let gaps = justify_gaps(text, &glyphs, s, e, glyphs[e].1, if s == 0 { width - inset } else { width });
         let per = gaps.first().map_or(px(0.), |g| g.1);
         let (mut gi, mut local) = (0, px(0.));
         for k in s..e {
@@ -2040,6 +2051,10 @@ fn no_break_after(ch: char) -> bool {
 /// characters, keeping closing punctuation with what precedes it. Equations
 /// (`eqs`: offset, display) can break on both sides; display ones always do.
 pub(crate) fn wrap_spaced(text: &str, layout: &LineLayout, width: Pixels, eqs: &[(usize, bool)]) -> Vec<WrapBoundary> {
+    wrap_inset(text, layout, width, eqs, px(0.))
+}
+
+fn wrap_inset(text: &str, layout: &LineLayout, width: Pixels, eqs: &[(usize, bool)], inset: Pixels) -> Vec<WrapBoundary> {
     let glyphs: Vec<(usize, usize, usize, Pixels)> = layout
         .runs
         .iter()
@@ -2073,7 +2088,9 @@ pub(crate) fn wrap_spaced(text: &str, layout: &LineLayout, width: Pixels, eqs: &
             }
         }
         let end = glyphs.get(k + 1).map(|g| g.3).unwrap_or(layout.width);
-        if k > row_start && !ch.is_whitespace() && end - glyphs[row_start].3 > width {
+        // The first glyph may be inset; only wrapped rows start at their first glyph.
+        let origin = if row_start == 0 { glyphs[0].3 - inset } else { glyphs[row_start].3 };
+        if k > row_start && !ch.is_whitespace() && end - origin > width {
             let b = last_break.filter(|&b| b > row_start).unwrap_or(k);
             out.push(WrapBoundary { run_ix: glyphs[b].0, glyph_ix: glyphs[b].1 });
             row_start = b;

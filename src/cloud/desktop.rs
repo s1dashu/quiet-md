@@ -17,6 +17,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+/// How often the cloud's loop takes a turn at most, and its beat (`init`).
+const TURN: Duration = Duration::from_millis(200);
+#[cfg_attr(any(target_os = "ios", target_os = "android"), allow(dead_code))]
+const BEAT: Duration = Duration::from_secs(2);
+
 struct Rt(Runtime);
 impl Global for Rt {}
 
@@ -34,12 +39,45 @@ pub fn init(cx: &mut App) {
         fdl_core::remote::proxy::set_override(Some(crate::prefs::prefs().sync_proxy.clone()));
         cx.background_spawn(async { fdl_core::remote::proxy::route() }).detach();
     }
+    // iOS and Android look at the platform's flags each turn: a turn every 200 ms. Elsewhere a turn
+    // comes with the runtime's events (`cloud-events` hands them over) or the 2 s beat, at most every
+    // 200 ms: nothing wakes the app while there's nothing to do.
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let woken: Option<Arc<async_lock::Semaphore>> = None;
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let (woken, rx) = {
+        let sem = Arc::new(async_lock::Semaphore::new(0));
+        let (tx, events) = std::sync::mpsc::channel::<Event>();
+        let wake = sem.clone();
+        let _ = std::thread::Builder::new().name("cloud-events".into()).spawn(move || loop {
+            match rx.recv_timeout(BEAT) {
+                Ok(e) => if tx.send(e).is_err() { break },
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            wake.add_permits(1);
+        });
+        (Some(sem), events)
+    };
     cx.spawn(async move |cx| {
-        let mut ticks = 0u32;
+        // beats: 2 s apart (the platforms that poll: every tenth 200 ms turn)
+        let (mut ticks, mut beats) = (0u32, 0u32);
+        let (mut beat_at, mut last) = (web_time::Instant::now(), web_time::Instant::now());
         loop {
-            cx.background_executor().timer(Duration::from_millis(200)).await;
+            match &woken {
+                Some(sem) => {
+                    sem.acquire().await.forget();
+                    while let Some(g) = sem.try_acquire() { g.forget() }
+                    let since = last.elapsed();
+                    if since < TURN { cx.background_executor().timer(TURN - since).await; }
+                }
+                None => cx.background_executor().timer(TURN).await,
+            }
+            last = web_time::Instant::now();
             let events: Vec<Event> = rx.try_iter().collect();
             ticks = ticks.wrapping_add(1);
+            let beat = if woken.is_some() { beat_at.elapsed() >= BEAT } else { ticks.is_multiple_of(10) };
+            if beat { beat_at = last; beats = beats.wrapping_add(1); }
             cx.update(|cx| {
                 // iOS: the sign-in sheet closed before Google answered; the port stops waiting.
                 #[cfg(target_os = "ios")]
@@ -50,12 +88,12 @@ pub fn init(cx: &mut App) {
                 let changed = !events.is_empty();
                 for e in events { apply(e, cx) }
                 // Every 2 s: downloads whose folder has been added, folders added or removed elsewhere; every 10 min the account.
-                if ticks.is_multiple_of(10) { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
-                if super::sync_first() && (changed || ticks.is_multiple_of(10)) { join_all(cx) }
+                if beat { adopt_downloads(cx); rebuild(cx); twins(cx) } else if changed { rebuild(cx) }
+                if super::sync_first() && (changed || beat) { join_all(cx) }
                 if let Some(rt) = the(cx) { rt.retry_account() }
-                if ticks.is_multiple_of(3000) && let Some(rt) = the(cx) { rt.refresh_account(true) }
+                if beat && beats.is_multiple_of(300) && let Some(rt) = the(cx) { rt.refresh_account(true) }
                 // an export being packed: its state every 4 s
-                else if ticks.is_multiple_of(20) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
+                else if beat && beats.is_multiple_of(2) && let Some(rt) = the(cx) && rt.export.as_ref().is_some_and(|x| x.status == "running") { rt.refresh_account(true) }
             });
         }
     }).detach();
@@ -420,8 +458,11 @@ pub fn cancel_sign_in(cx: &mut App) {
 /// or a server's setup under way given up); signed in, off stops every folder here, the session and the links
 /// kept, and on goes on where they stopped.
 pub fn set_sync(on: bool, cx: &mut App) {
+    // Follow the same account state as the switch. A saved token can outlive its local account
+    // after reinstalling, and an expired account can be shown without a token.
+    let signed_in = matches!(Cloud::status(cx).account, AccountState::SignedIn { .. } | AccountState::Expired { .. });
     let Some(rt) = the(cx) else { return };
-    if rt.token.is_none() {
+    if !signed_in {
         if !on {
             if rt.signing_in.is_some() { return cancel_sign_in(cx) }
             if matches!(rt.setup, Some(Setup::Choose | Setup::Token { .. } | Setup::Address { .. } | Setup::Failed { .. })) { rt.setup = None }
@@ -588,7 +629,10 @@ pub fn saved(file: &Path, cx: &mut App) { if let Some(rt) = the(cx) { rt.saved(f
 pub fn watched(file: &Path, cx: &mut App) -> bool { the(cx).is_some_and(|rt| rt.watched(file)) }
 pub fn focused(cx: &mut App) {
     // `quiet sync on|off` meanwhile
-    if let Some(rt) = the(cx) && rt.token.is_some() && local::switched_off(&rt.home.data) != rt.off { switched(!rt.off, cx) }
+    if let Some(rt) = the(cx) && rt.token.is_some() {
+        let off = local::switched_off(&rt.home.data);
+        if off != rt.off { switched(!off, cx) }
+    }
     if let Some(rt) = the(cx) && !rt.off {
         rt.pull_on_focus();
         rt.refresh_account(false);

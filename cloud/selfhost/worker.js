@@ -4940,12 +4940,12 @@ __name(deleteAccount, "deleteAccount");
 var OLD_APPS_FOR = 30 * 24 * 36e5;
 async function oldApps(env, user) {
   const t = now();
-  const rows = await env.DB.prepare("SELECT device_name, platform, app_version, last_seen, protocol FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND kind != 'web' AND last_seen > ? AND protocol IN (0, 3) ORDER BY last_seen DESC LIMIT 50").bind(user, t, t - OLD_APPS_FOR).all();
+  const rows = await env.DB.prepare("SELECT device_name, platform, app_version, last_seen, protocol FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND kind != 'web' AND last_seen > ? AND protocol IN (0, 3) ORDER BY last_seen DESC").bind(user, t, t - OLD_APPS_FOR).all();
   const encrypts = /* @__PURE__ */ __name((v) => {
-    const n = (v ?? "").split(/[.+-]/).slice(0, 3).map(Number);
+    const n = (v ?? "").split("/")[0].split(/[.+-]/).slice(0, 3).map(Number);
     return n.length === 3 && n.every(Number.isInteger) && n[0] === 0 && n[1] === 2 && n[2] >= 7 && n[2] <= 13;
   }, "encrypts");
-  return rows.results.filter((r) => r.protocol === 3 || encrypts(r.app_version)).map((r) => ({ device_name: r.device_name, platform: r.platform, app_version: r.app_version, last_seen: r.last_seen }));
+  return rows.results.filter((r) => r.protocol === 3 || encrypts(r.app_version)).slice(0, 50).map((r) => ({ device_name: r.device_name, platform: r.platform, app_version: r.app_version, last_seen: r.last_seen }));
 }
 __name(oldApps, "oldApps");
 async function retired(env, user) {

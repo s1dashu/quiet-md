@@ -4,13 +4,16 @@ Measures shipped (release) builds of every version the same way, without devtool
 
 | File | What it does |
 |---|---|
-| `qperf.m` | The injected library. Logs, in ms since the process's exec (the kernel's start time): the first window ordered in, every frame handed to the GPU, when the GPU finished it, the display link's target time for it and Metal's `presentedTime` when it gives one. Optionally reads each frame back (downscaled 4×) and sends scroll or key events to the window at set times. |
+| `qperf.m` | The injected library. Logs, in ms since the process's exec (the kernel's start time): the first window ordered in, every frame handed to the GPU with the main thread's work on it (since it woke or since the frame before), when the GPU finished it, the display link's target time for it and Metal's `presentedTime` when it gives one, and every display-link callback with its length. Optionally reads each frame back (downscaled 4×) and sends scroll, key, scrollbar-drag or hover events to the window at set times. |
 | `winguard.m` | Reads the window server's own bounds for the app's windows every 2 ms. Records when the first window shows. Kills the app if any window is anywhere but against the outer edge of the leftmost or rightmost display, or parked past it with at most 40 pt showing. |
 | `thumbdiff.c` | Compares frame read-backs: the share of pixels that differ from a reference and from the previous frame. |
 | `mkbundle.sh` | Makes the test copy of a bundle: its own bundle id (`com.s1dashu.quietmd.perf-<tag>`), an ad-hoc signature without the hardened runtime (which would refuse the injected library), optionally another tag's binary in it. The code is unchanged. |
-| `fixtures.py` | Library templates: empty, 1k and 10k notes in nested folders, one folder of 10k notes, a 3,000-word note, a 100 MB Markdown file. |
+| `fixtures.py` | Library templates: empty, 1k and 10k notes in nested folders, one folder of 10k notes, 500 ordinary Markdown notes (`md-500`: seven folders up to three deep, mostly short notes, a tenth of 10–60 KB, English and Chinese titles, 40 with one of 24 pictures), a 3,000-word note, a 100 MB Markdown file. |
 | `run.py` | Runs scenarios on one or more builds, writes `runs.jsonl`. |
+| `evict.py` | For the cold scenarios: puts the page cache under memory pressure (incompressible allocations, after a `sync`) until the named files are out of it (`mincore`), and reports what of each stayed. No `purge`, which needs root. |
+| `control/` | The floor to compare with ([docs/performance/launch-floor.md](../../../docs/performance/launch-floor.md)): `mkcontrol.sh <out> [launch_floor binary]` makes minimal apps with the same window, one frame each: AppKit with a Metal layer, AppKit with a label, SwiftUI, and GPUI (`examples/launch_floor.rs`, built with `cargo build --profile dist --example launch_floor`). `run.py` takes them as `--app` like any build. |
 | `summarize.py` | Tables (median, min–max) from `runs.jsonl`. |
+| `../suite.py` | The performance gate's scenarios, medians and comparison with the baseline: [docs/performance/gate.md](../../../docs/performance/gate.md). |
 
 ## Running it
 
@@ -52,18 +55,24 @@ A dist binary of another tag: `git archive <tag> | tar -x -C <dir>`, then in it 
 | `launch-flat-10k` | one folder of 10,000 notes | An ordinary launch; the sidebar lists the folder. |
 | `open-normal` | a 3,000-word note named on the command line | Opening a document. |
 | `open-100mb` | a 100 MB Markdown file named on the command line | Until the text shows. |
+| `launch-blank`, `launch-library`, `launch-15k`, `typeable-note`, `mem-*`, `idle-*`, `type-long`, `scroll-long`, `drag-long`, `hover-gallery` | | The gate's: [docs/performance/gate.md](../../../docs/performance/gate.md). |
+| `launch-md500` | `md-500` | An ordinary launch of a few hundred plain Markdown notes. |
+| `launch-blank-cold`, `launch-md500-cold`, `launch-15k-cold` | the same as without `-cold` | The binary and the library's twenty biggest files out of the page cache first (`evict.py`; the run keeps its report as `evicted`). What a launch after a restart reads from the disk. |
+| `launch-blank-new` | empty | The bundle copied afresh before each run: what the system checks in a binary it hasn't seen (≈ 0.5 s before `main` on sida-m1-pro), as the first launch after an update. |
 | `respond-100mb` | the same | A scroll every 250 ms from launch: when one first reaches the display within 100 ms. |
 | `type-normal` | the 3,000-word note | 40 keystrokes 120 ms apart: key to display. |
 | `scroll-normal` | the 3,000-word note | 4 s of wheel events at 250 Hz: frames shown against the display's refreshes. |
 | `scroll-list-sidebar` | one folder of 10,000 notes | The same over the sidebar's list. |
 
-"Warm" scenarios open their library once (not counted) before the measured runs. The OS file cache is warm in every run: a cold start needs `sudo purge`, which the harness does not do.
+"Warm" scenarios open their library once (not counted) before the measured runs. The OS file cache is warm in them; the `-cold` scenarios push the files out of it first (`evict.py`), without `sudo purge`. The pressure pushes out what every app shares too, and a launch right after it took about a second for anything (the AppKit control as well): a cold run waits 25 s for the system to take its own pages back, then checks the app's files are still out (`evicted.settled_pct`). A binary launched many times can stay a third cached whatever the pressure (`run.py` tries four times); compare builds whose `settled_pct` is 0.
 
 ## What the numbers mean
 
 - **Window** is when the window server first lists an on-screen window for the process (winguard, 2 ms polling).
+- **Frames in a transaction.** GPUI draws a window's first frame inside a Core Animation transaction (`-[CAMetalDrawable present]` after the commit, not `presentDrawable:`), and gets no `presentedTime` for it. qperf counts it too (`tx=1` on its `commit` line); before 2026-12-21 it missed it, so a launch's `first_present_ms` then was its second frame, and results from before are not comparable on it.
+- **Shown** (`shown`) is when the window and its first frame are both on screen: the later of the window and the first frame's commit. A transaction's frame goes up with the transaction, so this is when the user first sees the window drawn.
 - **First frame** is when the first frame reached the display: Metal's `presentedTime`, or the display link's target time when Metal gives none, which it does not for most frames outside steady animation. While scrolling, where both exist, `presentedTime` came 0–2 refreshes after the target, mostly one (8.3 ms at 120 Hz).
-- **Content** is the first frame from which every later frame looks like the last one (under 0.3% of pixels differ by more than 32 levels at 1/4 scale: a caret blink, a counter). It is the end of loading as seen on screen.
+- **Content** (for a transaction's frame, the later of its commit and the window) is the first frame from which every later frame looks like the last one (under 0.3% of pixels differ by more than 32 levels at 1/4 scale: a caret blink, a counter). It is the end of loading as seen on screen.
 - Scroll events go straight to the view under the point, as devtools sends them: `-[NSWindow sendEvent:]` drops mouse events for a window that is not key, and the test window must not take focus. Before each one the pointer is moved there, as a real one resting over the window would be.
 - **Key to display** is from when the key event was queued for the main thread to the first frame that changed after it ran. A busy main thread delays the event as it would a real one.
 - **Scrolling**:
@@ -71,6 +80,7 @@ A dist binary of another tag: `git archive <tag> | tar -x -C <dir>`, then in it 
   - *Frames shown* are frames with a `presentedTime` in that time.
   - *Refreshes missed* add up the gaps between shown frames, counted in refreshes, minus one per gap.
   - *Rendered, never shown* are frames the app drew that never reached the display.
+- **Launch marks**: every run sets `QUIET_PERF_MARKS`; a build that has them (`fdl_core::perf`) writes where its start-up went, and the results carry them as `marks` and `spans` (ms since exec).
 - **Footprint** is the macOS physical footprint at the end of the run (`proc_pid_rusage`); **peak** is the lifetime maximum. **Idle CPU** is CPU time over the run's last 3 s, divided by wall time (100% = one core).
 - **A covered window draws nothing.** Behind a lock screen (the Mac locks itself at night), macOS counts every window as covered, and GPUI then draws no frames. Such a run still has window, CPU, memory and `meta_written` numbers, but no frame timings: run.py marks it `occluded` and warns. Frame timings need an unlocked screen.
 - `meta_written`: the time of the run's last metadata write, from the files' times. A first open ends by writing every note's shard.

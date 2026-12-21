@@ -1,0 +1,81 @@
+Windows: keep the frame callback across minimization and avoid redundant visibility work on resize
+
+diff --git a/crates/gpui_platform_windows/src/events.rs b/crates/gpui_platform_windows/src/events.rs
+--- a/crates/gpui_platform_windows/src/events.rs
++++ b/crates/gpui_platform_windows/src/events.rs
+@@ -224,16 +224,12 @@
+     }
+
+     fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+-        // Minimizing and restoring both arrive as `WM_SIZE`; the deferred report
+-        // reads `IsIconic` at delivery, so one call covers both directions.
+-        self.report_visibility();
+-
+-        // Don't resize the renderer when the window is minimized, but record that it was minimized so
+-        // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
++        // Repeated minimize messages must not replace the saved frame callback with None.
+         if wparam.0 == SIZE_MINIMIZED as usize {
+-            self.state
+-                .restore_from_minimized
+-                .set(self.state.callbacks.request_frame.take());
++            self.report_visibility();
++            if let Some(frame) = self.state.callbacks.request_frame.take() {
++                self.state.restore_from_minimized.set(Some(frame));
++            }
+             return Some(0);
+         }
+
+@@ -242,32 +238,23 @@
+         let new_size = size(DevicePixels(width), DevicePixels(height));
+
+         let scale_factor = self.state.scale_factor.get();
+-        let mut should_resize_renderer = false;
+-        if let Some(restore_from_minimized) = self.state.restore_from_minimized.take() {
+-            self.state
+-                .callbacks
+-                .request_frame
+-                .set(Some(restore_from_minimized));
+-        } else {
+-            should_resize_renderer = true;
+-        }
+-
+-        self.handle_size_change(new_size, scale_factor, should_resize_renderer);
++        if let Some(frame) = self.state.restore_from_minimized.take() {
++            self.state.callbacks.request_frame.set(Some(frame));
++            self.report_visibility();
++        } else if self.state.last_visibility.get() != Some(WindowVisibility::Visible) {
++            // Normal interactive resizing does not change visibility. Show, hide and
++            // cloaking have their own messages, so do not schedule a task per pixel.
++            self.report_visibility();
++        }
++        self.handle_size_change(new_size, scale_factor);
+         Some(0)
+     }
+
+-    fn handle_size_change(
+-        &self,
+-        device_size: Size<DevicePixels>,
+-        scale_factor: f32,
+-        should_resize_renderer: bool,
+-    ) {
++    fn handle_size_change(&self, device_size: Size<DevicePixels>, scale_factor: f32) {
+         let new_logical_size = device_size.to_pixels(scale_factor);
+-
+         self.state.logical_size.set(new_logical_size);
+-        if should_resize_renderer {
+-            self.state.renderer.borrow_mut().resize(device_size);
+-        }
++        // A restore may land on a different monitor. D3D skips unchanged dimensions.
++        self.state.renderer.borrow_mut().resize(device_size);
+         if let Some(mut callback) = self.state.callbacks.resize.take() {
+             callback(new_logical_size, scale_factor);
+             self.state.callbacks.resize.set(Some(callback));
+@@ -930,7 +917,7 @@
+                 // SetWindowPos may not send WM_SIZE for maximized windows in some cases,
+                 // so we manually update the size to ensure proper rendering
+                 let device_size = size(DevicePixels(width), DevicePixels(height));
+-                self.handle_size_change(device_size, new_scale_factor, true);
++                self.handle_size_change(device_size, new_scale_factor);
+             }
+         } else {
+             // For non-maximized windows, use the suggested RECT from the system

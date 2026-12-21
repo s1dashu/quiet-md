@@ -108,7 +108,7 @@ pub struct CommentUi {
     /// The cards' anchors last frame (`comment_layer`).
     anchors_seen: RefCell<Vec<i32>>,
     /// A card picked by a click on it: where it stood below its anchor then. It stays there (it
-    /// only opens its reply box); picked another way (its words, ↓ ↑, a link) it goes to its anchor.
+    /// only opens its reply box); picked another way (its words or a link) it goes to its anchor.
     pin_off: Option<(String, f32)>,
     /// Words selected in a card (its quote, a reply), for ⌘C and its menu's 复制.
     pub text_sel: Option<TextSel>,
@@ -177,6 +177,7 @@ impl CommentUi {
             let mut f = TextField::new(crate::l10n::text(hint), cx);
             f.wrap = true;
             f.shift_newline = true;
+            f.comment_navigation = true;
             f.size = 14.;
             f.line_height = 22.;
             f.max_len = Some(20000);
@@ -527,14 +528,6 @@ impl Editor {
         if self.core.react_comment(thread, reply, &author(), emoji) { self.comments_saved(window, cx); }
     }
 
-    /// The thread after (or before) the picked one in the pane, picked (↓ ↑).
-    fn step_comment(&mut self, id: &str, down: bool, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self.pane_threads().iter().map(|t| t.id.clone()).collect();
-        let Some(i) = ids.iter().position(|x| x == id) else { return };
-        let j = if down { i + 1 } else { i.wrapping_sub(1) };
-        if let Some(next) = ids.get(j).cloned() { self.cm.reply_field.update(cx, |f, cx| f.set_text("", cx)); self.show_comment(&next, cx); }
-    }
-
     /// 删除: a thread (or one reply of it) gone at once, as 飞书's is, with 撤销 in a toast and on ⌘Z.
     pub fn delete_thread(&mut self, id: &str, reply: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let kept = self.core.comment_snapshot(id);
@@ -757,7 +750,7 @@ impl Editor {
             .bg(pane_ground())
             .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground())
                 .child(if matches!(crate::l10n::lang(), crate::l10n::Lang::Zh | crate::l10n::Lang::ZhTw) { format!("评论（{n}）") } else { format!("{} ({n})", tr("评论", "Comments")) }))
-            .child(icon_btn("cm-fold", "chevrons-right", 0.).el().children(crate::devtools::anchor_probe("cm-fold")).tip(tr("收起评论", "Hide comments"), None)
+            .child(icon_btn("cm-fold", "chevrons-right").el().children(crate::devtools::anchor_probe("cm-fold")).tip(tr("收起评论", "Hide comments"), None)
                 .on_click(cx.listener(|e, _, _, cx| { e.cm.hidden = true; e.cm.active = None; e.cm.hover = None; e.cm.menu = None; e.cm.reacting = None; cx.notify() })))
     }
 
@@ -1038,25 +1031,17 @@ impl Editor {
             .into_any_element()
     }
 
-    /// The card's tools: ghost icon-xs buttons in the card's head (↓ ↑ | 🔗 ✓ ⋯), shadcn's way of a
+    /// The card's tools: ghost icon-xs buttons in the card's head (🔗 ✓ ⋯), shadcn's way of a
     /// row's actions; no capsule of their own, the card is their surface.
     fn card_tools(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
-        let ids: Vec<String> = self.pane_threads().iter().map(|t| t.id.clone()).collect();
-        let at = ids.iter().position(|x| x == id);
-        let (has_next, has_prev) = (at.is_some_and(|i| i + 1 < ids.len()), at.is_some_and(|i| i > 0));
-        let (a, b, c, d, m) = (id.to_string(), id.to_string(), id.to_string(), id.to_string(), id.to_string());
+        let (c, d, m) = (id.to_string(), id.to_string(), id.to_string());
         let open = self.cm.menu.as_ref().is_some_and(|(t, r)| t == id && r.is_none());
         div().relative().flex_none().flex().items_center().gap(px(2.))
-            .child(icon_btn(SharedString::from(format!("cm-next-{id}")), "chevron-down", 0.).disabled(!has_next).tip(tr("下一条", "Next"), None)
-                .on_click(cx.listener(move |e, _, _, cx| { cx.stop_propagation(); e.step_comment(&a, true, cx) })))
-            .child(icon_btn(SharedString::from(format!("cm-prev-{id}")), "chevron-down", std::f32::consts::PI).disabled(!has_prev).tip(tr("上一条", "Previous"), None)
-                .on_click(cx.listener(move |e, _, _, cx| { cx.stop_propagation(); e.step_comment(&b, false, cx) })))
-            .child(crate::design::ButtonGroupSeparator::new().h(px(16.)).mx(px(2.)))
-            .child(icon_btn(SharedString::from(format!("cm-link-{id}")), "link", 0.).tip(tr("复制链接", "Copy link"), None)
+            .child(icon_btn(SharedString::from(format!("cm-link-{id}")), "link").tip(tr("复制链接", "Copy link"), None)
                 .on_click(cx.listener(move |e, _, _, cx| { cx.stop_propagation(); e.copy_comment_link(&c, cx) })))
-            .child(icon_btn(SharedString::from(format!("cm-solve-{id}")), "circle-check", 0.).tip(tr("解决并隐藏", "Resolve and hide"), None)
+            .child(icon_btn(SharedString::from(format!("cm-solve-{id}")), "circle-check").tip(tr("解决并隐藏", "Resolve and hide"), None)
                 .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.solve_comment(&d, true, window, cx) })))
-            .child(icon_btn(SharedString::from(format!("cm-more-{id}")), "ellipsis", 0.).selected(open).el().has_popup().tip(tr("更多", "More"), None).children(crate::devtools::anchor_probe("cm-more"))
+            .child(icon_btn(SharedString::from(format!("cm-more-{id}")), "ellipsis").selected(open).el().has_popup().tip(tr("更多", "More"), None).children(crate::devtools::anchor_probe("cm-more"))
                 .on_click(cx.listener(move |e, _, _, cx| {
                     cx.stop_propagation();
                     e.cm.reacting = None;
@@ -1203,13 +1188,13 @@ impl Editor {
                 let (t2, r2) = (tid.clone(), rid.clone());
                 // your 👍 given, the button says so (#669): a second click takes it back
                 let liked = r.reactions.iter().any(|(e, w)| e == "👍" && *w == author());
-                icon_btn(SharedString::from(format!("cm-react-{}", r.id)), "thumbs-up", 0.).lit(liked).el().children(crate::devtools::anchor_probe("cm-react"))
+                icon_btn(SharedString::from(format!("cm-react-{}", r.id)), "thumbs-up").lit(liked).el().children(crate::devtools::anchor_probe("cm-react"))
                     .on_hover(cx.listener(move |e, on: &bool, _, cx| { if *on && e.cm.reacting.as_ref() != Some(&k) { e.cm.menu = None; e.cm.reacting = Some(k.clone()); cx.notify() } }))
                     .on_click(cx.listener(move |e, _, window, cx| { cx.stop_propagation(); e.react(&t2, &r2, "👍", window, cx) }))
             })
             .child({
                 let (t2, name) = (tid.clone(), r.author.clone());
-                icon_btn(SharedString::from(format!("cm-quote-{}", r.id)), "quote", 0.).tip(tr("回复", "Reply"), None)
+                icon_btn(SharedString::from(format!("cm-quote-{}", r.id)), "quote").tip(tr("回复", "Reply"), None)
                     .on_click(cx.listener(move |e, _, window, cx| {
                         cx.stop_propagation();
                         if e.cm.active.as_ref() != Some(&t2) { e.pick_card(&t2, cx); }
@@ -1218,7 +1203,7 @@ impl Editor {
                         window.focus(&f.focus_handle(cx), cx);
                     }))
             })
-            .child(icon_btn(SharedString::from(format!("cm-rm-{}", r.id)), "ellipsis", 0.).selected(menu_open)
+            .child(icon_btn(SharedString::from(format!("cm-rm-{}", r.id)), "ellipsis").selected(menu_open)
                 .on_click(cx.listener({ let (tid, rid) = (tid.clone(), rid.clone()); move |e, _, _, cx| {
                     cx.stop_propagation();
                     e.cm.reacting = None;
@@ -1327,7 +1312,7 @@ impl Editor {
                     .child(Button::link(SharedString::from(format!("cm-reopen-{}", t.id))).sized(ButtonSize::Xs).label(tr("重新打开", "Reopen"))
                         .on_click(cx.listener(move |e, _, window, cx| e.solve_comment(&a, false, window, cx))))
                     .child(div().w(px(1.)).h(px(12.)).bg(color::border()))
-                    .child(icon_btn(SharedString::from(format!("cm-hdel-{}", t.id)), "bin", 0.).tip(tr("删除", "Delete"), None)
+                    .child(icon_btn(SharedString::from(format!("cm-hdel-{}", t.id)), "bin").tip(tr("删除", "Delete"), None)
                         .on_click(cx.listener(move |e, _, window, cx| e.delete_thread(&b, None, window, cx)))))
                 .child(div().px(px(8.)).py(px(8.)).rounded(px(crate::design::R - 6.)).bg(color::muted()).child(self.quote_line(Some(&t.id), &quote, false, cx)));
             for r in &t.replies {
@@ -1345,7 +1330,7 @@ impl Editor {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().h(px(48.)).px(px(16.)).flex().items_center().gap(px(6.)).border_b_1().border_color(color::border())
                 .child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(tr("历史评论", "Comment history")))
-                .child(icon_btn("cm-history-close", "x", 0.).on_click(cx.listener(|e, _, _, cx| { e.cm.history = false; cx.notify() }))))
+                .child(icon_btn("cm-history-close", "x").on_click(cx.listener(|e, _, _, cx| { e.cm.history = false; cx.notify() }))))
             .child(list);
         // hung under the top bar's 更多, at the pane's top right (飞书)
         Some(div().absolute().top(px(4.)).right(px(12.)).on_mouse_down_out(cx.listener(|e, _, _, cx| { if e.cm.history { e.cm.history = false; cx.notify() } }))
@@ -1361,7 +1346,13 @@ impl Editor {
     /// A box's events while @ is typed in it: ↑ ↓ pick, 回车 links, Esc closes; true when taken.
     fn at_event(&mut self, w: Which, ev: &TextFieldEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if *ev == TextFieldEvent::Changed { self.sync_at(w, cx); return false }
-        let Some(a) = self.cm.at.filter(|a| a.field == w) else { return false };
+        let Some(a) = self.cm.at.filter(|a| a.field == w) else {
+            if matches!(ev, TextFieldEvent::Up | TextFieldEvent::Down) {
+                self.field_of(w).update(cx, |f, cx| f.comment_step(*ev == TextFieldEvent::Down, false, cx));
+                return true;
+            }
+            return false
+        };
         let n = self.doc_matches(&self.at_query(cx)).len();
         match ev {
             TextFieldEvent::Up | TextFieldEvent::Down => {
@@ -1611,24 +1602,23 @@ fn send_row(id: &'static str, cancel: impl Fn(&ClickEvent, &mut Window, &mut App
 
 /// A small tool of the pane (a card's, a reply's, the column's): the design system's ghost icon-xs
 /// `Button` (24 square, `muted` under the pointer and while its menu is open), its glyph in
-/// `muted-foreground` (shadcn's secondary actions) and turned by `turn` radians.
-struct IconBtn { id: ElementId, icon: &'static str, turn: f32, selected: bool, disabled: bool, lit: bool }
-fn icon_btn(id: impl Into<ElementId>, icon: &'static str, turn: f32) -> IconBtn { IconBtn { id: id.into(), icon, turn, selected: false, disabled: false, lit: false } }
+/// `muted-foreground` (shadcn's secondary actions).
+struct IconBtn { id: ElementId, icon: &'static str, selected: bool, lit: bool }
+fn icon_btn(id: impl Into<ElementId>, icon: &'static str) -> IconBtn { IconBtn { id: id.into(), icon, selected: false, lit: false } }
 impl IconBtn {
     fn selected(mut self, on: bool) -> Self { self.selected = on; self }
     /// On for you (your 👍 given): the glyph in the comment colour on a pressed ground.
     fn lit(mut self, on: bool) -> Self { self.lit = on; self.selected |= on; self }
-    fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
     fn tip(self, text: &'static str, _: Option<()>) -> Button { self.el().tip(text, None) }
     fn on_click(self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Button { self.el().on_click(f) }
     fn el(self) -> Button {
         let fg = if self.lit { crate::theme::Theme::comment_line() } else { color::muted_foreground() };
-        let glyph = |name: &str| { let s = crate::design::icon(name, 16., fg); if self.turn != 0. { s.with_transformation(Transformation::rotate(radians(self.turn))) } else { s } };
+        let glyph = |name: &str| crate::design::icon(name, 16., fg);
         // >>: two chevrons drawn close (no such glyph in the set)
         let svg = if self.icon == "chevrons-right" {
             div().flex().items_center().child(glyph("chevron-right")).child(div().ml(px(-9.)).child(glyph("chevron-right"))).into_any_element()
         } else { glyph(self.icon).into_any_element() };
-        Button::ghost(self.id).sized(ButtonSize::Xs).selected(self.selected).disabled(self.disabled)
+        Button::ghost(self.id).sized(ButtonSize::Xs).selected(self.selected)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(svg)
     }

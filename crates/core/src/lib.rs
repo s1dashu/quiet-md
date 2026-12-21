@@ -60,6 +60,7 @@ pub mod model;
 pub mod natural;
 pub mod palette;
 pub mod paths;
+pub mod perf;
 pub mod pins;
 pub mod proofing;
 pub mod props;

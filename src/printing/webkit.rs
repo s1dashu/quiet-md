@@ -88,7 +88,7 @@ pub fn run(html: &str, pdf: Option<&Path>, numbers: bool) -> Result<bool, String
     // In the user's cache, not /tmp: a WebKit in a sandbox of its own may have a /tmp of its own.
     let dir = fdl_core::app_dirs::cache().unwrap_or_else(fdl_core::vfs::temp_dir).join("quiet.md");
     let _ = std::fs::create_dir_all(&dir);
-    let page = dir.join(format!("print-{}.html", fdl_core::vfs::process_id()));
+    let page = dir.join(format!("print-{}.html", uuid::Uuid::new_v4()));
     std::fs::write(&page, html).map_err(|_| fail())?;
     let out = pdf.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "-".into());
     // A PDF that takes this long is stuck; the print dialog waits for the user.

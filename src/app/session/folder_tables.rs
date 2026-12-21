@@ -88,7 +88,8 @@ impl Workspace {
                 Change::Props { .. } => {}
             }
         }
-        if !trash.is_empty() { self.delete_docs(&trash, window, cx); }
+        if let [id] = trash.as_slice() { self.ask_delete(id, window, cx); }
+        else if !trash.is_empty() { self.delete_docs(&trash, window, cx); }
         self.entries.set(self.store.list());
         self.sort(cx);
         state.update(cx, |s, _| s.folder_settled());

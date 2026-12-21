@@ -142,6 +142,33 @@ impl Host {
         if value.is_null() { return None }
         env.get_string(&jni::objects::JString::from(value)).ok().map(Into::into)
     }
+    /// quiet.md: draws a color glyph (COLRv1 emoji on Android 15+) through Android's Canvas.drawGlyphs.
+    /// Returns `[left, top_above_baseline, width, height]` and straight-alpha RGBA bytes.
+    pub fn rasterize_color_glyph(&self, path: &str, face_index: u32, glyph_id: u16, size_px: f32) -> Option<([i32; 4], Vec<u8>)> {
+        let mut env = self.vm.attach_current_thread().ok()?;
+        let jpath = env.auto_local(env.new_string(path).ok()?);
+        let args = [JValue::Object(&**jpath), JValue::Int(face_index as i32), JValue::Int(glyph_id as i32), JValue::Float(size_px)];
+        let value = match env.call_method(self.activity.as_obj(), "rasterizeColorGlyph", "(Ljava/lang/String;IIF)[I", &args) {
+            Ok(v) => v.l().ok()?,
+            Err(_) => { let _ = env.exception_clear(); return None }
+        };
+        if value.is_null() { return None }
+        let arr = env.auto_local(jni::objects::JIntArray::from(value));
+        let len = env.get_array_length(&*arr).ok()? as usize;
+        if len < 4 { return None }
+        let mut ints = vec![0i32; len];
+        if env.get_int_array_region(&*arr, 0, &mut ints).is_err() { let _ = env.exception_clear(); return None }
+        let (left, top, width, height) = (ints[0], ints[1], ints[2], ints[3]);
+        if width <= 0 || height <= 0 { return None }
+        let pixels = (width as usize).checked_mul(height as usize)?;
+        if len != 4 + pixels { return None }
+        let mut rgba = Vec::with_capacity(pixels * 4);
+        for &p in &ints[4..] {
+            let p = p as u32;
+            rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, (p >> 24) as u8]);
+        }
+        Some(([left, top, width, height], rgba))
+    }
     pub fn wake(&self) {
         self.call("wake", "()V", &[]);
     }
@@ -282,6 +309,11 @@ impl AndroidPlatform {
         let locale = || host.string("languageTag").unwrap_or_else(|| "en-US".into());
         // quiet.md: system fonts memory-mapped, with Android's own fallback order (gpui_renderer_wgpu patch 0064).
         let text = Arc::new(CosmicTextSystem::new_android("Roboto", &locale()));
+        // quiet.md: COLRv1 emoji on Android 15+ (where NotoColorEmojiLegacy.ttf is gone) draw via Canvas.drawGlyphs (patch 0134).
+        let raster_host = host.clone();
+        text.set_color_glyph_fallback(Some(Arc::new(move |path, face_index, glyph_id, size_px| {
+            raster_host.rasterize_color_glyph(path, face_index, glyph_id, size_px)
+        })));
         Self {
             host,
             background: BackgroundExecutor::new(dispatcher.clone()),

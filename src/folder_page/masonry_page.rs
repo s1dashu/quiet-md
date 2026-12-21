@@ -58,7 +58,7 @@ impl FolderPage {
         let resized = changed && had && m.width != width;
         m.width = width;
         let old_targets = if changed { std::mem::replace(&mut m.targets, cards.list.iter().zip(&lay.rects).map(|(c, r)| (c.key.clone(), *r)).collect()) } else { HashMap::new() };
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         let dt = m.last.map_or(0., |t| now.duration_since(t).as_secs_f32()).min(1. / 30.);
         m.last = Some(now);
         if (top - m.top).abs() > 0.5 { m.heading = (top - m.top).signum(); m.scrolled = Some(now); }
@@ -129,7 +129,7 @@ impl FolderPage {
         let mut boxes = HashMap::new();
         let mut els: Vec<AnyElement> = Vec::with_capacity(shown.len());
         let mut fading = false;
-        let animate = crate::prefs::motion_high() && !crate::reduce_motion::on();
+        let animate = crate::folder_card::hover_motion();
         for (i, p) in shown {
             let c = &cards.list[i];
             let [x, y, w, h] = p;

@@ -193,6 +193,9 @@ pub struct InlineReminder {
     pub notify: i64,
     pub should_notify: bool,
     pub whole_day: bool,
+    /// Not a `<time>`: the end of a 倒计时 that asked for a notification (`Document::reminders`),
+    /// never written to a file; its notification says 倒计时已结束 (#791).
+    pub countdown: bool,
 }
 
 impl InlineReminder {
@@ -1009,6 +1012,14 @@ impl Countdown {
         let elapsed = (now_ms.saturating_sub(self.start) as f64 / 1000.).ceil();
         (self.duration.round() - elapsed).max(0.) as u64
     }
+
+    /// The first unix ms at which `remaining` is 0; None for one never set.
+    pub fn ends_at(&self) -> Option<i64> {
+        if self.start == 0 { return None }
+        // remaining is 0 once ceil(elapsed s) >= round(duration), i.e. elapsed ms > (round(duration) - 1) * 1000
+        let r = self.duration.round() as i64;
+        Some(self.start as i64 + if r <= 0 { 0 } else { (r - 1) * 1000 + 1 })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1035,6 +1046,12 @@ pub struct Block {
 pub enum EmbedTarget<'a> {
     Doc(&'a InlineDocLink),
     Wiki(&'a str),
+}
+
+/// Whether `a` and `b` are the same but for their blocks' ids (as two parses of one text are).
+pub fn same_but_ids(a: &Block, b: &Block) -> bool {
+    let blind = |b: &Block| { let mut b = b.clone(); each_block_mut(std::slice::from_mut(&mut b), &mut |x| x.id = BlockId(0)); b };
+    blind(a) == blind(b)
 }
 
 impl Block {
@@ -1285,10 +1302,16 @@ impl Document {
     /// Change links: `f` gives the new URL of one it changes. Whether any changed.
     pub fn map_links(&mut self, f: &mut dyn FnMut(&str) -> Option<String>) -> bool { map_links_in(&mut self.blocks, f) }
 
-    /// The 日期提醒 in the document.
+    /// The 日期提醒 in the document, and the end of each 倒计时 set to notify (`countdown`: posted
+    /// by the same system notifications, whether or not the countdown is on screen, #791).
     pub fn reminders(&self) -> Vec<InlineReminder> {
         let mut out = vec![];
-        self.for_each_block(|b| out.extend(b.text.runs.iter().filter_map(|r| r.marks.inline.as_ref().and_then(Inline::reminder)).copied()));
+        self.for_each_block(|b| {
+            out.extend(b.text.runs.iter().filter_map(|r| r.marks.inline.as_ref().and_then(Inline::reminder)).copied());
+            if let BlockKind::Countdown(c) = &b.kind && c.notify && let Some(end) = c.ends_at() {
+                out.push(InlineReminder { expire: end, notify: end, should_notify: true, whole_day: false, countdown: true });
+            }
+        });
         out
     }
 
@@ -1449,6 +1472,25 @@ pub fn new_id(prefix: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #791: a 倒计时 set to notify comes due with the 日期提醒, at the first ms it shows 0; one
+    /// not set to notify, or never started, does not.
+    #[test]
+    fn countdowns_that_notify_are_reminders() {
+        for d in [0.4, 1., 60.4, 61., 3601.6] {
+            let c = Countdown { duration: d, start: 1_800_000_000_000, ..Default::default() };
+            let end = c.ends_at().unwrap();
+            assert_eq!(c.remaining(end as u64), 0, "{d}");
+            if d.round() >= 1. { assert!(c.remaining(end as u64 - 1) > 0, "{d}") }
+        }
+        assert_eq!(Countdown::default().ends_at(), None);
+        let cd = |start: u64, notify: bool| format!("<countdown duration=\"61\" start-time=\"{start}\" notify=\"{notify}\" color=\"#FF8800\" timing=\"duration\"/>");
+        let xml = format!("<title>T</title><p>交付 <time expire-time=\"1761200000000\" notify-time=\"1761199700000\" should-notify=\"true\">x</time></p>{}{}{}", cd(1_800_000_000_000, true), cd(1_800_000_000_000, false), cd(0, true));
+        let rs = crate::docxml::parse(&xml).unwrap().reminders();
+        assert_eq!(rs.len(), 2, "{rs:?}");
+        assert!(!rs[0].countdown && rs[0].notify == 1_761_199_700_000);
+        assert_eq!(rs[1], InlineReminder { expire: 1_800_000_060_001, notify: 1_800_000_060_001, should_notify: true, whole_day: false, countdown: true });
+    }
 
     #[test]
     fn rich_text_replace_and_marks() {

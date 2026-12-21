@@ -133,10 +133,70 @@ pub fn canvas_element(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoE
             if !icons.is_empty() { window.with_content_mask(Some(ContentMask { bounds: b }), |window| super::links::paint_icons(&icons, bg, window, cx)); }
             window.with_content_mask(Some(ContentMask { bounds: b }), |window| overlay.paint(window));
             if let Some(r) = ring { eraser_ring(r, &hitbox, b, &entity, window); }
+            if cfg!(mobile) {
+                window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble { return; }
+                    // Only the start has to hit the canvas. Its capture layer covers it while drawing.
+                    if ev.phase == TouchPhase::Started && !hitbox.is_hovered_at(ev.start_position, window) { return; }
+                    let _ = entity.update(cx, |me, cx| touch_draw(me, ev, window, cx));
+                });
+            }
         },
     )
     .absolute()
     .size_full()
+}
+
+/// GPUI otherwise delivers a finger drag as scrolling. Claim drawing tools only,
+/// leaving toolbar taps, text editing and the hand's scrolling to the recognizer.
+fn touch_draw(me: &mut BoardView, ev: &TouchDragEvent, window: &mut Window, cx: &mut Context<BoardView>) {
+    let (button, modifiers, position) = (MouseButton::Left, Modifiers::default(), ev.position);
+    match ev.phase {
+        TouchPhase::Started => {
+            if me.gesture.is_some() || me.multi.is_some() || me.text.is_some() || me.frame_name.is_some() || view_grabs(me)
+                || super::chrome::pop(cx).is_some() || me.menu.is_some() || me.help_open() { return; }
+            if !matches!(me.app.active_tool.ty, ToolType::FreeDraw | ToolType::Autoshape | ToolType::Eraser
+                | ToolType::Rectangle | ToolType::Diamond | ToolType::Ellipse | ToolType::Frame | ToolType::MagicFrame
+                | ToolType::StickyNote | ToolType::Embeddable | ToolType::Arrow | ToolType::Line) { return; }
+            me.touch_drawing = true;
+            window.prevent_default();
+            down(me, &MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }, window, cx);
+        }
+        _ if !me.touch_drawing => return,
+        TouchPhase::Moved => moved(me, &MouseMoveEvent { position, pressed_button: Some(button), modifiers }, window, cx),
+        TouchPhase::Cancelled => {
+            me.touch_drawing = false;
+            // Drop the uncommitted preview; in particular, never erase on cancellation.
+            let id = match me.gesture.take() {
+                Some(Gesture::Shape(g)) => Some(g.id),
+                Some(Gesture::FreeDraw(g)) => Some(g.id),
+                Some(Gesture::Autoshape(g)) => g.preview.map(|e| e.id),
+                Some(Gesture::Linear(g)) => {
+                    use super::types::StartOrEnd;
+                    for end in [StartOrEnd::Start, StartOrEnd::End] { super::binding::unbind_binding_element(&g.id, end, &mut me.scene); }
+                    me.app.selected_element_ids.remove(&g.id);
+                    me.suggested = None;
+                    me.set_linear(None);
+                    Some(g.id)
+                }
+                _ => None,
+            };
+            if let Some(id) = id {
+                let rest = me.scene.elements_including_deleted().iter().filter(|e| e.id != id).cloned().collect();
+                me.scene.replace_all_elements(rest);
+            }
+            me.faded.clear();
+            me.snap_lines.clear();
+            me.origin_snap_offset = None;
+            me.app.frame_to_highlight = None;
+            cx.notify();
+        }
+        TouchPhase::Ended => {
+            me.touch_drawing = false;
+            up(me, &MouseUpEvent { button, position, modifiers, click_count: 1 }, window, cx);
+        }
+    }
+    cx.stop_propagation();
 }
 
 /// The eraser's pointer (`cursor.ts` `setEraserCursor`: a circle, black ring on white, white on

@@ -42,6 +42,7 @@ pub(crate) type OnBatch = Rc<dyn Fn(BatchAct, &mut Window, &mut App)>;
 pub(crate) struct DocMenu {
     pub pos: Point<Pixels>,
     pub corner: Anchor,
+    pub pointer: bool,
     /// 下载's submenu is open.
     pub sub: bool,
     /// 新建子文档 offered.
@@ -179,8 +180,9 @@ pub(crate) fn doc_menu(m: DocMenu, copy: Vec<MenuItem>, lock: MenuItem, sub_boun
     // From the "…" button: where `design::hang` put it (under the button, or above when there's no
     // room below). From a right-click: at the pointer.
     let (origin, corner) = (m.pos, m.corner);
-    // capped to the room there (`room`), scrolled under the shared scrollbar
-    let room = crate::design::room(origin, corner);
+    // A pointer menu can slide inside the window if neither side is tall enough.
+    // A button menu must leave the button clickable.
+    let room = if m.pointer { crate::design::menu::window_room() } else { crate::design::room(origin, corner) };
     let mut out = vec![
         deferred(anchored().anchor(corner).position(origin).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(room).scroll(scroll)))
             .with_priority(crate::design::layer::MENU)

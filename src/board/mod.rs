@@ -107,6 +107,7 @@ pub struct BoardView {
     /// The canvas in window coordinates, from the last layout.
     pub(crate) bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) gesture: Option<canvas::Gesture>,
+    touch_drawing: bool,
     /// Space held: dragging pans.
     pub(crate) space: bool,
     /// Arrow keys moved the selection since they last came up (`keys::key_up`).
@@ -269,7 +270,7 @@ impl BoardView {
         };
         let mut v = BoardView {
             scene: Scene::new(elements), files, app, height: bd.height, store: Store::new(), history,
-            m: render::measure(window), painter: Rc::new(RefCell::new({ let mut p = render::Painter::default(); p.screen_frame_names = true; p })), focus: cx.focus_handle().tab_stop(true), bounds: Rc::default(), gesture: None, space: false, nudged: false, fitted: false,
+            m: render::measure(window), painter: Rc::new(RefCell::new({ let mut p = render::Painter::default(); p.screen_frame_names = true; p })), focus: cx.focus_handle().tab_stop(true), bounds: Rc::default(), gesture: None, touch_drawing: false, space: false, nudged: false, fitted: false,
             linear: None, multi: None, suggested: None, snap_lines: vec![], origin_snap_offset: None, text: None, text_tool_hover: None, frame_name: None, frame_labels: vec![], font_cache: None, font_previewing: false, refocus: false, hover_cursor: CursorStyle::Arrow, pointer: point(px(0.), px(0.)),
             menu: None, help: false, copied_styles: vec![], flowchart: FlowChartCreator::default(), navigator: FlowChartNavigator::default(),
             faded: FxHashMap::default(), saved: 0, slider: false, aabbs: RefCell::default(), hits: RefCell::default(), content: RefCell::default(), scrolled_outside: false, chrome: None, font_hint: None, chrome_quiet: Cell::new(false), cursor_hint: None, cursor_hint_at: None,

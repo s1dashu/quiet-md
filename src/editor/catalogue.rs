@@ -497,8 +497,17 @@ impl Editor {
         let mut was = std::mem::take(&mut self.cat_text_w.1);
         if self.cat_text_w.0 != family { was.clear() }
         let mut now = rustc_hash::FxHashMap::default();
-        let widest = self.cat_entries.iter().map(|e| {
-            let size = if e.id == TITLE { 14. } else { 13. };
+        // Rows longest first, by what they could be at most (no glyph is wider than 3 em, ﷽ included):
+        // once the widest row measured fills the outline, or none left could be wider, the rest
+        // can't change its width (a 50 MB page's 22,000 headings took ~300 ms to measure).
+        let size_of = |e: &CatEntry| if e.id == TITLE { 14. } else { 13. };
+        let most = |e: &CatEntry| INDENT * (e.level - 1) as f32 + if e.rich.is_some() { e.w.1 } else { 3. * size_of(e) * e.text.chars().count() as f32 };
+        let mut order: Vec<(f32, &CatEntry)> = self.cat_entries.iter().map(|e| (most(e), e)).collect();
+        order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut widest = 0f32;
+        for (most, e) in order {
+            if most <= widest || cat_width(widest + 33.) >= UNFOLD { break }
+            let size = size_of(e);
             let w = if e.rich.is_some() { e.w.1 } else {
                 let key = (e.text.clone(), f32::to_bits(size));
                 let w = was.get(&key).or_else(|| now.get(&key)).copied().unwrap_or_else(|| {
@@ -508,8 +517,8 @@ impl Editor {
                 now.insert(key, w);
                 w
             };
-            INDENT * (e.level - 1) as f32 + w
-        }).fold(0., f32::max);
+            widest = widest.max(INDENT * (e.level - 1) as f32 + w);
+        }
         self.cat_text_w = (family, now);
         // the 4 inset, the 16 fold arrow, the list's 11 trailing, and 2 to spare the ellipsis
         cat_width(widest + 33.)
@@ -668,8 +677,9 @@ impl Editor {
             .top(px(10.))
             .when(overlapped, |b| b.opacity(0.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(mode == CatMode::Unpinned, |b| b.on_hover(cx.listener(|ed, on: &bool, _, cx| {
-                if *on && ed.hover.take().is_some() { cx.notify(); }
+            // a move, not `on_hover`: the tooltip below takes the element's one hover listener
+            .when(mode == CatMode::Unpinned, |b| b.on_mouse_move(cx.listener(|ed, _: &MouseMoveEvent, _, cx| {
+                if ed.hover.take().is_some() { cx.notify(); }
             })))
             .child(icon(if pinned { "catalogue-collapse" } else { "catalogue-list" }, 16., crate::design::color::muted_foreground()))
             .tip_label(if pinned { crate::l10n::text("收起目录") } else { crate::l10n::text("展开目录") }.into(), TipSide::Above)
@@ -1181,5 +1191,33 @@ mod tests {
         let wide = page_layout(1380., Some(820.), Some(140.), false, false);
         let wide_handle = Bounds::new(point(px(280. + wide.ml - 48.), px(110.)), size(px(42.), px(26.)));
         assert!(!wide_handle.intersects(&btn));
+    }
+}
+
+#[cfg(test)]
+mod unpinned_tests {
+    use super::CatMode;
+    use crate::editor::view::Editor;
+    use crate::model::*;
+    use gpui::{px, size, AppContext, Modifiers, TestAppContext};
+
+    /// The folded outline's button draws, and the pointer on it shows its tooltip: it took two hover
+    /// listeners (its own, clearing the block's handle, and its tooltip's), which GPUI refuses, so a
+    /// build with debug assertions panicked on opening any page with headings and the outline folded
+    /// (user report, 2026-12-21, in 三栏); a release build dropped the first.
+    #[gpui::test]
+    fn the_folded_outline_draws_and_its_button_takes_the_pointer(cx: &mut TestAppContext) {
+        let blocks = vec![Block::new(BlockKind::Heading { level: 1, seq_auto: false }, RichText::plain("One")), Block::new(BlockKind::Text, RichText::plain("text")), Block::new(BlockKind::Heading { level: 2, seq_auto: false }, RichText::plain("Two"))];
+        let doc = Document { title: RichText::plain("outline"), blocks, ..Default::default() };
+        let (editor, mut vcx) = crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| Editor::new(doc, 0, None, window, cx)));
+        vcx.simulate_resize(size(px(1300.), px(900.)));
+        editor.update(&mut vcx, |ed, cx| ed.set_cat_pinned(false, cx));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| { window.refresh(); let a = window.draw(cx); a.clear(cx); });
+        let pin = vcx.update(|_, cx| { let e = editor.read(cx); assert_eq!(e.layout.cat, CatMode::Unpinned); e.cat_pin_rect.get() });
+        let pin = pin.expect("the folded outline's button is drawn");
+        vcx.simulate_mouse_move(pin.center(), None, Modifiers::default());
+        vcx.run_until_parked();
+        assert!(vcx.update(|_, cx| editor.read(cx).hover.is_none()), "no block's handle under the button");
     }
 }

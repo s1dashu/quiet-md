@@ -19,6 +19,44 @@ impl Workspace {
     /// Scrolls the list so row `i` shows whole.
     pub(crate) fn tree_reveal(&self, i: usize, cx: &App) { self.sidebar.read(cx).reveal_row(i, &self.drag_rows(cx)) }
 
+    // Rows are in display order, with collapsed descendants already removed.
+    // Stay below the focused row's parent, including expanded siblings' children.
+    fn selection_rows<'a>(&self, rows: &'a [Row], cx: &App) -> &'a [Row] {
+        let sidebar = self.sidebar.read(cx);
+        let batch = self.batch.read(cx);
+        let find = |id: &String| rows.iter().position(|r| &r.entry.id == id || r.entry.note.as_ref() == Some(id));
+        let at = sidebar.cursor.as_ref().and_then(find)
+            .or_else(|| rows.iter().position(|r| batch.has(&r.entry.id)))
+            .or_else(|| self.current.as_ref().and_then(find))
+            .or_else(|| self.folder_current.as_ref().and_then(find));
+        let Some(at) = at else { return &[] };
+        let depth = rows[at].depth;
+        let start = if crate::shared_store::top_of_row(&rows[at].entry.id).is_some() {
+            at + 1
+        } else {
+            let Some(parent) = rows[..at].iter().rposition(|r| r.depth < depth) else { return &[] };
+            parent + 1
+        };
+        let parent_depth = rows[start - 1].depth;
+        let rest = &rows[start..];
+        &rest[..rest.iter().position(|r| r.depth <= parent_depth).unwrap_or(rest.len())]
+    }
+
+    pub(crate) fn sidebar_scope(&self, cx: &App) -> Vec<String> {
+        let batch = self.batch.read(cx);
+        self.selection_rows(&self.drag_rows(cx), cx).iter().filter(|r| batch.accepts(&r.entry)).map(|r| r.entry.id.clone()).collect()
+    }
+
+    pub(crate) fn sidebar_all_checked(&self, cx: &App) -> bool {
+        let batch = self.batch.read(cx);
+        let mut n = 0;
+        for r in self.selection_rows(&self.drag_rows(cx), cx).iter().filter(|r| batch.accepts(&r.entry)) {
+            if !batch.has(&r.entry.id) { return false }
+            n += 1;
+        }
+        n > 0 && n == batch.len()
+    }
+
     fn drag_rows(&self, cx: &App) -> Rc<Vec<Row>> {
         let page = self.folder_page.read(cx);
         self.sidebar.read(cx).rows(&self.entries, self.list_key(), page.order(), page.overrides().clone())
@@ -168,7 +206,8 @@ impl Workspace {
         } else if !cancel && let Some(sel) = self.batch.read(cx).ids.clone().filter(|b| b.len() > 1 && b.contains(&movement.id)) {
             // the checked rows go together, in the list's order, before the first sibling there not among them
             let before = rows.iter().skip(index).filter(|r| r.entry.meta.parent == movement.parent).map(|r| r.entry.id.clone()).find(|id| !sel.contains(id));
-            self.place_docs(&sel, movement.parent.clone(), before, crate::l10n::tr("拖拽移动", "Drag move"), cx);
+            let checked = self.batch.read(cx).checked(&self.entries);
+            self.place_docs(&checked, movement.parent.clone(), before, crate::l10n::tr("拖拽移动", "Drag move"), cx);
         } else if !cancel {
             if let Some(parent) = &movement.parent { self.sidebar.update(cx, |s, _| s.expanded.insert(parent.clone())); }
             let file_before = self.entries.to_vec();
@@ -275,8 +314,17 @@ impl Workspace {
     /// The row pressed and not yet dragged: the one a release now clicks.
     pub(crate) fn pressed_row(&self, cx: &App) -> Option<String> { self.sidebar.read(cx).pressed().map(str::to_string) }
 
+    fn click_tree_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_click(id, window, cx);
+        if !self.drawer(window) && self.sidebar_open && self.confirm.is_none() && self.rename.is_none() {
+            self.sidebar.update(cx, |s, _| s.cursor = Some(id.to_string()));
+            self.batch.update(cx, |b, _| b.tree_focus = true);
+            window.focus(&self.focus, cx);
+        }
+    }
+
     pub(crate) fn finish_sidebar_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.pressed_row(cx) { self.sidebar.update(cx, |s, _| s.drag.active = None); self.sidebar_click(&id, window, cx); }
+        if let Some(id) = self.pressed_row(cx) { self.sidebar.update(cx, |s, _| s.drag.active = None); self.click_tree_row(&id, window, cx); }
     }
 
     pub(crate) fn render_folder_drag_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -295,7 +343,7 @@ impl Workspace {
                 w.move_folder_drag(ev.position, window, cx);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| {
-                if let Some(id) = w.pressed_row(cx) { w.sidebar.update(cx, |s, _| s.drag.active = None); w.sidebar_click(&id, window, cx); }
+                if let Some(id) = w.pressed_row(cx) { w.sidebar.update(cx, |s, _| s.drag.active = None); w.click_tree_row(&id, window, cx); }
                 else { w.let_go_folder_drag(window, cx); }
             }))
             .children(self.render_doc_drop(false, window));

@@ -199,7 +199,12 @@ pub fn listeners(d: Stateful<Div>, cx: &mut Context<BoardView>) -> Stateful<Div>
         .on_action(cx.listener(|me, _: &Paste, w, cx| run(BoardAction::Paste)(me, w, cx)))
         .on_action(cx.listener(|me, _: &PastePlain, w, cx| super::run::paste(me, true, w, cx)))
         .on_action(cx.listener(|me, _: &CopyStyles, w, cx| run(BoardAction::CopyStyles)(me, w, cx)))
-        .on_action(cx.listener(|me, _: &PasteStyles, w, cx| run(BoardAction::PasteStyles)(me, w, cx)))
+        .on_action(cx.listener(|me, _: &PasteStyles, w, cx| {
+            // On PCs Ctrl+Alt+V also opens reading mode. Don't consume it
+            // when the board lacks a copied style or a target.
+            if me.copied_styles.is_empty() || me.app.selected_element_ids.is_empty() { cx.propagate(); return }
+            run(BoardAction::PasteStyles)(me, w, cx)
+        }))
         .on_action(cx.listener(|me, _: &Group, w, cx| run(BoardAction::Group)(me, w, cx)))
         .on_action(cx.listener(|me, _: &Ungroup, w, cx| run(BoardAction::Ungroup)(me, w, cx)))
         .on_action(cx.listener(|me, _: &BringForward, w, cx| run(BoardAction::Layer(Layer::Forward))(me, w, cx)))

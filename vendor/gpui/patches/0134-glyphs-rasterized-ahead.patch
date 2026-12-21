@@ -1,0 +1,424 @@
+Glyphs rasterized ahead of the paint, on several threads. A frame's text asks for its glyphs in the prepaint (WrappedLine::want_glyphs, walked as paint_line places and colours them; TextLayout's prepaint does it for Text/StyledText); before the paint, the window rasterizes those the atlas lacks together on up to eight threads (WindowGlyphCache::rasterize_ahead: at least 24 missing, 12 a thread; rasterizing takes the platform text system's read lock) and inserts them in the atlas, so the paint finds them. A first frame full of text (a folder page of cards at launch) spent ~25 ms of its main thread rasterizing one glyph at a time in CoreGraphics. Nothing drawn changes: the same parameters, the same bytes into the same atlas (compare.py: identical, mid-hover included). Not in a browser: no threads there.
+
+diff --git a/crates/gpui/src/elements/text.rs b/crates/gpui/src/elements/text.rs
+index 096e3040f22bd90ab5d5af3e1c762bbfa3e0984f..7e790af23d93e2d17585fa04acf94f174d36d489 100644
+--- a/crates/gpui/src/elements/text.rs
++++ b/crates/gpui/src/elements/text.rs
+@@ -273,10 +273,10 @@ impl Element for &'static str {
+         _inspector_id: Option<&InspectorElementId>,
+         bounds: Bounds<Pixels>,
+         text_layout: &mut Self::RequestLayoutState,
+-        _window: &mut Window,
++        window: &mut Window,
+         _cx: &mut App,
+     ) {
+-        text_layout.prepaint(bounds, self)
++        text_layout.prepaint(bounds, self, window)
+     }
+ 
+     fn paint(
+@@ -339,10 +339,10 @@ impl Element for SharedString {
+         _inspector_id: Option<&InspectorElementId>,
+         bounds: Bounds<Pixels>,
+         text_layout: &mut Self::RequestLayoutState,
+-        _window: &mut Window,
++        window: &mut Window,
+         _cx: &mut App,
+     ) {
+-        text_layout.prepaint(bounds, self.as_ref())
++        text_layout.prepaint(bounds, self.as_ref(), window)
+     }
+ 
+     fn paint(
+@@ -557,10 +557,10 @@ impl Element for StyledText {
+         _inspector_id: Option<&InspectorElementId>,
+         bounds: Bounds<Pixels>,
+         _: &mut Self::RequestLayoutState,
+-        _window: &mut Window,
++        window: &mut Window,
+         _cx: &mut App,
+     ) {
+-        self.layout.prepaint(bounds, &self.text)
++        self.layout.prepaint(bounds, &self.text, window)
+     }
+ 
+     fn paint(
+@@ -855,13 +855,21 @@ impl TextLayout {
+         }
+     }
+ 
+-    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str) {
++    fn prepaint(&self, bounds: Bounds<Pixels>, text: &str, window: &mut Window) {
+         let mut element_state = self.0.borrow_mut();
+         let element_state = element_state
+             .as_mut()
+             .with_context(|| format!("measurement has not been performed on {text}"))
+             .unwrap();
+         element_state.bounds = Some(bounds);
++        // quiet.md: the glyphs the paint will draw, for the window to rasterize together first
++        let line_height = element_state.line_height;
++        let align = window.text_style().text_align;
++        let mut line_origin = bounds.origin;
++        for line in &element_state.lines {
++            line.want_glyphs(line_origin, line_height, align, Some(bounds), window);
++            line_origin.y += line.size(line_height).height;
++        }
+     }
+ 
+     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
+diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
+index e96094fc964faf983a8dc8e7457c2c1d380d30e8..de5d748509e938d4f0226fd370551e789d95fe3a 100644
+--- a/crates/gpui/src/text_system/line.rs
++++ b/crates/gpui/src/text_system/line.rs
+@@ -500,6 +500,58 @@ impl WrappedLine {
+         Ok(())
+     }
+ 
++    /// quiet.md: in the prepaint, the glyphs [`Self::paint`] will paint at `origin`: those the
++    /// atlas lacks are rasterized together, on several threads, before the paint.
++    pub fn want_glyphs(
++        &self,
++        origin: Point<Pixels>,
++        line_height: Pixels,
++        align: TextAlign,
++        bounds: Option<Bounds<Pixels>>,
++        window: &mut Window,
++    ) {
++        let align = self.rtl_align(align);
++        let align_width = match bounds {
++            Some(bounds) => Some(bounds.size.width),
++            None => self.layout.wrap_width,
++        };
++        want_line_glyphs(
++            origin,
++            &self.layout.unwrapped_layout,
++            line_height,
++            align,
++            align_width,
++            &self.decoration_runs,
++            &self.wrap_boundaries,
++            &[],
++            window,
++        );
++    }
++
++    /// quiet.md: [`Self::want_glyphs`] for [`Self::paint_rows`].
++    pub fn want_glyphs_rows(
++        &self,
++        origin: Point<Pixels>,
++        line_height: Pixels,
++        row_tops: &[Pixels],
++        align: TextAlign,
++        bounds: Option<Bounds<Pixels>>,
++        window: &mut Window,
++    ) {
++        let align_width = bounds.map(|b| b.size.width).or(self.layout.wrap_width);
++        want_line_glyphs(
++            origin,
++            &self.layout.unwrapped_layout,
++            line_height,
++            align,
++            align_width,
++            &self.decoration_runs,
++            &self.wrap_boundaries,
++            row_tops,
++            window,
++        );
++    }
++
+     /// quiet.md: paint this line with explicit row tops (relative to
+     /// `origin`), for rows of different heights (inline formulas, buttons).
+     pub fn paint_rows(
+@@ -868,6 +920,77 @@ fn paint_line(
+     })
+ }
+ 
++/// quiet.md: the glyphs `paint_line` paints, placed and coloured as it does them, handed to
++/// `Window::want_glyph` instead (underlines and the rest aside: they move no glyph).
++fn want_line_glyphs(
++    origin: Point<Pixels>,
++    layout: &LineLayout,
++    line_height: Pixels,
++    align: TextAlign,
++    align_width: Option<Pixels>,
++    decoration_runs: &[DecorationRun],
++    wrap_boundaries: &[WrapBoundary],
++    row_tops: &[Pixels],
++    window: &mut Window,
++) {
++    let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
++    let baseline_offset = point(px(0.), padding_top + layout.ascent);
++    let all_decoration_runs = decoration_runs;
++    let mut decoration_runs = decoration_runs.iter();
++    let mut wraps = wrap_boundaries.iter().peekable();
++    let (mut run_end, mut run_start) = (0, 0);
++    let mut color = black();
++    let text_system = window.text_system().clone();
++    let content_mask = window.content_mask();
++    let mut glyph_origin = point(
++        aligned_origin_x(origin, align_width.unwrap_or(layout.width), px(0.0), &align, layout, wraps.peek()),
++        origin.y + row_tops.first().copied().unwrap_or_default(),
++    );
++    let mut anchor_x = glyph_origin.x;
++    let mut anchor_position = px(0.);
++    let mut row_ix = 0;
++    for (run_ix, run) in layout.runs.iter().enumerate() {
++        let max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
++        for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
++            glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
++            if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
++                wraps.next();
++                glyph_origin.x = aligned_origin_x(origin, align_width.unwrap_or(layout.width), glyph.position.x, &align, layout, wraps.peek());
++                glyph_origin.y += row_step(row_tops, row_ix, line_height);
++                row_ix += 1;
++                anchor_x = glyph_origin.x;
++                anchor_position = glyph.position.x;
++            }
++            if glyph.index < run_start {
++                decoration_runs = all_decoration_runs.iter();
++                run_end = 0;
++            }
++            if glyph.index >= run_end {
++                let mut style_run = decoration_runs.next();
++                while let Some(run) = style_run {
++                    if glyph.index < run_end + (run.len as usize) {
++                        break;
++                    }
++                    run_end += run.len as usize;
++                    style_run = decoration_runs.next();
++                }
++                if let Some(style_run) = style_run {
++                    run_start = run_end;
++                    run_end += style_run.len as usize;
++                    color = style_run.color;
++                } else {
++                    run_end = layout.len;
++                }
++            }
++            let max_glyph_bounds = Bounds { origin: glyph_origin, size: max_glyph_size };
++            if !glyph.is_emoji && max_glyph_bounds.intersects(&content_mask.bounds) {
++                let vertical_offset = point(px(0.0), glyph.position.y);
++                window.want_glyph(glyph_origin + baseline_offset + vertical_offset, run.font_id, glyph.id, layout.font_size, color);
++            }
++        }
++    }
++}
++
+ /// Painting backgrounds walks every glyph and opens a layer, so callers skip it when there's
+ /// nothing to paint.
+ fn has_background(decoration_runs: &[DecorationRun]) -> bool {
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index de87344871276efec38cfb006fa5434987f40234..3756c373fa3ad2f6e858a9ddd27d7afc90763130 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1508,6 +1508,82 @@ impl WindowGlyphCache {
+         );
+         Ok((raster_bounds, tile))
+     }
++
++    /// quiet.md: glyphs the frame's text will paint that aren't in the atlas yet, rasterized
++    /// on several threads at once and put in it before the paint asks for them one by one
++    /// (`Window::want_glyph`). A handful is left to the paint: threads cost more than they save.
++    fn rasterize_ahead(
++        &mut self,
++        wants: &mut Vec<RenderGlyphParams>,
++        text_system: &WindowTextSystem,
++        sprite_atlas: &Arc<dyn PlatformAtlas>,
++    ) {
++        const AT_LEAST: usize = 24;
++        const PER_THREAD: usize = 12;
++        // no threads in a browser: the paint rasterizes them, one by one
++        if cfg!(target_family = "wasm") {
++            wants.clear();
++            return;
++        }
++        let mut seen = FxHashSet::default();
++        wants.retain(|p| !self.entries.contains_key(p) && seen.insert(p.clone()));
++        if wants.len() < AT_LEAST {
++            wants.clear();
++            return;
++        }
++        let jobs: Vec<(RenderGlyphParams, Bounds<DevicePixels>)> = wants
++            .drain(..)
++            .filter_map(|p| Some((p.clone(), text_system.raster_bounds(&p).ok()?)))
++            .collect();
++        let threads = std::thread::available_parallelism()
++            .map_or(4, |n| n.get())
++            .clamp(1, 8)
++            .min(jobs.len().div_ceil(PER_THREAD));
++        let system: &crate::TextSystem = text_system;
++        let rastered: Vec<Option<(Size<DevicePixels>, Vec<u8>)>> = std::thread::scope(|scope| {
++            let chunks: Vec<_> = jobs
++                .chunks(jobs.len().div_ceil(threads))
++                .map(|chunk| {
++                    scope.spawn(move || {
++                        chunk
++                            .iter()
++                            .map(|(p, b)| {
++                                (!b.is_zero())
++                                    .then(|| system.rasterize_glyph_with_bounds(p, *b).ok())
++                                    .flatten()
++                            })
++                            .collect::<Vec<_>>()
++                    })
++                })
++                .collect();
++            chunks
++                .into_iter()
++                .flat_map(|h| h.join().unwrap_or_default())
++                .collect()
++        });
++        for ((params, raster_bounds), raster) in jobs.into_iter().zip(rastered) {
++            if raster_bounds.is_zero() {
++                continue;
++            }
++            // a glyph that failed here is rasterized by the paint, as before
++            let Some((size, bytes)) = raster else { continue };
++            let Ok(Some(tile)) = sprite_atlas.get_or_insert_with(params.clone().into(), &mut || {
++                Ok(Some((size, Cow::Borrowed(bytes.as_slice()))))
++            }) else {
++                continue;
++            };
++            if self.entries.len() >= MAX_GLYPH_CACHE_ENTRIES {
++                self.entries.clear();
++            }
++            self.entries.insert(
++                params,
++                CachedGlyph {
++                    raster_bounds,
++                    tile: Some(tile),
++                },
++            );
++        }
++    }
+ }
+ 
+ /// Holds the state for a specific window.
+@@ -1527,6 +1603,8 @@ pub struct Window {
+     missing_images: Vec<crate::ImageId>,
+     text_system: Rc<WindowTextSystem>,
+     glyph_cache: WindowGlyphCache,
++    /// quiet.md: the glyphs this frame's text was prepainted with (`want_glyph`).
++    glyph_wants: Vec<RenderGlyphParams>,
+     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+     rem_size: Pixels,
+     /// The stack of override values for the window's rem size.
+@@ -2748,6 +2826,7 @@ impl Window {
+             missing_images: Vec::new(),
+             text_system,
+             glyph_cache: WindowGlyphCache::new(),
++            glyph_wants: Vec::new(),
+             text_rendering_mode: cx.text_rendering_mode.clone(),
+             rem_size: px(16.),
+             rem_size_override_stack: SmallVec::new(),
+@@ -4634,6 +4713,12 @@ impl Window {
+ 
+         self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+ 
++        // quiet.md: the glyphs the text will paint, rasterized together first.
++        let mut wants = std::mem::take(&mut self.glyph_wants);
++        self.glyph_cache
++            .rasterize_ahead(&mut wants, &self.text_system, &self.sprite_atlas);
++        self.glyph_wants = wants;
++
+         // Now actually paint the elements.
+         #[cfg(feature = "profiler")]
+         let paint_start = Instant::now();
+@@ -5809,33 +5894,8 @@ impl Window {
+         self.invalidator.debug_assert_paint();
+ 
+         let element_opacity = self.element_opacity();
+-        let scale_factor = self.scale_factor();
+-        let glyph_origin = origin.scale(scale_factor);
+-
+-        let quantized_origin = Point::new(
+-            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+-                / SUBPIXEL_VARIANTS_X as f32,
+-            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+-                / SUBPIXEL_VARIANTS_Y as f32,
+-        );
+-        let subpixel_variant = Point::new(
+-            (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+-            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+-        );
+-        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+-        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+-        let dilation = self.text_system().glyph_dilation_for_color(color);
+-        let params = RenderGlyphParams {
+-            font_id,
+-            glyph_id,
+-            font_size,
+-            subpixel_variant,
+-            scale_factor,
+-            is_emoji: false,
+-            subpixel_rendering,
+-            dilation,
+-        };
+-
++        let (params, integer_origin) = self.glyph_params(origin, font_id, glyph_id, font_size, color);
++        let subpixel_rendering = params.subpixel_rendering;
+         let (raster_bounds, tile) =
+             self.glyph_cache
+                 .resolve_glyph(params, &self.text_system, &self.sprite_atlas)?;
+@@ -5871,6 +5931,61 @@ impl Window {
+         Ok(())
+     }
+ 
++    /// quiet.md: what `paint_glyph` asks the atlas for, and where the glyph's pixel grid starts.
++    fn glyph_params(
++        &self,
++        origin: Point<Pixels>,
++        font_id: FontId,
++        glyph_id: GlyphId,
++        font_size: Pixels,
++        color: Hsla,
++    ) -> (RenderGlyphParams, Point<ScaledPixels>) {
++        let scale_factor = self.scale_factor();
++        let glyph_origin = origin.scale(scale_factor);
++
++        let quantized_origin = Point::new(
++            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
++                / SUBPIXEL_VARIANTS_X as f32,
++            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
++                / SUBPIXEL_VARIANTS_Y as f32,
++        );
++        let subpixel_variant = Point::new(
++            (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
++            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
++        );
++        let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
++        let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
++        let dilation = self.text_system().glyph_dilation_for_color(color);
++        let params = RenderGlyphParams {
++            font_id,
++            glyph_id,
++            font_size,
++            subpixel_variant,
++            scale_factor,
++            is_emoji: false,
++            subpixel_rendering,
++            dilation,
++        };
++
++        (params, integer_origin)
++    }
++
++    /// quiet.md: a glyph the text prepainted now will paint (as `paint_glyph` takes it): one the
++    /// atlas lacks is rasterized with the frame's others before the paint (`rasterize_ahead`).
++    pub(crate) fn want_glyph(
++        &mut self,
++        origin: Point<Pixels>,
++        font_id: FontId,
++        glyph_id: GlyphId,
++        font_size: Pixels,
++        color: Hsla,
++    ) {
++        let (params, _) = self.glyph_params(origin, font_id, glyph_id, font_size, color);
++        if !self.glyph_cache.entries.contains_key(&params) {
++            self.glyph_wants.push(params);
++        }
++    }
++
+     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
+         // Checked first because it's cheap, while some platforms lock the window to read its
+         // background appearance, and this runs for every glyph.

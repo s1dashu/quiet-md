@@ -484,7 +484,15 @@ fn objects(c: &Core, f: impl Fn(&InlineKind) -> bool) -> Vec<Pos> {
 fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    match rng.below(41) {
+    match rng.below(42) {
+        // the rest of a page opened from its first part (`append_loaded`): the seed has it too
+        41 => {
+            let blocks: Vec<Block> = (0..1 + rng.below(3)).map(|_| Block::text(rng.pick(TEXTS))).collect();
+            let n = blocks.len();
+            base.append_loaded(blocks.clone());
+            c.append_loaded(blocks);
+            format!("append_loaded({n})")
+        }
         40 => {
             let ids = visible(c, |b| matches!(b.kind, BlockKind::Html(_)));
             let view = *rng.pick(&[HtmlView::Preview, HtmlView::Card, HtmlView::Link, HtmlView::Interactive]);
@@ -551,7 +559,7 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
         3 => {
             let ps = objects(c, |k| matches!(k, InlineKind::Reminder(_)));
             let Some(&p) = ps.get(rng.below(ps.len().max(1))) else { return "set_reminder(none)".into() };
-            c.set_reminder(p, &InlineReminder { expire: 1_800_000_000_000, notify: 1_799_999_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50) });
+            c.set_reminder(p, &InlineReminder { expire: 1_800_000_000_000, notify: 1_799_999_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50), countdown: false });
             format!("set_reminder({p:?})")
         }
         4 => {
@@ -1412,7 +1420,7 @@ fn object_step(c: &mut Core, rng: &mut Rng) -> String {
             "insert_button".into()
         }
         2 => {
-            c.insert_reminder(&InlineReminder { expire: 1_700_000_000_000, notify: 1_700_000_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50) });
+            c.insert_reminder(&InlineReminder { expire: 1_700_000_000_000, notify: 1_700_000_000_000, should_notify: rng.chance(50), whole_day: rng.chance(50), countdown: false });
             "insert_reminder".into()
         }
         3 => {

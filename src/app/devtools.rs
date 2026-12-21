@@ -442,6 +442,23 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 // Draw invalidated frames ourselves: the display link stops
                 // while the screen is locked, and nothing would render.
                 let end = Instant::now() + Duration::from_millis(rest.trim().parse().unwrap_or(100));
+                // `FDL_CLOCK`: the springs' clock moves only here, a frame at a time (`motion::tick`),
+                // so `wait 90` is the same 11 frames in every run; the time between them is real, for
+                // whatever else is due.
+                if crate::design::motion::fixed() {
+                    let ms: u64 = rest.trim().parse().unwrap_or(100);
+                    // A frame at the time the step before it left off first: whether the display link
+                    // drew one since (a hover's first step, its spring's whole gap since it last moved)
+                    // is the machine's to say; drawn here too, a second sees no time pass.
+                    let _ = handle.update(cx, |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); });
+                    for _ in 0..(ms * 120).div_ceil(1000) {
+                        cx.background_executor().timer(crate::design::motion::FRAME).await;
+                        crate::design::motion::tick();
+                        let _ = handle.update(cx, |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); });
+                    }
+                    flush_frames();
+                    continue;
+                }
                 // `FDL_ANIMATE`: a frame every 16ms, as the display link would
                 // draw them for animations, recorded as drawn. Timers can't
                 // keep that pace with the display asleep, so the main thread

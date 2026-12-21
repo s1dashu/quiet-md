@@ -1,0 +1,25 @@
+on_hover's one-listener check also holds under test-support: the app's tests build without debug assertions, so an element given two hover listeners (the folded outline's button: its own and its tooltip's) passed them while a debug build panicked and a release build silently dropped the first
+
+diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
+index 44ba1d090f7e511e57b599682db80e950b16975d..9ab0c77c4e4069293f91eb7d63c417630b407a6c 100644
+--- a/crates/gpui/src/elements/div.rs
++++ b/crates/gpui/src/elements/div.rs
+@@ -699,10 +699,14 @@ impl Interactivity {
+     where
+         Self: Sized,
+     {
+-        debug_assert!(
+-            self.hover_listener.is_none(),
+-            "calling on_hover more than once on the same element is not supported"
+-        );
++        // quiet.md: checked in the app's tests too (test-support), which build without debug
++        // assertions: a second listener silently replaced the first in a release build.
++        if cfg!(any(debug_assertions, feature = "test-support")) {
++            assert!(
++                self.hover_listener.is_none(),
++                "calling on_hover more than once on the same element is not supported"
++            );
++        }
+         self.hover_listener = Some(Box::new(listener));
+     }
+ 

@@ -28,18 +28,20 @@ impl Workspace {
     fn card_act(&mut self, a: CardAct, window: &mut Window, cx: &mut Context<Self>) {
         let batch = self.batch.read(cx).on();
         match a {
+            CardAct::Previews => self.pump_thumbs(cx),
             CardAct::Arm(id, at) => self.arm_card_drag(&id, at, cx),
             CardAct::Lifted => { self.row_menu = None; cx.notify(); }
             CardAct::Click { id, modifiers, folder: true } => if batch { self.card_click(&id, window, cx) } else { self.open_in(&id, crate::shell::OpenIn::click(&modifiers, cx), window, cx); },
             CardAct::Click { id, modifiers, folder: false } => if modifiers.secondary(cx) && !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { self.card_click(&id, window, cx) },
             CardAct::Behind(id) => if !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); },
             CardAct::Menu(id, at) => {
-                self.row_menu = Some(RowMenu { id, pos: crate::design::menu::at_pointer(at), corner: Anchor::TopLeft, sub: false, batch: false, from: None });
+                self.row_menu = Some(self.row_menu_at(id, at, false, window));
                 cx.notify();
             }
             CardAct::More(id, key) => {
                 let Some(b) = self.more_bounds.borrow().get(&key).copied() else { return };
-                let (pos, corner) = crate::design::hang(b, crate::design::Align::End, None);
+                crate::design::menu::set_viewport(window);
+                let (pos, corner) = crate::design::hang(b, crate::design::Align::End, Some(self.row_menu_h(&id)));
                 self.row_menu = Some(RowMenu { id, pos, corner, sub: false, batch: false, from: Some(key) });
                 cx.notify();
             }

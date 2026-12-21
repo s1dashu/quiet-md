@@ -699,10 +699,14 @@ impl Interactivity {
     where
         Self: Sized,
     {
-        debug_assert!(
-            self.hover_listener.is_none(),
-            "calling on_hover more than once on the same element is not supported"
-        );
+        // quiet.md: checked in the app's tests too (test-support), which build without debug
+        // assertions: a second listener silently replaced the first in a release build.
+        if cfg!(any(debug_assertions, feature = "test-support")) {
+            assert!(
+                self.hover_listener.is_none(),
+                "calling on_hover more than once on the same element is not supported"
+            );
+        }
         self.hover_listener = Some(Box::new(listener));
     }
 

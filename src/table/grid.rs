@@ -433,7 +433,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     };
     // columns making room slide on springs (the rows'), each cell of theirs `col_dx` off its place
     let mut fx = v.slide.borrow_mut();
-    let now = web_time::Instant::now();
+    let now = crate::design::motion::now();
     let dt = fx.last.replace(now).map_or(1. / 120., |l| now.duration_since(l).as_secs_f32().min(0.032));
     let mut sliding = false;
     let mut col_dx = vec![0f32; cols.ids.len()];
@@ -930,7 +930,7 @@ fn group_row(v: &TableView, t: &Table, g: &query::Group, top: f32, frozen_w: f32
         (Value::Select(ids), Some(f)) if !ids.is_empty() => div().flex().items_center().gap(px(4.))
             .children(ids.iter().filter_map(|id| f.option(*id)).map(|o| if f.ty == FieldType::Person { person(&o.name, o.color).into_any_element() } else { tag(&o.name, o.color).into_any_element() })).into_any_element(),
         _ if g.label.is_empty() => div().text_color(Theme::text_placeholder()).child(crate::l10n::label("空")).into_any_element(),
-        _ => div().text_color(Theme::text()).child(ui_text(g.label.clone())).into_any_element(),
+        _ => div().text_color(Theme::text()).child(ui_text(cell::one_line(&g.label))).into_any_element(),
     };
     let group = g.clone();
     let _ = v;
@@ -1286,11 +1286,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn hidden_lines_show_on_hover_except_while_editing_another_cell(cx: &mut TestAppContext) {
+    fn a_multiline_value_that_fits_on_one_line_needs_no_tooltip(cx: &mut TestAppContext) {
         let (view, mut cx, cell) = grid(cx, RowHeight::Short, "a\r\nb");
+        let (p, _, _) = view.read_with(&cx, |v, cx| v.cell_origin(cell, cx).unwrap());
+        assert_eq!(hover(&mut cx, p + point(px(10.), px(10.))), None);
+    }
+
+    #[gpui::test]
+    fn clipped_text_shows_on_hover_except_while_editing_another_cell(cx: &mut TestAppContext) {
+        let (view, mut cx, cell) = grid(cx, RowHeight::Short, "First line of the preview\r\nSecond line of the preview");
         let (p, w, _) = view.read_with(&cx, |v, cx| v.cell_origin(cell, cx).unwrap());
         let pos = p + point(px(10.), px(10.));
-        assert_eq!(hover(&mut cx, pos), Some(px(2. * crate::design::geo().tip_py + 2. * TIP_LINE)));
+        let height = px(2. * crate::design::geo().tip_py + 2. * TIP_LINE);
+        assert_eq!(hover(&mut cx, pos), Some(height));
         cx.simulate_click(pos + point(px(w), px(0.)), Modifiers::default());
         cx.simulate_keystrokes("f2");
         cx.run_until_parked();
@@ -1298,7 +1306,7 @@ mod tests {
         assert_eq!(hover(&mut cx, pos), None);
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        assert_eq!(hover(&mut cx, pos + point(px(5.), px(0.))), Some(px(2. * crate::design::geo().tip_py + 2. * TIP_LINE)));
+        assert_eq!(hover(&mut cx, pos + point(px(5.), px(0.))), Some(height));
     }
 
     #[gpui::test]

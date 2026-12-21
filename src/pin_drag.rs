@@ -105,7 +105,7 @@ impl PinRows {
 
     /// Steps the rows' springs for this frame: each row's offset by id, and whether any is still moving.
     pub(crate) fn offsets(&mut self, ids: &[String]) -> (Vec<f32>, bool) {
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         let dt = self.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
         let held = self.active.as_ref().filter(|d| d.started).map(|d| (d.from, d.to));
         let mut moving = false;

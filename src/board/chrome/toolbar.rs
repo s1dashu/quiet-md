@@ -111,10 +111,10 @@ fn tool_button(me: &BoardView, t: Tool, cx: &mut Context<BoardView>) -> Toggle {
 
 /// `ExtraToolsDropdown`: the trigger shows the chosen extra tool, else the dots;
 /// its menu hangs 4 under the bar, right edges lined up.
-fn extra_tools(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> (Toggle, Option<AnyElement>) {
+fn extra_tools(me: &BoardView, phone: bool, overflow: &[Tool], cx: &mut Context<BoardView>) -> (Toggle, Option<AnyElement>) {
     let tool = me.tool();
     let extra: &[Tool] = if phone { &PHONE_EXTRA } else { &EXTRA };
-    let selected = extra.contains(&tool);
+    let selected = overflow.contains(&tool) || extra.contains(&tool);
     let open = pop(cx) == Some(Pop::ExtraTools);
     let trigger = Toggle::tool("board-extra-tools").icon(if selected { tool_icon_name(tool) } else { "ellipsis" }).pressed(selected || open)
         .relative().children(crate::devtools::anchor_probe("board-extra-tools"))
@@ -122,7 +122,7 @@ fn extra_tools(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> (Tog
         .on_click(cx.listener(|_, _, _, cx| { let open = pop(cx) == Some(Pop::ExtraTools); set_pop(if open { None } else { Some(Pop::ExtraTools) }, cx) }));
     if !open { return (trigger, None); }
     let mut menu = dropdown("board-extra-tools-menu").keyboard(close_pop(cx));
-    for &t in extra {
+    for &t in overflow.iter().chain(extra) {
         let k = if phone { None } else { match t { Tool::Image => Some("9".to_string()), Tool::Frame => Some("F".to_string()), Tool::Autoshape => Some(shortcut("Shift+X")), Tool::Laser => Some("K".to_string()), Tool::BucketFill => Some("B".to_string()), _ => None } };
         menu = menu.child(dropdown_item(("board-extra-tool", t as usize), Some(tool_icon_name(t)), tool_label(t), k, tool == t)
             .on_click(cx.listener(move |me, _, window, cx| { set_pop(None, cx); me.set_tool(t, window, cx) })));
@@ -132,6 +132,7 @@ fn extra_tools(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> (Tog
         .child(dropdown_item("board-extra-mermaid", Some("excalidraw/mermaid"), tr("Mermaid 至 Excalidraw", "Mermaid to Excalidraw"), None, false)
             .on_click(cx.listener(|me, _, window, cx| { set_pop(None, cx); super::mermaid::open(me, window, cx) })));
     let menu = menu.on_mouse_down_out(cx.listener(|_, _, _, cx| if pop(cx) == Some(Pop::ExtraTools) { set_pop(None, cx) }));
+    let menu = if phone { menu.fit(crate::design::room(point(px(0.), crate::design::menu::margin().top), Anchor::TopLeft)) } else { menu };
     let at = div().absolute().top(px(TOOLBAR_H + crate::design::menu::SIDE_OFFSET)).right(px(TOOLBAR_PAD))
         .child(deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::DIALOG));
     (trigger, Some(at.into_any_element()))
@@ -141,14 +142,24 @@ fn extra_tools(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> (Tog
 /// zen mode without its face (`.zen-mode .App-toolbar`: no shadow; ours no
 /// background either, as upstream's transparent island). `phone`: a narrow iOS
 /// window, where the full row runs off both edges.
-pub(crate) fn render(me: &BoardView, phone: bool, cx: &mut Context<BoardView>) -> Option<Div> {
+pub(crate) fn render(me: &BoardView, window: &Window, cx: &mut Context<BoardView>) -> Option<Div> {
     if me.app.view_mode_enabled { return None; }
     let locked = me.tool_locked();
     let lock = Toggle::tool("board-tool-lock").icon(if locked { "lock" } else { "lock-open" }).pressed(locked)
         .ex_tip(&format!("{} — Q", tr("绘制后保持所选的工具栏状态", "Keep selected tool active after drawing")), None)
         .on_click(cx.listener(|me, _, window, cx| me.run(BoardAction::ToggleToolLock, window, cx)));
-    let (more, menu) = extra_tools(me, phone, cx);
-    let row: &'static [Tool] = if phone { &PHONE_MAIN } else { &MAIN };
+    let phone = crate::theme::compact(f32::from(window.viewport_size().width));
+    // Leave the library button clear. Tools that don't fit are still in More.
+    let (row, overflow): (&'static [Tool], &[Tool]) = if phone {
+        use crate::design::toolbar::{TOOLBAR_GAP, w};
+        let safe = window.insets().safe_area;
+        let width = f32::from(window.viewport_size().width - safe.left - safe.right);
+        let library = if me.app.zen_mode_enabled { 0. } else { w::TOGGLE + 2. * TOOLBAR_PAD + TOOLBAR_GAP };
+        let fixed = 2. * (style::PADDING + TOOLBAR_PAD + w::TOGGLE + w::SEPARATOR) + 3. * TOOLBAR_GAP + library;
+        let count = ((width - fixed) / (w::TOGGLE + TOOLBAR_GAP)) as usize;
+        PHONE_MAIN.split_at(count.clamp(1, PHONE_MAIN.len()))
+    } else { (&MAIN, &[]) };
+    let (more, menu) = extra_tools(me, phone, overflow, cx);
     let board = cx.entity().downgrade();
     let tools = ToggleGroup::new("board-tools").spacing(crate::design::toolbar::TOOLBAR_GAP).children(row.iter().map(|&t| tool_button(me, t, cx)))
         .on_move(move |i, window, cx| { let _ = board.update(cx, |me, cx| me.pick_tool(row[i], window, cx)); });

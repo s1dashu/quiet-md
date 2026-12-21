@@ -219,6 +219,36 @@ mod tests {
         assert!(matches!(&item.entries()[1], gpui::ClipboardEntry::Image(img) if img.format == gpui::ImageFormat::Png));
     }
 
+    /// A picture from the web is copied as the picture already downloaded, not as HTML naming its
+    /// address (#849: WPS fetched it forever); its DocxXML keeps the address.
+    #[test]
+    fn copied_web_picture_is_its_downloaded_copy() {
+        let tmp = TempDir::new("web");
+        let remote = tmp.path().join("remote");
+        let url = "https://example.com/sun.png";
+        let local = crate::editor::image::with_local_copies(&[img_block(url)], &remote);
+        assert!(matches!(&local[0].kind, BlockKind::Image { src, .. } if src == url), "nothing downloaded: the address stays");
+        std::fs::create_dir_all(&remote).unwrap();
+        let png = tiny_png();
+        std::fs::write(remote.join(crate::editor::image::remote_name(url)), &png).unwrap();
+        let local = crate::editor::image::with_local_copies(&[img_block(url)], &remote);
+        let item = copied_in(String::new(), "<document/>".into(), &local, tmp.path());
+        assert!(matches!(&item.entries()[1], gpui::ClipboardEntry::Image(img) if img.bytes() == png.as_slice()));
+    }
+
+    /// A photo past the 10 MB an HTML picture inlines is still copied as the picture (#849).
+    #[test]
+    fn copied_big_photo_is_still_the_picture() {
+        let tmp = TempDir::new("big");
+        let assets = tmp.path().join(".assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let mut png = tiny_png();
+        png.resize(12 * 1024 * 1024, 0);
+        std::fs::write(assets.join("big.png"), &png).unwrap();
+        let item = copied_in(String::new(), "<document/>".into(), &[img_block(".assets/big.png")], tmp.path());
+        assert!(matches!(&item.entries()[1], gpui::ClipboardEntry::Image(img) if img.bytes().len() == png.len()));
+    }
+
     #[test]
     fn copied_image_with_text_keeps_html_only() {
         let tmp = TempDir::new("text");

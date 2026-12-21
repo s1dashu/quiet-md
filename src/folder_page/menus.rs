@@ -17,6 +17,7 @@ pub(crate) enum SortAct {
     Dir(SortDir),
     /// 文件夹优先 on or off (not under 手动排序).
     FoldersFirst,
+    NewFirst(bool),
     /// A folder's own sort picked, or `None`: it follows the one above it again.
     FolderSort(String, Option<SortSpec>),
     /// 显示's view for a folder's page.
@@ -155,6 +156,7 @@ impl FolderPage {
                 menu = menu.child(MenuItem::new(SharedString::from(format!("page-dir-{index}"))).label(dir.label()).checked(self.sort_dir == dir).on_click(ask(to, SortAct::Dir(dir))));
             }
         }
+        if self.effective_order(folder, entries).field == PageSort::Manual { menu = self.new_position_rows(menu, to); }
         menu = menu.child(MenuSeparator::new()).child(MenuItem::new("page-folders-first").label(tr("文件夹优先", "Folders first")).checked(self.folders_first && !self.manual())
             .when(self.manual(), |d| d.opacity(0.4))
             .on_click(ask(to, SortAct::FoldersFirst)));
@@ -163,6 +165,12 @@ impl FolderPage {
             menu = menu.child(self.sort_row("page-folder-sort", tr("仅此文件夹", "This folder only"), self.sort_sub, set, sheet, to));
         }
         menu
+    }
+
+    fn new_position_rows(&self, menu: Popover, to: &OnSort) -> Popover {
+        menu.child(MenuSeparator::new())
+            .child(MenuItem::new("page-new-top").label(tr("新建项放在顶部", "New items at top")).checked(self.new_first).on_click(ask(to, SortAct::NewFirst(true))))
+            .child(MenuItem::new("page-new-bottom").label(tr("新建项放在底部", "New items at bottom")).checked(!self.new_first).on_click(ask(to, SortAct::NewFirst(false))))
     }
 
     /// [`Self::sort_rows`] for `folder`'s page: what it shows by (its own sort, else the nearest
@@ -192,6 +200,7 @@ impl FolderPage {
             }
         }
         let (first, by_hand) = (to.clone(), !shown.field.directional());
+        if by_hand { menu = self.new_position_rows(menu, to); }
         menu.child(MenuSeparator::new())
             .child(MenuItem::new("page-folders-first").label(tr("文件夹优先", "Folders first")).checked(self.folders_first && !by_hand).when(by_hand, |d| d.opacity(0.4))
                 .on_click(move |_, window, cx| { first(SortAct::FoldersFirst, window, cx); first(SortAct::CloseView, window, cx); }))

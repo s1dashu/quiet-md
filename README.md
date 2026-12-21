@@ -209,6 +209,8 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 ## Recent updates
 
+- **0.2.15** (Dec 21): a picture copied alone pastes as a picture in other apps, big photos and web pictures too; countdowns set to notify post a system notification when they end; a line break in a table cell no longer overlaps; Chinese in board text on Windows; folder cards animate on hover again.
+- **0.2.14** (Dec 20): preview .html files; embed another page and edit it in place; a format painter; pictures beside their page in a <page>.assets folder; multiple cursors; PicGo uploads; typing stays fast in million-character pages; PDF and printing on Linux; sync by account instead of end-to-end encryption, older versions unaffected.
 - **0.2.13** (Dec 18): lock documents and folders; typing about twice as fast and packages a third smaller; folders export as a zip; sync no longer silently loses an edit; with update checks off, Quiet stays offline (#771); `quiet window` and `quiet render`.
 - **0.2.12** (Dec 14): a [TOC] line shows the contents; mark your reading place and reopen where you left off; right-to-left text laid out properly; opt-in sums, smooth caret and page numbers.
 - **0.2.11** (Dec 13): no more whiteboard crashes on macOS 26 and 27; reminders on Windows and Linux; spell check off by default; updates restart at once; folders can be pinned.

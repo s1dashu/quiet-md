@@ -75,6 +75,6 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("单独打开的文件只能复制进文件夹", ["單獨開啟的檔案只能拷貝進資料夾", "単独で開いたファイルはフォルダにコピーして追加します", "따로 연 파일은 폴더로 복사해서 넣습니다", "Un fichier ouvert seul se copie dans un dossier, sans être déplacé", "Un archivo abierto por separado se copia a una carpeta, no se mueve", "يُنسخ الملف المفتوح وحده إلى المجلد ولا يُنقل", "Ayrı açılan bir dosya klasöre kopyalanır, taşınmaz", "Tệp mở riêng lẻ chỉ có thể sao chép vào thư mục, không di chuyển được"]),
     ("目标位置已改变，请重试", ["目標位置已變更，請重試", "フォルダが変更されました。もう一度お試しください", "폴더가 바뀌었습니다. 다시 시도하세요", "Le dossier a changé. Réessayez.", "La carpeta ha cambiado. Inténtalo de nuevo.", "تغيّر المجلد. أعد المحاولة.", "Klasör değişti. Yeniden deneyin.", "Thư mục đích đã thay đổi, vui lòng thử lại."]),
     ("目标文件夹里已有相同编号的文档", ["目標資料夾已有相同編號的文件", "移動先に同じ ID のドキュメントがすでにあります", "대상 폴더에 같은 ID의 문서가 이미 있습니다", "Ce dossier contient déjà un document avec cet identifiant", "Esa carpeta ya tiene una página con este ID", "يحتوي المجلد الهدف على مستند بالمعرّف نفسه", "Hedef klasörde bu kimliğe sahip bir belge zaten var", "Thư mục đó đã có một tài liệu với ID này"]),
-    ("未命名数据表", ["", "", "", "", "", "", "", "Cơ sở dữ liệu chưa đặt tên"]),
-    ("日期和时间", ["", "", "", "", "", "", "", "Ngày và giờ"]),
+    ("未命名数据表", ["未命名資料表", "無題のデータベース", "제목 없는 데이터베이스", "Base de données sans titre", "Base de datos sin título", "قاعدة بيانات بلا عنوان", "Adsız veritabanı", "Cơ sở dữ liệu chưa đặt tên"]),
+    ("日期和时间", ["日期與時間", "日付と時刻", "날짜 및 시간", "Date et heure", "Fecha y hora", "التاريخ والوقت", "Tarih ve saat", "Ngày và giờ"]),
 ];

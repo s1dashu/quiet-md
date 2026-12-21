@@ -122,6 +122,10 @@ impl Render for ChromeView {
 
 pub(crate) fn render(me: &BoardView, dialog: &design::DialogFocus, window: &mut Window, cx: &mut Context<BoardView>) -> impl IntoElement {
     let panel = properties::render(me, window, cx);
+    // The workspace already clears the status bar and keyboard. Only the
+    // navigation bar can still overlap the bottom controls.
+    let insets = window.insets();
+    let bottom = if cfg!(mobile) { (insets.safe_area.bottom - insets.ime.bottom).max(px(0.)) } else { px(0.) };
     if panel.is_none() && matches!(pop(cx), Some(Pop::Stroke | Pop::Background | Pop::StartArrowhead | Pop::EndArrowhead | Pop::Font)) { set_pop(None, cx); }
     div().absolute().top_0().left_0().size_full().font_family(crate::theme::ui_family()).text_size(px(design::geo().text)).text_color(design::color::foreground())
         // Esc on a control (the board's own Esc gives way to it): the open popup closes, else the keys go back to the board
@@ -131,15 +135,15 @@ pub(crate) fn render(me: &BoardView, dialog: &design::DialogFocus, window: &mut 
             if pop(cx).is_some() { set_pop(None, cx); } else { me.focus(window, cx); }
         }))
         .child(menu::main_menu(me, window, cx))
-        .children(toolbar::render(me, crate::theme::compact(f32::from(window.viewport_size().width)), cx))
+        .children(toolbar::render(me, window, cx))
         .when_some(panel, |d, p| d.child(p))
         // the sidebar's trigger, top right over the stats (`DefaultSidebarTriggerTunnel`)
         .children(crate::board::library::trigger(me, cx))
         .children(stats::render(me, window, cx))
         // after the top bar in the Tab order, as upstream's `WelcomeScreenCenterTunnel` in `LayerUI`
         .when_some(welcome::render(me, cx), |d, w| d.child(w))
-        .child(controls::footer(me, cx))
-        .when(me.scrolled_outside && me.text.is_none(), |d| d.child(controls::scroll_back(cx)))
+        .child(controls::footer(me, bottom, cx))
+        .when(me.scrolled_outside && me.text.is_none(), |d| d.child(controls::scroll_back(bottom, cx)))
         .when_some(context_menu::render(me, window, cx), |d, m| d.child(m))
         .when(me.help_open(), |d| d.child(help::render(dialog, window, cx)))
         .when(pop(cx) == Some(Pop::ClearCanvas), |d| d.child(help::clear_canvas(dialog, window, cx)))

@@ -24,6 +24,8 @@ struct Shared {
     trash: Vec<(String, Vec<TrashEntry>)>,
     /// `Store::set_place_by_hand` for every top-level folder, also those opened later.
     place_by_hand: bool,
+    new_first: bool,
+    auto_folders: Rc<crate::page_order::FolderSorts>,
     /// The first listing is still running off the main thread (`loading`):
     /// listing here reads no document, and whether anything was listed
     /// (after a write) meanwhile.
@@ -85,7 +87,7 @@ impl gpui::Global for SharedStore {}
 impl SharedStore {
     pub fn open() -> Self { Self::with_top_folders(TopFolders::load()) }
     pub fn with_top_folders(tops: TopFolders) -> Self {
-        let s = Self(Rc::new(RefCell::new(Shared { tops, active: None, entries: vec![], entries_gen: 0, rows: None, trash: vec![], place_by_hand: true, loading: false, listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)));
+        let s = Self(Rc::new(RefCell::new(Shared { tops, active: None, entries: vec![], entries_gen: 0, rows: None, trash: vec![], place_by_hand: true, new_first: false, auto_folders: Default::default(), loading: false, listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)));
         if let Some(r) = s.0.borrow().tops.first() { Store::set_active_dir(&r.path); }
         s.folders_changed();
         s
@@ -329,7 +331,30 @@ impl SharedStore {
         f(s, real)
     }
     /// Whether new pages get a hand-order number: only under 手动排序.
-    pub fn set_place_by_hand(&self, on: bool) { self.0.borrow_mut().place_by_hand = on; }
+    pub(crate) fn set_new_order(&self, manual: bool, first: bool, overrides: Rc<crate::page_order::FolderSorts>) {
+        let mut sh = self.0.borrow_mut();
+        sh.place_by_hand = manual;
+        sh.new_first = first;
+        sh.auto_folders = overrides;
+    }
+
+    /// A 新建 command only: imports, copies and drops keep their own placement.
+    fn put_new(&self, parent: Option<&str>, make: impl FnOnce(&mut Store, Option<&str>) -> Result<String>) -> Result<String> {
+        let (global, first, auto) = {
+            let sh = self.0.borrow();
+            (sh.place_by_hand, sh.new_first, sh.auto_folders.clone())
+        };
+        let top = if parent.is_none() { self.active_top().map(|k| top_row(&k)) } else { None };
+        let manual = global && (auto.is_empty() || crate::page_order::sort_owner(&auto, parent.or(top.as_deref()), &self.listed_rows()).is_none());
+        self.put(parent, |s, real| {
+            s.set_place_by_hand(false);
+            let made = make(s, real);
+            s.set_place_by_hand(global);
+            let id = made?;
+            if manual { s.position_new(&id, first); }
+            Ok(id)
+        })
+    }
     /// `f` on the library `id` is in, else (no id) the active top-level folder's.
     pub fn with<R>(&self, id: Option<&str>, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> {
         match id { Some(id) => self.on_res(id, f), None => self.put(None, |s, _| f(s)) }
@@ -513,15 +538,20 @@ impl SharedStore {
     pub fn cloud_only(&self, id: &str) -> Option<std::path::PathBuf> { self.on(id, |s| s.cloud_only(id)).flatten() }
     pub fn loaded_html(&self, id: &str) -> Option<std::sync::Arc<str>> { self.on(id, |s| s.loaded_html(id)).flatten() }
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> { self.on_res(id, |s| s.load_for_edit(id, shared)) }
+    pub fn preview_load(&self, id: &str) -> Option<crate::store::PreviewLoad> { self.on(id, |s| s.preview_load(id)).flatten() }
+    pub fn finish_preview(&self, id: &str, read: crate::store::ReadPreview) -> Result<Document> { self.on_res(id, |s| s.finish_preview(id, read)) }
     pub fn markdown_load(&self, id: &str) -> Option<crate::store::MarkdownLoad> { self.on(id, |s| s.markdown_load(id)).flatten() }
-    pub fn finish_markdown_load(&self, id: &str, read: crate::store::ReadMarkdown, shared: bool) -> Result<Document> {
-        self.on_res(id, |s| s.finish_markdown_load(id, read, shared))
+    pub fn finish_markdown_load(&self, id: &str, read: crate::store::ReadMarkdown, shared: bool, wait: bool) -> Result<(Document, Option<crate::store::MarkdownRest>)> {
+        self.on_res(id, |s| s.finish_markdown_load(id, read, shared, wait))
     }
     pub fn forget_loaded(&self, id: &str) { self.on(id, |s| s.forget_loaded(id)); }
     pub fn recover_later(&self, doc: &Document) -> Result<()> { self.put(None, |s, _| s.recover_later(doc)) }
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> { self.on_res(id, |s| s.save(id, doc)).map(|m| self.as_row(id, m)) }
-    pub fn create(&mut self) -> Result<(String, Document)> { self.put(None, |s, _| s.create()) }
-    pub fn create_from(&mut self, doc: &Document) -> Result<String> { self.put(None, |s, _| s.create_from(doc)) }
+    pub fn create(&mut self) -> Result<(String, Document)> {
+        let doc = Document::default();
+        self.create_from(&doc).map(|id| (id, doc))
+    }
+    pub fn create_from(&mut self, doc: &Document) -> Result<String> { self.put_new(None, |s, _| s.create_from(doc)) }
     pub fn size_of(&self, id: &str, doc: &Document) -> u64 { self.on(id, |s| s.size_of(id, doc)).unwrap_or(0) }
     pub fn list_trash(&mut self) -> Vec<TrashEntry> {
         let mut sh = self.0.borrow_mut();
@@ -615,7 +645,7 @@ impl SharedStore {
     pub fn save_version_now(&self, id: &str) -> Result<bool> { self.on_res(id, |s| s.save_version_now(id)) }
     pub fn convert(&mut self, id: &str, markdown: bool) -> Result<()> { self.on_res(id, |s| s.convert(id, markdown)) }
     pub fn touch(&mut self, id: &str) -> Option<Meta> { self.on(id, |s| s.touch(id)).flatten().map(|m| self.as_row(id, m)) }
-    pub fn create_folder(&mut self, title: &str, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_folder(title, parent)) }
+    pub fn create_folder(&mut self, title: &str, parent: Option<&str>) -> Result<String> { self.put_new(parent, |s, parent| s.create_folder(title, parent)) }
     /// `Store::folder_at` in `parent`'s top-level folder; `parent` itself for an empty path.
     pub fn folder_at(&mut self, parent: Option<&str>, path: &[&str]) -> Result<Option<String>> {
         let here = parent.map(str::to_string);
@@ -700,11 +730,6 @@ impl SharedStore {
     }
     /// `tree_writer` for top-level folder `key`.
     pub fn top_writer(&self, key: &str) -> Option<Store> { self.follow(); self.0.borrow_mut().tops.store(key).map(|s| s.tree_writer()) }
-    pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<Meta> {
-        self.same_top(id, parent)?;
-        let parent = self.real_parent(parent);
-        self.on_res(id, |s| s.set_parent(id, parent)).map(|m| self.as_row(id, m))
-    }
     /// A drop in the tree, inside one top-level folder.
     pub fn move_in_tree(&mut self, id: &str, parent: Option<&str>, before: Option<&str>) -> Result<()> {
         self.same_top(id, parent)?;
@@ -738,15 +763,15 @@ impl SharedStore {
     }
     pub fn is_markdown(&self, id: &str) -> bool { self.on(id, |s| s.is_markdown(id)).unwrap_or(false) }
     pub fn kind(&self, id: &str) -> crate::doc_kind::DocKind { self.on(id, |s| s.kind(id)).unwrap_or_default() }
-    pub fn create_markdown(&mut self, doc: &Document, front: &str) -> Result<String> { self.put(None, |s, _| s.create_markdown(doc, front)) }
-    pub fn create_markdown_in(&mut self, doc: &Document, front: &str, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_markdown_in(doc, front, parent)) }
-    pub fn create_from_in(&mut self, doc: &Document, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_from_in(doc, parent)) }
+    pub fn create_markdown(&mut self, doc: &Document, front: &str) -> Result<String> { self.put_new(None, |s, _| s.create_markdown(doc, front)) }
+    pub fn create_markdown_in(&mut self, doc: &Document, front: &str, parent: Option<&str>) -> Result<String> { self.put_new(parent, |s, parent| s.create_markdown_in(doc, front, parent)) }
+    pub fn create_from_in(&mut self, doc: &Document, parent: Option<&str>) -> Result<String> { self.put_new(parent, |s, parent| s.create_from_in(doc, parent)) }
     /// A child page of document `id` (#357): `id` becomes its folder's 正文, in its own top-level folder.
-    pub fn create_child(&mut self, id: &str, doc: &Document) -> Result<String> { self.on_res(id, |s| s.create_child(id, doc)) }
+    pub fn create_child(&mut self, id: &str, doc: &Document) -> Result<String> { self.put_new(Some(id), |s, _| s.create_child(id, doc)) }
     /// A top-level folder's own row is a folder, never a 正文: it takes no child page this way.
     pub fn can_have_children(&self, id: &str) -> bool { top_of_row(id).is_none() && self.on(id, |s| s.can_have_children(id)).unwrap_or(false) }
     /// 从模板新建: template `id` copied into `parent` (both in one top-level folder), filled at `now`.
-    pub fn from_template(&mut self, id: &str, parent: Option<&str>, now: u64, zh: bool) -> Result<String> { self.put(parent, |s, parent| s.from_template(id, parent, now, zh)) }
+    pub fn from_template(&mut self, id: &str, parent: Option<&str>, now: u64, zh: bool) -> Result<String> { self.put_new(parent, |s, parent| s.from_template(id, parent, now, zh)) }
     /// The templates of the top-level folder a new entry in `parent` goes to, and that folder's key.
     pub fn templates_for(&self, parent: Option<&str>) -> (Option<String>, Vec<String>) {
         let key = match parent.and_then(top_of_row) { Some(k) => Some(k.to_string()), None => match parent { Some(p) => self.top_of(p), None => self.active_top() } };
@@ -757,11 +782,11 @@ impl SharedStore {
     pub fn templates_folder(&self, parent: Option<&str>, make: Option<&str>) -> Result<Option<String>> { self.put(parent, |s, _| s.templates_folder(make)) }
     /// 存为模板: `id` copied into its own top-level folder's templates folder.
     pub fn save_as_template(&mut self, id: &str, folder_name: &str) -> Result<String> { self.on_res(id, |s| s.save_as_template(id, folder_name)) }
-    pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> { self.put(parent, |s, parent| s.create_board_in(title, board, parent)) }
+    pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> { self.put_new(parent, |s, parent| s.create_board_in(title, board, parent)) }
     /// The 数据表 calls: unsupported in the web build unless the agent panel's server reads table files (`table::sqlite::available`).
     pub fn create_table_in(&mut self, title: &str, base: &fdl_core::table::Base, parent: Option<&str>) -> Result<String> {
         anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");
-        self.put(parent, |s, parent| s.create_table_in(title, base, parent))
+        self.put_new(parent, |s, parent| s.create_table_in(title, base, parent))
     }
     pub fn copy_table_version(&mut self, src: &str, name: &str, title: &str) -> Result<String> {
         anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");

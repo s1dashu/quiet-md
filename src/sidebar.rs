@@ -58,9 +58,6 @@ pub(crate) const SECTION_TOP: f32 = 6.;
 /// 我的文档's heading is a row like the others: a `ROW_H` wash, `ROW_GAP` above the first row.
 pub(crate) const LIBRARY_H: f32 = SECTION_TOP + ROW_H + ROW_GAP;
 
-/// 批量操作 caps at 50 pages.
-pub(crate) const BATCH_LIMIT: usize = 50;
-
 /// The footer row: like a row of the list (same pill, glyph and label columns) under
 /// the footer line, so the bottom corner mirrors the top.
 pub(crate) fn footer_row(id: &'static str, glyph: &'static str, label: &'static str) -> crate::design::focus::Focusable {

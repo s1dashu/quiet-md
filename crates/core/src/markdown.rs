@@ -1437,18 +1437,44 @@ const INTERNAL_FOLDERS: [&str; 5] = [".obsidian", ".trash", ".git", ".quiet", ".
 /// `vault` by name. `hidden`: go into the dot-folders the first pass skips,
 /// an app's own ones aside. A file whose own name starts with `.` is not a
 /// picture anyone wrote, in either pass.
-fn walk_names(vault: &Path, hidden: bool) -> Names {
+fn walk_names(vault: &Path, hidden: bool) -> Names { scan_names(vault, hidden).0 }
+
+/// Clicked bare links need every candidate, not the shortest or a minute-old index.
+/// An incomplete walk cannot establish that a match is unique.
+pub fn link_files(name: &str, vault: &Path, wiki: bool) -> Option<Vec<PathBuf>> {
+    let mut keys = vec![];
+    if !wiki || Path::new(name).extension().is_some() { keys.push(name.to_lowercase()); }
+    if wiki {
+        keys.push(format!("{name}.md").to_lowercase());
+        keys.push(format!("{}.md", crate::library_paths::file_name_for(name)).to_lowercase());
+    }
+    for hidden in [false, true] {
+        let (names, complete) = scan_names(vault, hidden);
+        if !complete { return None }
+        let mut paths: Vec<_> = keys.iter().filter_map(|k| names.get(k)).flatten().cloned().collect();
+        if !paths.is_empty() {
+            paths.sort();
+            paths.dedup();
+            return Some(paths)
+        }
+    }
+    Some(vec![])
+}
+
+fn scan_names(vault: &Path, hidden: bool) -> (Names, bool) {
     // `inside`: this folder sits below a hidden one, so what it holds is that
     // folder's content and is walked whatever its own name.
     let (mut out, mut stack, mut seen) = (Names::new(), vec![(vault.to_path_buf(), false)], 0);
+    let mut complete = true;
     while let Some((d, inside)) = stack.pop() {
-        let Ok(rd) = crate::vfs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
+        let Ok(rd) = crate::vfs::read_dir(&d) else { complete = false; continue };
+        for e in rd {
+            let Ok(e) = e else { complete = false; continue };
             seen += 1;
-            if seen > 50_000 { return out; }
+            if seen > 50_000 { return (out, false); }
             let name = e.file_name().to_string_lossy().into_owned();
             let dotted = name.starts_with('.');
-            let Ok(kind) = e.file_type() else { continue };
+            let Ok(kind) = e.file_type() else { complete = false; continue };
             if kind.fs_is_dir() {
                 let enter = inside || if dotted { hidden && !INTERNAL_FOLDERS.contains(&name.to_ascii_lowercase().as_str()) } else { !hidden };
                 if enter { stack.push((e.path(), inside || dotted)); }
@@ -1457,7 +1483,89 @@ fn walk_names(vault: &Path, hidden: bool) -> Names {
             }
         }
     }
-    out
+    (out, complete)
+}
+
+// Explicit breaks (a trailing backslash or an inline <br>) carry their
+// own line structure. Don't reinterpret them while inferring text groups.
+fn group_line(b: &Block, span: (usize, usize)) -> bool {
+    b.kind == BlockKind::Text && !b.text.is_empty() && span.1 == span.0 + 1
+        && !b.text.text.contains('\n') && !b.text.text.ends_with('\\')
+}
+
+/// A blank between two runs of consecutive text lines separates the groups (#676).
+/// Give it its own editable row and source line. Ordinary single-paragraph spacing,
+/// lists, code, and gaps containing invisible link definitions stay as they were.
+fn file_blocks(body: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
+    let (blocks, spans) = crate::paste::markdown_to_blocks_with_lines(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    if blocks.len() < 4 || spans.len() != blocks.len() { return (blocks, spans) }
+    let words = |i: usize| group_line(&blocks[i], spans[i]);
+    let pair = |i: usize| spans[i].1 == spans[i + 1].0 && words(i) && words(i + 1);
+    let mut gaps = (2..blocks.len() - 1).filter(|&i| spans[i - 1].1 < spans[i].0 && pair(i - 2) && pair(i)).peekable();
+    if gaps.peek().is_none() { return (blocks, spans) }
+    let norm = body.contains('\r').then(|| body.replace("\r\n", "\n").replace('\r', "\n"));
+    let lines: Vec<_> = norm.as_deref().unwrap_or(body).split('\n').collect();
+    let mut extra = vec![0; blocks.len()];
+    for i in gaps {
+        // Obsidian saves an extra separator when adjacent text would
+        // otherwise become a pipe table. It isn't an editable blank row.
+        if crate::paste::pipe_table(&[lines[spans[i - 1].0], lines[spans[i].0]]).is_some() { continue }
+        let gap = &lines[spans[i - 1].1..spans[i].0];
+        // A huge whitespace run must not allocate one Block per byte. The
+        // unrepresented part stays in the original gap on disk.
+        if gap.iter().all(|l| l.trim().is_empty()) { extra[i] = gap.len().min(8); }
+    }
+    let mut out = Vec::with_capacity(blocks.len());
+    let mut ranges = Vec::with_capacity(blocks.len());
+    for ((b, span), n) in blocks.into_iter().zip(spans).zip(extra) {
+        for line in span.0 - n..span.0 {
+            out.push(Block::text(""));
+            ranges.push((line, line + 1));
+        }
+        out.push(b);
+        ranges.push(span);
+    }
+    (out, ranges)
+}
+
+/// Where a big Markdown file can be read in two parts (the first to show at once, the rest
+/// parsed meanwhile), at least `min` bytes in: the start of a `#` heading after a blank line,
+/// outside code fences, `$$` blocks and HTML, past the front matter. None where the file has link
+/// or footnote definitions (they reach back to links before them) or no such place: read whole.
+/// The parts are checked against the whole file once it is parsed (`Editor::take_rest`).
+pub fn split_point(text: &str, min: usize) -> Option<usize> {
+    let front = text.len() - front_matter(text.trim_start_matches('\u{feff}')).1.len();
+    // (`html`: in an HTML block, which this reader keeps whole across blank lines until its closing tag)
+    let (mut at, mut fence, mut math, mut blank, mut html, mut closed, mut found) = (0usize, None::<(u8, usize)>, false, true, false, false, None);
+    for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let l = line.trim_end_matches(['\n', '\r']);
+        let t = l.trim_start_matches(' ');
+        let indent = l.len() - t.len();
+        // a definition anywhere: the whole file at once
+        if indent <= 3 && t.starts_with('[') && t.contains("]:") { return None }
+        if found.is_some() { continue }
+        if let Some((c, n)) = fence {
+            let run = t.bytes().take_while(|b| *b == c).count();
+            if run >= n && t[run..].trim().is_empty() { fence = None }
+            blank = false;
+            continue
+        }
+        let run = |c: u8| t.bytes().take_while(|b| *b == c).count();
+        let (bt, tl) = (run(b'`'), run(b'~'));
+        if bt >= 3 || tl >= 3 { fence = Some(if bt >= 3 { (b'`', bt) } else { (b'~', tl) }); blank = false; continue }
+        if t.starts_with("$$") { if !(t.len() > 2 && t.trim_end().ends_with("$$")) { math = !math } blank = false; continue }
+        if math { continue }
+        if t.is_empty() { blank = true; if closed { html = false } continue }
+        if blank && !html && t.starts_with('<') { (html, closed) = (true, false) }
+        if html && t.starts_with("</") { closed = true }
+        if blank && !html && indent == 0 && start >= min.max(front) && t.starts_with('#') && t.trim_start_matches('#').starts_with(' ') && t.len() - t.trim_start_matches('#').len() <= 6 {
+            found = Some(start);
+        }
+        blank = false;
+    }
+    found
 }
 
 /// A Markdown file as a page: `title` is its name (a Markdown file has no
@@ -1467,7 +1575,7 @@ fn walk_names(vault: &Path, hidden: bool) -> Names {
 pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
     let text = text.trim_start_matches('\u{feff}');
     let (front, body) = front_matter(text);
-    let mut blocks = crate::paste::markdown_to_blocks(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    let mut blocks = file_blocks(body).0;
     if let Some(dir) = base {
         resolve_images(&mut blocks, dir);
     }
@@ -1480,6 +1588,53 @@ pub fn parse_file(text: &str, title: &str, base: Option<&Path>) -> Document {
 /// `doc` written back as a Markdown file, after the file's `front` matter.
 pub fn write_file(doc: &Document, front: &str, base: Option<&Path>) -> String {
     write_file_with(doc, front, &Options { in_place: true, base, ..Default::default() }).text
+}
+
+/// In a new file, write groups of short lines with real blank rows (#846).
+/// In an existing file only remove a spacer marker when both runs are already
+/// tight. Never reflow unrelated paragraphs to make an empty row fit.
+fn grouped_lines(body: &str, opts: &Options) -> Option<String> {
+    if !body.contains(BLANK) || opts.attach.is_some_and(|a| !a.lines) { return None }
+    // An existing spacer is the author's spelling. Don't migrate it on an unrelated save.
+    if opts.original.is_some_and(|o| o.lines().any(|l| l.trim() == BLANK)) { return None }
+    let fresh = opts.original.is_none_or(|o| front_matter(o.trim_start_matches('\u{feff}')).1.trim().is_empty());
+    let (blocks, spans) = crate::paste::markdown_to_blocks_with_lines(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    if blocks.len() < 5 || blocks.len() != spans.len() { return None }
+    let lines: Vec<_> = body.split_inclusive('\n').collect();
+    if lines.iter().any(|l| l.strip_suffix("\r\n").unwrap_or(l).contains('\r')) { return None }
+    let plain = |i: usize| group_line(&blocks[i], spans[i]);
+    let mut remove = vec![false; lines.len()];
+    let mut changed = false;
+    let spacer = |i: usize| blocks[i].kind == BlockKind::Text && blocks[i].text.is_empty() && lines[spans[i].0].trim_end() == BLANK;
+    let mut i = 2;
+    while i + 2 < blocks.len() {
+        if !spacer(i) { i += 1; continue }
+        let start = i;
+        while i < blocks.len() && spacer(i) { i += 1; }
+        if i + 1 >= blocks.len() { break }
+        if ![start - 2, start - 1, i, i + 1].into_iter().all(plain) { continue }
+        if !fresh && (spans[start - 2].1 != spans[start - 1].0 || spans[i].1 != spans[i + 1].0) { continue }
+        let mut a = start - 2;
+        let mut b = i + 1;
+        if fresh {
+            while a > 0 && plain(a - 1) { a -= 1; }
+            while b + 1 < blocks.len() && plain(b + 1) { b += 1; }
+        }
+        for j in a..b {
+            for k in spans[j].1..spans[j + 1].0 {
+                if lines[k].trim().is_empty() { remove[k] = true; }
+            }
+        }
+        for span in &spans[start..i] { remove[span.0] = true; }
+        changed = true;
+    }
+    if !changed { return None }
+    let mut out = String::with_capacity(body.len());
+    for (line, strip) in lines.into_iter().zip(remove) {
+        if !strip { out.push_str(line); }
+        else if let Some(rest) = line.strip_prefix(BLANK) { out.push_str(rest); }
+    }
+    Some(out)
 }
 
 /// `write_file` with the copies to make beside a 本机文件 (`Export::files`,
@@ -1512,6 +1667,7 @@ pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
             .unwrap_or_else(|| if reads_as(&canonical, &canonical, &opts) { canonical } else { preserve(original, &pieces, &opts, false, true) }),
         None => canonical,
     };
+    let body = grouped_lines(&body, &opts).filter(|s| reads_as(s, &joined(&pieces), &opts)).unwrap_or(body);
     let body = if front.is_empty() { not_front_matter(body) } else { body };
     // (front matter whose closing `---` ends the file has no line break after it to start the body on)
     let text = if body.trim().is_empty() { front.to_string() } else if front.is_empty() || front.ends_with('\n') { format!("{front}{body}") } else { format!("{front}\n{body}") };
@@ -1549,7 +1705,7 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool, leas
 /// the lines an edited item's children were written in, dedented (`nested_kept`).
 fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, least: bool) -> String {
     let norm = norm.to_string();
-    let (mut blocks, mut spans) = crate::paste::markdown_to_blocks_with_lines(&norm, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    let (mut blocks, mut spans) = file_blocks(&norm);
     if blocks.len() != spans.len() { return joined(pieces); }
     // A fence left open runs to the end of the file, past its last line break into the nothing after
     // it: its lines end with the file's (which its ending below gives again), not with one more.
@@ -1651,6 +1807,9 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
                 out.push_str(words);
                 hold_next = t[words.len()..].to_string();
             }
+            // A group shortened to a single line can no longer carry a real
+            // spacer. The strict retry keeps the row without rewriting the file.
+            Some(k) if strict && p.text == BLANK && lines[old[k].1.0].trim().is_empty() => out.push_str(BLANK),
             Some(k) => out.push_str(&text_of(old[k].1)),
             None => {
                 let was = at[j].map(|k| text_of(old[k].1)).unwrap_or_default();
@@ -1840,7 +1999,7 @@ fn joined(pieces: &[Piece]) -> String {
 
 /// Whether `body` reads back as the blocks that were written as `canonical`.
 fn reads_as(body: &str, canonical: &str, opts: &Options) -> bool {
-    let read = || crate::paste::markdown_to_blocks(body, crate::paste::Off { file: true, alt: true, ..Default::default() });
+    let read = || file_blocks(body).0;
     let mut blocks = match opts.refs { Some(r) => crate::paste::with_refs(r, read), None => read() };
     if let Some(dir) = opts.base { resolve_images(&mut blocks, dir); }
     if let Some(dir) = opts.dir { resolve_present(&mut blocks, dir); }
@@ -1882,14 +2041,33 @@ fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
 fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<String>) -> String {
     let cols = t.rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
     let mut cell = |c: &TableCell| {
-        // Its paragraphs are lines of one (`<br>` between), as read back: written as one, escaped alike.
-        let mut text = RichText::default();
-        for b in c.blocks.iter().filter(|b| !inline(&b.text, files).is_empty()) {
-            if !text.is_empty() { text.push("\n", Marks::default()) }
-            text.append(&b.text);
-        }
+        let s = if c.blocks.iter().any(|b| matches!(b.kind, BlockKind::Todo { .. })) {
+            // A cell with a to-do: a block a line, `<br>` between, a to-do's marked `[ ]` / `[x]`, an
+            // empty line an empty paragraph; each line written alone, as it is read back (a block's
+            // own line breaks start blocks then: Loss::LineBreaks).
+            let mut lines = vec![];
+            for b in &c.blocks {
+                let mut at = 0;
+                for (n, line) in b.text.text.split('\n').enumerate() {
+                    let s = inline(&b.text.slice(at..at + line.len()), files);
+                    at += line.len() + 1;
+                    lines.push(match b.kind {
+                        BlockKind::Todo { done } if n == 0 => format!("{}{}{s}", if done { "[x]" } else { "[ ]" }, if s.is_empty() { "" } else { " " }),
+                        _ => s,
+                    });
+                }
+            }
+            lines.join("<br>").replace('|', "\\|")
+        } else {
+            // Its paragraphs are lines of one (`<br>` between), as read back: written as one, escaped alike.
+            let mut text = RichText::default();
+            for b in c.blocks.iter().filter(|b| !inline(&b.text, files).is_empty()) {
+                if !text.is_empty() { text.push("\n", Marks::default()) }
+                text.append(&b.text);
+            }
+            inline(&text, files).replace('|', "\\|")
+        };
         // A reader drops the spaces around a cell's words: a file holds them (`&#32;`).
-        let s = inline(&text, files).replace('|', "\\|");
         if file { hold_end(hold_lead(s, true)) } else { s }
     };
     let mut row = |r: &Vec<TableCell>| {
@@ -2292,9 +2470,11 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
             BlockKind::Callout { .. } => add(Loss::Callout),
             BlockKind::Grid | BlockKind::Column { .. } => add(Loss::Grid),
             BlockKind::Table(t) => {
+                // (a cell with a to-do keeps its paragraphs and to-dos, a line each)
+                let todo = |c: &TableCell| c.blocks.iter().any(|b| matches!(b.kind, BlockKind::Todo { .. }));
                 let rich = |c: &TableCell| c.colspan > 1 || c.rowspan > 1 || c.bg.is_some() || c.valign.is_some()
-                    || c.blocks.iter().filter(|b| !b.text.text.trim().is_empty() || !matches!(b.kind, BlockKind::Text)).count() > 1
-                    || c.blocks.iter().any(|b| !matches!(b.kind, BlockKind::Text) || !b.children.is_empty());
+                    || !todo(c) && c.blocks.iter().filter(|b| !b.text.text.trim().is_empty() || !matches!(b.kind, BlockKind::Text)).count() > 1
+                    || c.blocks.iter().any(|b| !matches!(b.kind, BlockKind::Text | BlockKind::Todo { .. }) || !b.children.is_empty());
                 if t.header_rows != 1 || t.header_col || t.rows.iter().flatten().any(rich) { add(Loss::Table); }
                 for c in t.rows.iter().flatten() { lost_in(&c.blocks, true, out); }
             }
@@ -3253,6 +3433,29 @@ mod tests {
         let md = write_file(&doc, "", None);
         assert_eq!(md, "| **\\$**<br>$<br>a |\n| --- |\n\n\\$\u{a0}\\![é\\*1.$](#标题)\n");
         assert_eq!(write_file(&parse_file(&md, "", None), "", None), md);
+    }
+
+    /// #793: a cell's to-dos are written `[ ]` / `[x]`, a block a line, and read back as to-dos, so
+    /// a table read as Markdown and written back keeps them; words that look like one stay words.
+    /// A to-do whose first line is empty is `[x]<br>…` (the format fuzzer's seeds 20, 84, 123, 242).
+    #[test]
+    fn a_cells_todos_round_trip() {
+        let doc = crate::docxml::parse("<title></title><table><thead><tr><th><p>Task</p></th><th><p>[ ] words</p></th></tr></thead>\
+            <tbody><tr><td><checkbox done=\"false\">open</checkbox><checkbox done=\"true\">done</checkbox><p>a note</p><p></p></td><td><checkbox done=\"true\"></checkbox></td></tr></tbody></table>").unwrap();
+        assert!(losses(&doc).is_empty(), "{:?}", losses(&doc));
+        let md = write_file(&doc, "", None);
+        assert_eq!(md, "| Task | \\[ \\] words |\n| --- | --- |\n| [ ] open<br>[x] done<br>a note<br> | [x] |\n");
+        let back = parse_file(&md, "", None);
+        let cells = |d: &Document| { let BlockKind::Table(t) = &d.blocks[0].kind else { panic!() }; t.rows.iter().flatten().map(|c| c.blocks.iter().map(|b| (b.kind.clone(), b.text.text.clone())).collect::<Vec<_>>()).collect::<Vec<_>>() };
+        assert_eq!(cells(&back), cells(&doc));
+        assert_eq!(write_file(&back, "", None), md);
+        let mut first_empty = doc.clone();
+        let BlockKind::Table(t) = &mut first_empty.blocks[0].kind else { panic!() };
+        t.rows[1][0].blocks[0].text = RichText::plain("\nnext");
+        let md = write_file(&first_empty, "", None);
+        assert!(md.contains("| [ ]<br>next<br>[x] done"), "{md}");
+        assert_eq!(write_file(&parse_file(&md, "", None), "", None), md);
+        assert!(losses(&first_empty).contains(&Loss::LineBreaks) && !losses(&first_empty).contains(&Loss::Table));
     }
 
     /// Found by the format fuzzer: a `$` before a line break in a table's cell (`$<br>**$**`).
@@ -4340,5 +4543,32 @@ mod html_blocks {
         let once = write_file(&Document { blocks: vec![item], ..Default::default() }, "", None);
         assert!(once.starts_with("1. <img src=\"p.png\"") && once.contains("\n    ```rust\n"), "{once}");
         assert_eq!(write_file(&parse_file(&once, "t", None), "", None), once);
+    }
+}
+
+#[cfg(test)]
+mod split_point_tests {
+    use super::*;
+
+    fn same(a: &[Block], b: &[Block]) -> bool { a.len() <= b.len() && a.iter().zip(b).all(|(x, y)| crate::model::same_but_ids(x, y)) }
+
+    /// A file's first part (`split_point`) reads as the start of the whole file, at a heading
+    /// past `min`, never inside a fence or a `$$` block; with a link definition, nowhere.
+    #[test]
+    fn first_part_reads_as_the_start_of_the_whole() {
+        let chunk = "# Section\n\nSome *text* and a [link](https://x.y).\n\n- a\n- b\n\n  continued\n\n```rust\n# not a heading\n\nfn f() {}\n```\n\n$$\n\n# x\n$$\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<div>\n\n# in html\n</div>\n\n> quote\n> # quoted\n\n";
+        let text = format!("---\ntitle: t\n---\n{}", chunk.repeat(200));
+        for min in [0, 100, 1000, 5000, 20000] {
+            let at = split_point(&text, min).expect("a place to split");
+            assert!(at >= min && text[at..].starts_with("# Section\n"), "{min}: {:?}", &text[at..at + 20]);
+            let (first, whole) = (parse_file(&text[..at], "t", None), parse_file(&text, "t", None));
+            assert!(same(&first.blocks, &whole.blocks), "{min}");
+            assert_eq!(first.props, whole.props);
+        }
+        assert_eq!(split_point(&format!("{text}[ref]: https://x.y\n"), 100), None);
+        assert_eq!(split_point(&format!("[^1]: note\n\n{text}"), 100), None);
+        assert_eq!(split_point(&format!("```\n{}", "\n# in code\n".repeat(50)), 0), None);
+        assert_eq!(split_point(&format!("$$\n{}", "\n# in math\n".repeat(50)), 0), None);
+        assert_eq!(split_point(&text, text.len()), None);
     }
 }

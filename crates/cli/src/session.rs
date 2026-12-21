@@ -834,12 +834,15 @@ impl Session {
         let kind = arg(a, "kind");
         let grep = arg(a, "grep").map(str::to_lowercase);
         let done = a.get("done").and_then(Value::as_bool);
-        let list: Vec<Value> = blocks::items(doc).iter()
+        // (a table's cells' blocks after it, by its ref and their cell)
+        let all = blocks::items(doc);
+        let list: Vec<Value> = all.iter()
             .filter(|it| within.as_ref().is_none_or(|w| it.path.starts_with(w)))
-            .filter(|it| kind.is_none_or(|k| { let n = blocks::kind_name(&it.block.kind); n == k || (k == "heading" && n.starts_with('h') && n.len() == 2) }))
-            .filter(|it| grep.as_ref().is_none_or(|g| blocks::text_of(it.block).to_lowercase().contains(g)))
-            .filter(|it| done.is_none_or(|want| matches!(it.block.kind, BlockKind::Todo { done } if done == want)))
-            .map(blocks::block_json).collect();
+            .flat_map(|it| std::iter::once((it.block, blocks::block_json(it))).chain(blocks::cell_blocks(it).into_iter().map(|(b, d, r, c)| (b, blocks::cell_json(it, b, d, r, c)))))
+            .filter(|(b, _)| kind.is_none_or(|k| { let n = blocks::kind_name(&b.kind); n == k || (k == "heading" && n.starts_with('h') && n.len() == 2) }))
+            .filter(|(b, _)| grep.as_ref().is_none_or(|g| blocks::text_of(b).to_lowercase().contains(g)))
+            .filter(|(b, _)| done.is_none_or(|want| matches!(b.kind, BlockKind::Todo { done } if done == want)))
+            .map(|(_, v)| v).collect();
         Ok(json!({ "path": self.docs[i].path, "rev": self.docs[i].rev, "blocks": list }))
     }
 

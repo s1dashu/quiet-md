@@ -9,7 +9,7 @@ Secrets (signing identities, notary and API keys, the minisign key's password, O
 | Platform | Package | Built where |
 |---|---|---|
 | macOS arm64, x86_64 | `quiet-md-<v>-macos-<arch>.dmg` (download) and `.zip` (in-app update only) | the maintainer's Mac, `scripts/release.sh` |
-| Windows x64 | `quiet-md-<v>-windows-x64-setup.exe` (Inno Setup, `packaging/windows/quiet-md.iss`) | a Windows machine (cross-compiling stalls on `ring`) |
+| Windows x64 | `quiet-md-<v>-windows-x64-setup.exe` (Inno Setup, `packaging/windows/quiet-md.iss`) and `-portable.zip` | a Windows machine (cross-compiling stalls on `ring`) |
 | Linux x86_64 | AppImage, its `.zsync`, `.deb` | CI (`gh run download <run> -n linux-x86_64-packages`) |
 | Android arm64 | `quiet-md-<v>-android-arm64.apk` (download only, no update manifest) | `packaging/android/apk.sh` |
 | Arch Linux | `quiet-md-bin-<v>-1-x86_64.pkg.tar.zst` | CI, `.github/workflows/aur.yml`, after the GitHub release is out |
@@ -82,7 +82,7 @@ gh release upload v<v> <file> …        # one at a time when there are many; ch
 ```
 
 - A short sha gets a 422.
-- Attachments: the six packages (two DMGs, two zips, the Windows exe, the AppImage), each with its `.sha256` and `.minisig`, `SHA256SUMS` and `SHA256SUMS.minisig`, and the AppImage's `.zsync` (#741; its name must match the AppImage's).
+- Attachments: the eight packages (two DMGs, two zips, the Windows installer and portable zip, the AppImage, the `.deb`), each with its `.sha256` and `.minisig`, `SHA256SUMS` (all eight) and `SHA256SUMS.minisig`, and the AppImage's `.zsync` (#741; its name must match the AppImage's). Publishing the release adds the Arch package (step 9).
 - Sign with `minisign -S -s <key> -m <file> -x <file>.minisig -t <file name>`; the key's password comes from the keychain.
 
 An agent stops here and reports the draft (notes, attachments, test results, anything blocked) unless the maintainer has said to publish.

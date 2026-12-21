@@ -176,6 +176,8 @@ Gracias a todas las personas que han ayudado a construir Quiet. Los issues son b
 
 ## Novedades recientes
 
+- **0.2.15** (21 dic): una imagen copiada sola se pega como imagen en otras aplicaciones, también fotos grandes e imágenes de la web; las cuentas atrás con aviso envían una notificación del sistema al terminar; un salto de línea en una celda ya no se superpone; chino en el texto de las pizarras en Windows; vuelve la animación al pasar sobre las tarjetas de carpetas.
+- **0.2.14** (20 dic): vista previa de archivos .html; inserta otra página y edítala ahí mismo; copiar formato; las imágenes junto a su página, en una carpeta «nombre.assets»; varios cursores; subida de imágenes con PicGo; escribir sigue siendo rápido en páginas de un millón de caracteres; PDF e impresión en Linux; la sincronización pasa del cifrado de extremo a extremo a la autenticación por cuenta, sin afectar a las versiones anteriores.
 - **0.2.13** (18 dic): bloquea documentos y carpetas; escribir es casi el doble de rápido y los paquetes ocupan un tercio menos; las carpetas se exportan como zip; la sincronización ya no pierde un cambio sin avisar; con la búsqueda de actualizaciones desactivada, Quiet no se conecta a internet (#771); `quiet window` y `quiet render`.
 - **0.2.12** (14 dic): una línea [TOC] muestra el índice; marca por dónde lees y vuelve a abrir donde lo dejaste; el texto de derecha a izquierda se ve bien; sumas, cursor suave y números de página opcionales.
 - **0.2.11** (13 dic): abrir una pizarra ya no cierra Quiet en macOS 26 y 27; recordatorios en Windows y Linux; corrector ortográfico desactivado por defecto; las actualizaciones reinician en un instante; también se pueden fijar carpetas.

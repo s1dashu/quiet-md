@@ -25,6 +25,7 @@ impl Workspace {
             Confirm::Space(a) => a.run(cx),
             Confirm::HistoryOff => self.set_keeps_history(false, window, cx),
             Confirm::RunFile(path) => self.run_file(&path, cx),
+            Confirm::ChooseLink { .. } => {}
             Confirm::OpenApp { url, scheme, always } => self.allow_app_link(&url, &scheme, always, cx),
             Confirm::ClearHistory(..) => self.clear_history(cx),
             Confirm::Rollback(v) => crate::update::rollback(v, cx),
@@ -338,6 +339,30 @@ impl Workspace {
                 crate::l10n::tr("选择其他位置…", "Choose Another Location…"),
                 false,
             ),
+            Confirm::ChooseLink { vault, paths, .. } => {
+                let rows = paths.iter().enumerate().map(|(i, path)| {
+                    let label = path.strip_prefix(vault).unwrap_or(path).to_string_lossy().into_owned();
+                    crate::design::focus::focusable(div().id(("link-file", i)).w_full().px(px(10.)).py(px(8.)).rounded(px(6.)).cursor_control()
+                        .hover(|s| s.bg(crate::design::color::muted())).child(crate::design::ui_text::ui_para(label)), 6.)
+                        .on_click(cx.listener(move |w, _, window, cx| {
+                            if let Some(Confirm::ChooseLink { paths, anchor, how, .. }) = w.confirm.take() {
+                                if let Some(path) = paths.get(i) { w.open_local_path(path, &anchor, how, window, cx); }
+                                cx.notify();
+                            }
+                        }))
+                });
+                let dialog = Dialog::alert("choose-link")
+                    .key_context("Confirm")
+                    .map(|d| crate::design::focus::trap(d, &self.confirm_focus))
+                    .on_action(cx.listener(|w, _: &ConfirmCancel, _, cx| w.dismiss_confirm(cx)))
+                    .on_action(cx.listener(|_, _: &ConfirmOk, window, cx| if crate::design::focus::on_button(window) { cx.propagate() }))
+                    .title(crate::l10n::tr("选择要打开的文件", "Choose a file to open"))
+                    .child(div().id("link-files").max_h(px((f32::from(window.viewport_size().height) * 0.5).min(360.))).overflow_y_scroll().children(rows))
+                    .footer(div().flex().justify_end().child(Button::outline("confirm-cancel").autofocus().label(crate::l10n::text("取消"))
+                        .on_click(cx.listener(|w, _, _, cx| w.dismiss_confirm(cx)))));
+                return Some(deferred(crate::design::scrim().id("confirm-mask").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(dialog)).with_priority(crate::design::layer::DIALOG).into_any_element())
+            }
             Confirm::RunFile(path) => (
                 crate::localized_format!("运行「{}」？", "Run “{}”?", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 format!("{}\n{}", crate::l10n::tr("这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。",

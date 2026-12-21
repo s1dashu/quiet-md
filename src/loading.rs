@@ -2,7 +2,8 @@
 //! 2 s for 15,000 notes without the parse cache), so it runs off the main
 //! thread and hands everything back at once. The window waits up to `WAIT`
 //! for it before its first frame, so a small or already-read library opens
-//! as it always did; past that, sidebar and the page hold still until
+//! as it always did (one of more than `LISTED_IN_WAIT` pages, which can't be
+//! listed in that time, doesn't wait); past that, sidebar and the page hold still until
 //! `SHOW_AFTER`, then skeleton rows and a drifting light
 //! show with how far it got, and fade out over what was found.
 //!
@@ -28,6 +29,10 @@ use web_time::Instant;
 /// How long the window waits for the listing before its first frame.
 #[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub const WAIT: Duration = Duration::from_millis(150);
+/// More pages than this can't be listed within `WAIT` (about 28 a millisecond on an M1, parse
+/// cache warm): the window doesn't wait for a listing it would give up on anyway.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
+pub const LISTED_IN_WAIT: usize = 3000;
 /// Nothing moves for a listing done sooner than this.
 pub const SHOW_AFTER: Duration = Duration::from_millis(300);
 const FADE_IN: Duration = Duration::from_millis(220);

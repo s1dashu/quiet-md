@@ -506,10 +506,22 @@ pub fn gap_for(pref: &str, gap: f32, body: f32) -> f32 {
         p => p.parse::<f32>().ok().filter(|n| (GAP_MIN..=GAP_MAX).contains(n)).map_or(gap, f32::round),
     }
 }
-pub fn set_spacing(line: &str, gap: &str) {
+static FIRST_INDENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn first_line_indent() -> bool { FIRST_INDENT.load(Ordering::Relaxed) }
+
+/// A display-only indent, never on top of whitespace supplied by the author.
+pub fn indent_body(b: &crate::model::Block) -> bool {
+    first_line_indent() && matches!(b.kind, crate::model::BlockKind::Text)
+        && matches!(b.align, crate::model::Align::Left | crate::model::Align::Justify)
+        && !b.text.text.starts_with(char::is_whitespace) && !b.is_toc()
+        && !crate::bidi::has_rtl(b.text.text.split('\n').next().unwrap_or_default())
+}
+
+pub fn set_spacing(line: &str, gap: &str, indent: bool) {
     let l = line_factor(line).unwrap_or(0.).to_bits();
     let (mode, abs) = match gap.trim() { "compact" => (1, 0.), "loose" => (2, 0.), p => match p.parse::<f32>().ok().filter(|n| (GAP_MIN..=GAP_MAX).contains(n)) { Some(n) => (3, n.round()), None => (0, 0.) } };
-    let changed = (LINE.swap(l, Ordering::Relaxed) != l) | (GAP_MODE.swap(mode, Ordering::Relaxed) != mode) | (GAP_ABS.swap(abs.to_bits(), Ordering::Relaxed) != abs.to_bits());
+    let changed = (FIRST_INDENT.swap(indent, Ordering::Relaxed) != indent) | (LINE.swap(l, Ordering::Relaxed) != l) | (GAP_MODE.swap(mode, Ordering::Relaxed) != mode) | (GAP_ABS.swap(abs.to_bits(), Ordering::Relaxed) != abs.to_bits());
     if changed { touch(); }
 }
 /// The body's line height at body size `size`, where the theme's (already at that size) is `theme`.

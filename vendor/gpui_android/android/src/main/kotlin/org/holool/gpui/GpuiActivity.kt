@@ -7,7 +7,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.view.HapticFeedbackConstants
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.fonts.Font
 import android.net.Uri
 import android.os.FileObserver
 import android.provider.DocumentsContract
@@ -141,6 +146,61 @@ open class GpuiActivity : Activity(), Choreographer.FrameCallback {
     override fun onConfigurationChanged(config:Configuration){super.onConfigurationChanged(config);if(started){GpuiNative.appearance(isNight());GpuiNative.resize(view.width.coerceAtLeast(1),view.height.coerceAtLeast(1),resources.displayMetrics.density)};wake()}
     open fun languageTag():String=resources.configuration.locales[0].toLanguageTag()
     fun fontScale():Float=resources.configuration.fontScale
+    // quiet.md: COLRv1 emoji rasterizer for glyphs swash cannot draw (Android 15+ removed NotoColorEmojiLegacy.ttf, #702).
+    // Returns [left, top_above_baseline, width, height, ...unpremultiplied ARGB pixels].
+    private val emojiFonts = HashMap<String, Font?>()
+    @Synchronized fun rasterizeColorGlyph(path: String, faceIndex: Int, glyphId: Int, sizePx: Float): IntArray? {
+        if (Build.VERSION.SDK_INT < 31 || sizePx <= 0f || glyphId <= 0) return null
+        return runCatching {
+            val key = "$path#$faceIndex"
+            val font = if (emojiFonts.containsKey(key)) emojiFonts[key] else runCatching { Font.Builder(File(path)).setTtcIndex(faceIndex).build() }.getOrNull().also { emojiFonts[key] = it }
+            if (font == null) return null
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = sizePx; color = 0xFF000000.toInt() }
+            val rect = RectF()
+            val advance = font.getGlyphBounds(glyphId, paint, rect)
+            if (rect.isEmpty) {
+                val fm = paint.fontMetrics
+                rect.set(0f, fm.ascent, advance.coerceAtLeast(sizePx), fm.descent)
+            }
+            val left = kotlin.math.floor(rect.left.toDouble()).toInt() - 1
+            val top = kotlin.math.floor(rect.top.toDouble()).toInt() - 1
+            val right = kotlin.math.ceil(rect.right.toDouble()).toInt() + 1
+            val bottom = kotlin.math.ceil(rect.bottom.toDouble()).toInt() + 1
+            val w = right - left
+            val h = bottom - top
+            if (w !in 1..1024 || h !in 1..1024) return null
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                Canvas(bmp).drawGlyphs(intArrayOf(glyphId), 0, floatArrayOf(-left.toFloat(), -top.toFloat()), 0, 1, font, paint)
+                val pixels = IntArray(w * h)
+                bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+                var minX = w; var minY = h; var maxX = -1; var maxY = -1
+                for (y in 0 until h) {
+                    val row = y * w
+                    for (x in 0 until w) {
+                        if ((pixels[row + x] ushr 24) != 0) {
+                            if (x < minX) minX = x; if (x > maxX) maxX = x
+                            if (y < minY) minY = y; if (y > maxY) maxY = y
+                        }
+                    }
+                }
+                if (maxX < minX || maxY < minY) return null
+                val tw = maxX - minX + 1
+                val th = maxY - minY + 1
+                val out = IntArray(4 + tw * th)
+                out[0] = left + minX
+                out[1] = -(top + minY)
+                out[2] = tw
+                out[3] = th
+                for (y in 0 until th) {
+                    System.arraycopy(pixels, (minY + y) * w + minX, out, 4 + y * tw, tw)
+                }
+                out
+            } finally {
+                bmp.recycle()
+            }
+        }.getOrNull()
+    }
     fun systemBars(light:Boolean){ui.post{WindowInsetsControllerCompat(window,view).run{isAppearanceLightStatusBars=light;isAppearanceLightNavigationBars=light}}}
     fun haptic(kind:Int){ui.post{view.performHapticFeedback(when(kind){0->HapticFeedbackConstants.KEYBOARD_TAP;1->HapticFeedbackConstants.LONG_PRESS;2->if(Build.VERSION.SDK_INT>=34)HapticFeedbackConstants.SEGMENT_TICK else HapticFeedbackConstants.CLOCK_TICK;else->if(Build.VERSION.SDK_INT>=30)HapticFeedbackConstants.REJECT else HapticFeedbackConstants.LONG_PRESS})}}
     internal fun refreshInput(){

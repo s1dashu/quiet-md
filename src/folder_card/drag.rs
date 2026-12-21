@@ -102,7 +102,7 @@ impl FolderCards {
     /// `lit`: the keyboard's cursor item (`page_keys`).
     pub(crate) fn motion(&self, id: &str, child: AnyElement, lit: bool) -> AnyElement {
         let target = self.offset(id);
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         let mut motions = self.motion.borrow_mut();
         let (spring, last) = motions.entry(id.to_string()).or_insert((Spring::new([0., 0.]), now));
         spring.target = target;
@@ -244,7 +244,7 @@ impl FolderCards {
     /// One frame of the carried paper's flight toward the pointer (drawn toward the folder under
     /// it, `folder`'s bounds), or back home: (still moving, on its way back, its rect, its id, a chip).
     pub(crate) fn fly(&mut self, folder: Option<Bounds<Pixels>>) -> Option<(bool, bool, [f32; 4], String, bool)> {
-        let now = Instant::now();
+        let now = crate::design::motion::now();
         let d = self.drag.as_mut().filter(|d| d.started)?;
         let dt = d.last.map_or(1. / 120., |t| now.duration_since(t).as_secs_f32().min(0.032));
         d.last = Some(now);
@@ -266,7 +266,7 @@ impl FolderCards {
 
     /// The time since the last frame of the flight, for the edge scroll.
     pub(crate) fn frame_dt(&self) -> f32 {
-        self.drag.as_ref().and_then(|d| d.last).map_or(1. / 120., |t| Instant::now().duration_since(t).as_secs_f32().min(0.032))
+        self.drag.as_ref().and_then(|d| d.last).map_or(1. / 120., |t| crate::design::motion::now().duration_since(t).as_secs_f32().min(0.032))
     }
 }
 

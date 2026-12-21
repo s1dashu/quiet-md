@@ -36,7 +36,7 @@ fn inline_object(rng: &mut Rng) -> Inline {
         0 => InlineKind::Equation(rng.pick(&["E=mc^2", "a<b & c", "\\frac{1}{2}", ""]).to_string()),
         1 => InlineKind::Button(InlineButton { text: words(rng, 2), action: *rng.pick(&[ButtonAction::OpenLink, ButtonAction::DuplicatePage, ButtonAction::FollowPage]),
             src: "https://x.cn/?a=1&b".into(), color: "light-blue".into() }),
-        2 => InlineKind::Reminder(InlineReminder { expire: 1_761_200_000_000, notify: 1_761_199_700_000, should_notify: rng.chance(50), whole_day: rng.chance(50) }),
+        2 => InlineKind::Reminder(InlineReminder { expire: 1_761_200_000_000, notify: 1_761_199_700_000, should_notify: rng.chance(50), whole_day: rng.chance(50), countdown: false }),
         3 => InlineKind::DocLink(InlineDocLink { id: "doc-1".into(), title: words(rng, 2) }),
         4 => InlineKind::File(FileBlock { src_kind: "path".into(), src: "附件/b c&d.pdf".into(), name: "b c&d.pdf".into(), view: FileView::Card }),
         _ => InlineKind::Footnote(rng.pick(&["1", "note", "注"]).to_string()),

@@ -254,8 +254,9 @@ impl Editor {
                             .tip(e.name, None)
                             .child(e.char)
                             .when(searching, |d| {
-                                d.on_hover(cx.listener(move |ed, hovered: &bool, _, cx| {
-                                    if *hovered && let Some(Menu::Emoji { selected, .. }) = &mut ed.menu {
+                                // a move, not `on_hover`: the tooltip takes the element's one hover listener
+                                d.on_mouse_move(cx.listener(move |ed, _: &MouseMoveEvent, _, cx| {
+                                    if let Some(Menu::Emoji { selected, .. }) = &mut ed.menu && *selected != i {
                                         *selected = i;
                                         cx.notify();
                                     }

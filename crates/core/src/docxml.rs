@@ -927,7 +927,7 @@ fn reminder_of(e: &Element) -> Option<InlineReminder> {
             (h, mi) == (23, 59)
         }
     };
-    Some(InlineReminder { expire, notify, should_notify: e.attr("should-notify") != Some("false"), whole_day })
+    Some(InlineReminder { expire, notify, should_notify: e.attr("should-notify") != Some("false"), whole_day, countdown: false })
 }
 
 /// What an export can show for an element we keep verbatim: its text

@@ -555,6 +555,8 @@ impl Editor {
         self.cd.last.remove(&id);
         self.close_countdown(window, cx);
         self.changed_preserving_viewport(window, cx);
+        // Its end may come before the notifications' next look (up to a minute away, #791).
+        crate::reminders::look_again(cx);
     }
 
     fn cd_open_drop(&mut self, drop: Drop, cx: &mut Context<Self>) {

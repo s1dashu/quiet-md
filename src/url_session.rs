@@ -74,6 +74,12 @@ impl NsHttp {
 
 impl fdl_core::remote::Http for NsHttp {
     fn send(&self, req: fdl_core::remote::Request) -> fdl_core::remote::Result<fdl_core::remote::Response> {
+        self.send_before(req, None)
+    }
+}
+
+impl NsHttp {
+    pub(crate) fn send_before(&self, req: fdl_core::remote::Request, until: Option<web_time::Instant>) -> fdl_core::remote::Result<fdl_core::remote::Response> {
         use fdl_core::remote::{Error, Response};
         use objc2_foundation::{NSData, NSMutableURLRequest};
         let t = web_time::Instant::now();
@@ -109,10 +115,16 @@ impl fdl_core::remote::Http for NsHttp {
             // SAFETY: the handler only reads what it is given and sends on a channel, on the session's queue.
             let task = unsafe { self.session.dataTaskWithRequest_completionHandler(&r, &done) };
             task.resume();
+            if let Some(until) = until {
+                return rx.recv_timeout(until.saturating_duration_since(web_time::Instant::now())).unwrap_or_else(|_| {
+                    task.cancel();
+                    Err(Error::Other("image request timed out".into()))
+                });
+            }
             rx.recv().unwrap_or_else(|_| Err(Error::Other("the request ended without an answer".into())))
         });
         // `QUIET_CLOUD_TRACE=1`: each request and how long it took, as on the desktop.
-        if std::env::var_os("QUIET_CLOUD_TRACE").is_some() {
+        if until.is_none() && std::env::var_os("QUIET_CLOUD_TRACE").is_some() {
             let what = match &r { Ok(x) => x.status.to_string(), Err(e) => e.to_string() };
             eprintln!("[cloud] {method} {} {what} {} ms", path.split_once("://").map_or("", |(_, p)| p.find('/').map_or("", |i| &p[i..])), t.elapsed().as_millis());
         }

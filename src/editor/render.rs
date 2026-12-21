@@ -848,6 +848,7 @@ impl R<'_> {
         let (lh, size, weight) = (spec.line_height, spec.size, spec.weight);
         let align = if b.align == Align::Justify && (env.cell || matches!(b.kind, BlockKind::Heading { .. })) { Align::Left } else { b.align };
         let mut el = self.text_el(b.id, &b.text, spec, align, placeholder);
+        el.spec.first_line_indent = !env.cell && !env.quote && !env.in_callout && env.depth == 0 && self.ed.source_index.is_none() && crate::themes::indent_body(b);
         // A doc whose only block is empty shows the "first-line placeholder"
         // instead: #8f959e (measured) and 2px in from the content edge.
         if matches!(b.kind, BlockKind::Text) && self.only_empty_block(b) {
@@ -1018,6 +1019,7 @@ impl R<'_> {
             strike_all: false,
             wrap,
             letter_spacing: 0.,
+            first_line_indent: false,
             dim_marks: false,
             link_underline: false,
             doc_font: true,
@@ -1368,12 +1370,12 @@ impl R<'_> {
         // 放大查看 (#614): the viewer the images open in, to zoom and pan; in the
         // diagram's top right on hover, as a picture's toolbar shows.
         let g = SharedString::from(format!("code-{}", id.0));
-        let expand = shown.clone().map(|d| {
+        let button = |name: &'static str, right: f32| {
             div()
-                .id(("diagram-expand", id.0))
+                .id((name, id.0))
                 .absolute()
                 .top(px(if below { 12. } else { top }))
-                .right(px(side))
+                .right(px(right))
                 .size(px(28.))
                 .rounded(px(6.))
                 .bg(Theme::bg_body())
@@ -1384,8 +1386,32 @@ impl R<'_> {
                 .justify_center()
                 .cursor_pointer()
                 .opacity(0.)
-                .group_hover(g, |s| s.opacity(1.))
+                .group_hover(g.clone(), |s| s.opacity(1.))
                 .hover(|s| s.bg(Theme::fill_hover()))
+        };
+        let copy = shown.clone().map(|d| {
+            button("diagram-copy", side + 32.)
+                .tip_above(crate::l10n::text("复制"), None)
+                .child(icon("copy", 16., Theme::icon()))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    let (diagram, renderer) = (d.clone(), cx.svg_renderer());
+                    let png = cx.background_executor().spawn(async move { diagram.png(renderer) });
+                    cx.spawn(async move |editor, cx| {
+                        let image = png.await;
+                        let _ = editor.update(cx, |e, cx| {
+                            let Some(image) = image else { return e.toast(crate::l10n::text("无法读取这张图片"), cx) };
+                            match crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+                                Some(f) => *f = crate::clipboard::FakeClipboard { images: vec![image], ..Default::default() },
+                                None => cx.write_to_clipboard(ClipboardItem::new_image(&image)),
+                            }
+                            e.toast_kind(crate::editor_ui::ToastKind::Success, crate::l10n::text("已复制图片"), cx);
+                        });
+                    }).detach();
+                }))
+        });
+        let expand = shown.clone().map(|d| {
+            button("diagram-expand", side)
                 .tip_above(crate::l10n::tr("放大查看", "View larger"), None)
                 .child(icon("maximize", 16., Theme::icon()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
@@ -1410,6 +1436,7 @@ impl R<'_> {
                 .items_center()
                 .gap(px(8.))
                 .children(pic)
+                .children(copy)
                 .children(expand)
                 .children(note.map(|n| {
                     div().w_full().font_family(theme::MONO_FONT).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(n)
@@ -1755,9 +1782,15 @@ impl Editor {
         self.spell_kick(cx);
         let a = self.item_opacity(ix);
         let top = self.tables.row_top.clone();
-        let padded = div().w_full().pl(px(self.layout.ml)).pr(px(self.layout.mr)).when(a < 1., |d| d.opacity(a))
+        // The column is `content` wide, not what the margins leave of the row: the margins come
+        // from the pane's width as last drawn, so while the window is resized every other frame's
+        // column was narrower by the step, and a paragraph that only just fits wrapped differently
+        // in it, its second line flickering. A page narrower than the pane now keeps its width and
+        // lags a frame behind by its centring alone (a pane's share of a resize is not known
+        // before it is laid out: a split takes part of it).
+        let padded = div().w_full().when(a < 1., |d| d.opacity(a))
             .when(matches!(self.items.get(ix), Some(Item::Block { .. })), |d| d.child(canvas(move |b, _, _| top.set(Some(b.top())), |_, _, _, _| {}).absolute().top_0().left_0()))
-            .child(content);
+            .child(div().ml(px(self.layout.ml)).w(px(self.layout.content)).child(content));
         match cover {
             // The cover spans the whole pane, above the padded header.
             Some(c) => div().w_full().child(c).child(padded).into_any_element(),
@@ -2209,13 +2242,14 @@ impl Editor {
         let flash = self.render_flash_overlay(cx);
         let origin = self.content_origin.clone();
         let pane0 = self.pane_size();
-        let link_rects = self.pointer_rects();
+        let links = entity.clone();
         let (drawn, pages) = (self.cm.drawn.clone(), self.list.clone());
         let root_canvas = canvas(
-            move |b, window, _| {
+            move |b, window, cx| {
                 origin.set(b.origin);
                 drawn.set(pages.scroll_px_offset_for_scrollbar().y.as_f32());
-                link_rects.into_iter().map(|r| window.insert_hitbox(r, HitboxBehavior::Normal)).collect::<Vec<_>>()
+                // Only now have the page's text elements filled this frame's layout cache (#818).
+                links.read(cx).pointer_rects().into_iter().map(|r| window.insert_hitbox(r, HitboxBehavior::Normal)).collect::<Vec<_>>()
             },
             move |bounds, link_hitboxes, window, cx| {
                 if takes_text {
@@ -2228,7 +2262,7 @@ impl Editor {
                 const PINCH_STEP: f32 = 0.08;
                 let e = entity.clone();
                 window.on_mouse_event(move |ev: &PinchEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture || !bounds.contains(&ev.position) { return }
+                    if phase != DispatchPhase::Capture || !bounds.contains(&ev.position) || e.read(cx).viewer_open() { return }
                     cx.stop_propagation();
                     e.update(cx, |ed, cx| ed.zoom_gesture(ev.delta / PINCH_STEP, window, cx));
                 });
@@ -2432,7 +2466,16 @@ impl Editor {
                     ed.touch_up(ev, window, cx)
                 }),
             );
+        // Give AXSelectedText only the focused selection, never the whole note (#845).
+        let selection = if window.is_a11y_active() && focused && active {
+            self.accessible_selection()
+        } else { None };
         self.register_actions(root, cx)
+            .id("editor-document")
+            .role(accesskit::Role::MultilineTextInput)
+            .a11y_synthetic_children(move |tree| {
+                if let Some(text) = selection { expose_selection(tree, text); }
+            })
             .child(
                 div()
                     .id("editor-page")
@@ -2474,6 +2517,28 @@ impl Editor {
             .children(lightbox)
             .children(board)
             .child(root_canvas)
+    }
+}
+
+fn expose_selection(tree: &mut gpui::A11ySubtreeBuilder, text: String) {
+    use accesskit::{Node, Role, TextPosition, TextSelection};
+    use unicode_segmentation::UnicodeSegmentation;
+    if text.is_empty() { return }
+    let node = tree.synthetic_node_id("selection");
+    let mut run = Node::new(Role::TextRun);
+    let mut lengths = Vec::new();
+    for g in text.graphemes(true) {
+        if let Ok(len) = u8::try_from(g.len()) { lengths.push(len); }
+        else { lengths.extend(g.chars().map(|c| c.len_utf8() as u8)); }
+    }
+    let count = lengths.len();
+    run.set_character_lengths(lengths);
+    run.set_value(text);
+    if tree.push_child(node, run) {
+        tree.parent_node().set_text_selection(TextSelection {
+            anchor: TextPosition { node, character_index: 0 },
+            focus: TextPosition { node, character_index: count },
+        });
     }
 }
 
@@ -2525,6 +2590,8 @@ impl Editor {
             if editing == Some(o) { self.tables.caption_open = Some((o, true)) } else if seen { self.tables.caption_open = None }
         }
         let el = self.render_editor(window, cx).into_any_element();
+        // tools/perf: the first document drawn, and the first with the caret in it (ready to type)
+        if fdl_core::perf::on() { fdl_core::perf::first("editor.drawn"); if self.focus.is_focused(window) { fdl_core::perf::first("editor.typeable") } }
         crate::devtools::RENDER_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         el
     }
@@ -2812,6 +2879,7 @@ fn text_block_feishu(&self, b: &Block, env: Env, cx: &mut Context<Editor>) -> An
         let (lh, size, weight) = (spec.line_height, spec.size, spec.weight);
         let align = if b.align == Align::Justify && (env.cell || matches!(b.kind, BlockKind::Heading { .. })) { Align::Left } else { b.align };
         let mut el = self.text_el(b.id, &b.text, spec, align, placeholder);
+        el.spec.first_line_indent = !env.cell && !env.quote && !env.in_callout && env.depth == 0 && self.ed.source_index.is_none() && crate::themes::indent_body(b);
         // A doc whose only block is empty shows the "first-line placeholder"
         // instead: #8f959e (measured) and 2px in from the content edge.
         if matches!(b.kind, BlockKind::Text) && self.only_empty_block(b) {
@@ -2961,6 +3029,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             strike_all: false,
             wrap,
             letter_spacing: 0.,
+            first_line_indent: false,
             dim_marks: false,
             link_underline: false,
             doc_font: true,
@@ -3428,5 +3497,40 @@ mod splice_tests {
             }
         }
         assert!(spliced > 200, "only {spliced} edits spliced");
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use crate::editor::view::Editor;
+    use crate::model::*;
+    use gpui::{px, size, AppContext, TestAppContext};
+
+    /// While the window is resized a point at a time, a paragraph in a page narrower than the pane
+    /// keeps the page's width in every frame drawn, the first one after each step included: its rows
+    /// break where they did, so none of them flickers (user report, 2026-12-21: a paragraph's second
+    /// line flickered while the window was dragged wider or narrower; the column took its margins from
+    /// the pane as last drawn, a frame late, and was the step narrower or wider in every frame a step drew first).
+    #[gpui::test]
+    fn a_page_keeps_its_width_in_every_frame_while_the_window_is_resized(cx: &mut TestAppContext) {
+        let p = Block::new(BlockKind::Text, RichText::plain("你也可以把值设置为 space-between，把元素排列好之后的剩余空间拿出来，平均分配到元素之间，所以元素之间间隔相等。"));
+        let id = p.id;
+        let doc = Document { title: RichText::plain("flex"), blocks: vec![p], ..Default::default() };
+        let (editor, mut vcx) = crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| Editor::new(doc, 0, None, window, cx)));
+        vcx.simulate_resize(size(px(1300.), px(900.)));
+        vcx.run_until_parked();
+        let drawn = |vcx: &mut gpui::VisualTestContext| vcx.update(|_, cx| { let e = editor.read(cx); (e.cache.borrow().get(&id).map(|l| (f32::from(l.bounds.size.width), f32::from(l.bounds.left()))), e.content_width()) });
+        let (p, page) = drawn(&mut vcx);
+        assert_eq!(p.map(|p| p.0), Some(page), "the paragraph is the page's width");
+        assert!(page < 1000., "a page narrower than the pane: {page}");
+        for step in (1..=40).map(|i| if i <= 20 { 1300. - i as f32 } else { 1280. + (i - 20) as f32 * 1.5 }) {
+            vcx.simulate_resize(size(px(step), px(900.)));
+            vcx.update(|window, cx| { window.refresh(); let a = window.draw(cx); a.clear(cx); });
+            assert_eq!(drawn(&mut vcx).0.map(|p| p.0), Some(page), "the first frame at a window {step} wide");
+            vcx.run_until_parked();
+            vcx.update(|window, cx| { window.refresh(); let a = window.draw(cx); a.clear(cx); });
+            let left = drawn(&mut vcx).0.map_or(0., |p| p.1);
+            assert!((left - (step - page) / 2.).abs() <= 0.5, "centred in a window {step} wide: {left}");
+        }
     }
 }

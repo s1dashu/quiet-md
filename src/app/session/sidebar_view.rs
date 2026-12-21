@@ -11,9 +11,24 @@ use crate::sidebar_tree::footer::{Foot, FootAct, HeadAct, OnFoot, OnHead, foot, 
 use crate::sidebar_tree::row_menu::OnBatch;
 use gpui::{prelude::FluentBuilder, *};
 use std::rc::Rc;
-use crate::sidebar::{BATCH_LIMIT, Check, DOC_ROW_H, GROUP_GAP, INDENT, ROW_GAP, ROW_ICON, ROW_ITEMS, ROW_DIVIDERS, ROW_R, SB_X, SECTION_TOP, checkbox, row_menu_height};
+use crate::sidebar::{Check, DOC_ROW_H, GROUP_GAP, INDENT, ROW_GAP, ROW_ICON, ROW_ITEMS, ROW_DIVIDERS, ROW_R, SB_X, SECTION_TOP, checkbox, row_menu_height};
 
 impl Workspace {
+    /// Estimate the open menu the same way for the pointer, the keyboard and both ⋯ buttons.
+    pub(crate) fn row_menu_h(&self, id: &str) -> f32 {
+        let in_folder = self.entries.iter().any(|e| e.id == id && e.meta.parent.is_some());
+        let paths = if cfg!(any(target_family = "wasm", mobile)) { 0 } else { 2 };
+        row_menu_height(ROW_ITEMS + paths + usize::from(self.takes_children(id)) + usize::from(in_folder), ROW_DIVIDERS)
+    }
+
+    pub(crate) fn row_menu_at(&self, id: String, at: Point<Pixels>, batch: bool, window: &Window) -> RowMenu {
+        crate::design::menu::set_viewport(window);
+        // A context menu hangs from a point, with the same gap on whichever side fits.
+        let h = if batch { row_menu_height(6, 0) } else { self.row_menu_h(&id) };
+        let (pos, corner) = crate::design::hang(Bounds::new(at, size(px(0.), px(0.))), crate::design::Align::Start, Some(h));
+        RowMenu { id, pos, corner, sub: false, batch, from: None }
+    }
+
     pub(crate) fn render_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lit = self.tree_ring(window, cx);
         self.sidebar.update(cx, |s, _| s.lit = lit);
@@ -103,7 +118,13 @@ impl Workspace {
             .child(header)
             .child(nav)
             .child(fixed)
-            .child(self.sidebar_drop_zone(div().id("doc-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sidebar.read(cx).list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.sidebar.read(cx).list_scroll, 0.)), cx))
+            .child(self.sidebar_drop_zone(div().id("doc-list")
+                .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
+                    if w.rename.is_none() && !window.default_prevented() && !w.drawer(window) {
+                        w.batch.update(cx, |b, _| b.tree_focus = true);
+                        window.focus(&w.focus, cx);
+                    }
+                })).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sidebar.read(cx).list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.sidebar.read(cx).list_scroll, 0.)), cx))
             // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
             .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
             .child(foot)
@@ -144,14 +165,13 @@ impl Workspace {
     fn sidebar_section(&self, idx: usize, title: impl AsRef<str>, cx: &mut Context<Self>) -> Div {
         let folded = self.sidebar.read(cx).folded[idx];
         // the tree's rows, in its order: a folder's 正文 is its row, a 本机文件 is not in it
-        let scope: Option<Vec<String>> = self.batch.read(cx).on().then(|| crate::tree::Tree::new(&self.entries).rows(|_| true).into_iter().filter(|(e, _)| self.in_batch_scope(&e.id, cx)).take(BATCH_LIMIT).map(|(e, _)| e.id.clone()).collect());
-        let n = self.batch.read(cx).len();
-        let all = scope.as_ref().is_some_and(|s| n > 0 && n >= s.len());
-        let checked = scope.is_some().then_some((n, all));
+        let batch = idx == 1 && self.batch.read(cx).on();
+        let all = batch && self.sidebar_all_checked(cx);
+        let checked = batch.then(|| (self.batch.read(cx).len(), all));
         let ws = cx.entity().downgrade();
-        let to: OnHead = Rc::new(move |a, _, cx| { let _ = ws.update(cx, |w, cx| match a {
+        let to: OnHead = Rc::new(move |a, window, cx| { let _ = ws.update(cx, |w, cx| match a {
             HeadAct::Fold => { w.sidebar.update(cx, |s, _| s.folded[idx] = !s.folded[idx]); cx.notify(); }
-            HeadAct::All => { let ids = if all { vec![] } else { scope.clone().unwrap_or_default() }; w.batch.update(cx, |b, _| b.ids = Some(ids)); cx.notify(); }
+            HeadAct::All => { let ids = if all { vec![] } else { w.sidebar_scope(cx) }; window.focus(&w.focus, cx); w.batch.update(cx, |b, _| { b.tree_focus = true; b.select(ids); }); cx.notify(); }
             HeadAct::Exit => { w.batch.update(cx, |b, _| b.ids = None); w.row_menu = None; cx.notify(); }
         }); });
         section(idx, title, folded, checked, &to)
@@ -169,11 +189,16 @@ impl Workspace {
             .cursor_default()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
                     if w.rename.as_ref().is_some_and(|r| r.id == id) {
                         return;
                     }
                     w.row_menu = None;
+                    if in_lib && w.in_batch_scope(&id, cx) { w.sidebar.update(cx, |s, _| s.cursor = Some(id.clone())); }
+                    if in_lib && !w.drawer(window) {
+                        w.batch.update(cx, |b, _| b.tree_focus = true);
+                        window.focus(&w.focus, cx);
+                    }
                     // In 批量操作 a click checks the row; Shift-click enters it.
                     // A checked row pressed in 批量操作 is dragged with the other checked ones (手动排序);
                     // let go where it was, it is unchecked (`sidebar_click`).
@@ -200,10 +225,12 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(move |w, ev: &MouseDownEvent, window, cx| {
                     let batch = in_lib && w.batch.read(cx).on();
+                    if batch && !w.in_batch_scope(&id2, cx) { return }
+                    if in_lib { w.sidebar.update(cx, |s, _| s.cursor = Some(id2.clone())); }
                     if batch && !w.batch.read(cx).has(&id2) && !w.toggle_check(&id2, cx) {
                         return;
                     }
-                    w.row_menu = Some(RowMenu { id: id2.clone(), pos: crate::design::menu::at_pointer(ev.position), corner: Anchor::TopLeft, sub: false, batch, from: None });
+                    w.row_menu = Some(w.row_menu_at(id2.clone(), ev.position, batch, window));
                     // the keys go to the sidebar: ⌘Z after what the menu does undoes that, not the page's typing
                     window.focus(&w.focus, cx);
                     cx.notify();
@@ -240,8 +267,8 @@ impl Workspace {
                     if open { w.row_menu = None; cx.notify(); return; }
                     // Hung from the measured button, never the pointer; above it when there's no room below.
                     let Some(b) = lookup.borrow().get(&slot2).copied() else { return };
-                    let in_folder = w.entries.iter().any(|e| e.id == id && e.meta.parent.is_some());
-                    let menu_h = row_menu_height(ROW_ITEMS + 1 + usize::from(w.takes_children(&id)) + usize::from(in_folder), ROW_DIVIDERS);
+                    crate::design::menu::set_viewport(window);
+                    let menu_h = w.row_menu_h(&id);
                     let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
                     w.row_menu = Some(RowMenu { id: id.clone(), pos, corner, sub: false, batch: false, from: Some(from.clone()) });
                     window.focus(&w.focus, cx);
@@ -249,10 +276,11 @@ impl Workspace {
                 }),
             )
             // ↩ or Space on the focused button: the same menu, the keys in it (`Popover::keyboard`)
-            .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, _, cx| {
+            .on_click(crate::design::focus::keyboard_click(cx.listener(move |w, _, window, cx| {
                 if open { w.row_menu = None; cx.notify(); return; }
                 let Some(b) = klookup.borrow().get(&kslot).copied() else { return };
-                let menu_h = row_menu_height(ROW_ITEMS + 1 + usize::from(w.takes_children(&kid)), ROW_DIVIDERS);
+                crate::design::menu::set_viewport(window);
+                let menu_h = w.row_menu_h(&kid);
                 let (pos, corner) = crate::design::hang(b, crate::design::Align::Start, Some(menu_h));
                 w.row_menu = Some(RowMenu { id: kid.clone(), pos, corner, sub: false, batch: false, from: Some(kfrom.clone()) });
                 cx.notify();
@@ -402,10 +430,8 @@ impl Workspace {
         } else { title };
         let renaming = self.rename.as_ref().is_some_and(|r| r.id == e.id);
         // 批量操作: 我的文档 rows get a checkbox and lose "…"; checked rows are tinted.
-        let batch = self.batch.read(cx).ids.clone().filter(|_| key == "doc" && self.in_batch_scope(&e.id, cx));
-        let batch = batch.as_ref();
-        let checked = batch.is_some_and(|b| b.contains(&e.id));
-        let blocked = batch.is_some_and(|b| !checked && b.len() >= BATCH_LIMIT);
+        let batch = self.batch.read(cx).ids.as_ref().filter(|_| key == "doc" && self.batch.read(cx).accepts(e)).map(|b| b.contains(&e.id));
+        let checked = batch.unwrap_or(false);
         // Touch: a long press lifts a 我的文档 row, as a press and a move does with the mouse.
         let hold = (key == "doc" && batch.is_none() && !renaming).then(|| self.sidebar_row_hold(&e.id, cx));
         // Touch: pulled left, the row gives up its right end to 置顶 / 删除 (glyphs alone), its icon
@@ -439,8 +465,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(blocked, |d| d.tip(crate::l10n::text("无法选中，选择的页面数已到达上限"), None))
-                        .child(checkbox(if checked { Check::On } else { Check::Off }, blocked)),
+                        .child(checkbox(if checked { Check::On } else { Check::Off }, false)),
                 )
             })
             .when(!heading, |d| d.child({

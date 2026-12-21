@@ -500,6 +500,58 @@ impl WrappedLine {
         Ok(())
     }
 
+    /// quiet.md: in the prepaint, the glyphs [`Self::paint`] will paint at `origin`: those the
+    /// atlas lacks are rasterized together, on several threads, before the paint.
+    pub fn want_glyphs(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        align: TextAlign,
+        bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+    ) {
+        let align = self.rtl_align(align);
+        let align_width = match bounds {
+            Some(bounds) => Some(bounds.size.width),
+            None => self.layout.wrap_width,
+        };
+        want_line_glyphs(
+            origin,
+            &self.layout.unwrapped_layout,
+            line_height,
+            align,
+            align_width,
+            &self.decoration_runs,
+            &self.wrap_boundaries,
+            &[],
+            window,
+        );
+    }
+
+    /// quiet.md: [`Self::want_glyphs`] for [`Self::paint_rows`].
+    pub fn want_glyphs_rows(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        row_tops: &[Pixels],
+        align: TextAlign,
+        bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+    ) {
+        let align_width = bounds.map(|b| b.size.width).or(self.layout.wrap_width);
+        want_line_glyphs(
+            origin,
+            &self.layout.unwrapped_layout,
+            line_height,
+            align,
+            align_width,
+            &self.decoration_runs,
+            &self.wrap_boundaries,
+            row_tops,
+            window,
+        );
+    }
+
     /// quiet.md: paint this line with explicit row tops (relative to
     /// `origin`), for rows of different heights (inline formulas, buttons).
     pub fn paint_rows(
@@ -866,6 +918,77 @@ fn paint_line(
 
         Ok(())
     })
+}
+
+/// quiet.md: the glyphs `paint_line` paints, placed and coloured as it does them, handed to
+/// `Window::want_glyph` instead (underlines and the rest aside: they move no glyph).
+fn want_line_glyphs(
+    origin: Point<Pixels>,
+    layout: &LineLayout,
+    line_height: Pixels,
+    align: TextAlign,
+    align_width: Option<Pixels>,
+    decoration_runs: &[DecorationRun],
+    wrap_boundaries: &[WrapBoundary],
+    row_tops: &[Pixels],
+    window: &mut Window,
+) {
+    let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
+    let baseline_offset = point(px(0.), padding_top + layout.ascent);
+    let all_decoration_runs = decoration_runs;
+    let mut decoration_runs = decoration_runs.iter();
+    let mut wraps = wrap_boundaries.iter().peekable();
+    let (mut run_end, mut run_start) = (0, 0);
+    let mut color = black();
+    let text_system = window.text_system().clone();
+    let content_mask = window.content_mask();
+    let mut glyph_origin = point(
+        aligned_origin_x(origin, align_width.unwrap_or(layout.width), px(0.0), &align, layout, wraps.peek()),
+        origin.y + row_tops.first().copied().unwrap_or_default(),
+    );
+    let mut anchor_x = glyph_origin.x;
+    let mut anchor_position = px(0.);
+    let mut row_ix = 0;
+    for (run_ix, run) in layout.runs.iter().enumerate() {
+        let max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
+        for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+            glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
+            if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                wraps.next();
+                glyph_origin.x = aligned_origin_x(origin, align_width.unwrap_or(layout.width), glyph.position.x, &align, layout, wraps.peek());
+                glyph_origin.y += row_step(row_tops, row_ix, line_height);
+                row_ix += 1;
+                anchor_x = glyph_origin.x;
+                anchor_position = glyph.position.x;
+            }
+            if glyph.index < run_start {
+                decoration_runs = all_decoration_runs.iter();
+                run_end = 0;
+            }
+            if glyph.index >= run_end {
+                let mut style_run = decoration_runs.next();
+                while let Some(run) = style_run {
+                    if glyph.index < run_end + (run.len as usize) {
+                        break;
+                    }
+                    run_end += run.len as usize;
+                    style_run = decoration_runs.next();
+                }
+                if let Some(style_run) = style_run {
+                    run_start = run_end;
+                    run_end += style_run.len as usize;
+                    color = style_run.color;
+                } else {
+                    run_end = layout.len;
+                }
+            }
+            let max_glyph_bounds = Bounds { origin: glyph_origin, size: max_glyph_size };
+            if !glyph.is_emoji && max_glyph_bounds.intersects(&content_mask.bounds) {
+                let vertical_offset = point(px(0.0), glyph.position.y);
+                window.want_glyph(glyph_origin + baseline_offset + vertical_offset, run.font_id, glyph.id, layout.font_size, color);
+            }
+        }
+    }
 }
 
 /// Painting backgrounds walks every glyph and opens a layer, so callers skip it when there's

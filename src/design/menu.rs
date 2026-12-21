@@ -133,6 +133,7 @@ pub fn set_viewport(window: &Window) {
     INSETS.with(|i| i.set((f32::from(safe.top), f32::from(safe.bottom))));
     VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height - safe.bottom)));
 }
+pub(crate) fn window_room() -> f32 { (f32::from(viewport()) - INSETS.with(|i| i.get()).0 - 2. * EDGE).max(ROW_H_MIN) }
 fn viewport() -> Pixels { px(VIEWPORT.with(|v| v.get())) }
 /// A capped menu still shows a row or two.
 const ROW_H_MIN: f32 = 64.;

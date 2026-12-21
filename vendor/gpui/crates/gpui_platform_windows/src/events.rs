@@ -224,16 +224,12 @@ impl WindowsWindowInner {
     }
 
     fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
-        // Minimizing and restoring both arrive as `WM_SIZE`; the deferred report
-        // reads `IsIconic` at delivery, so one call covers both directions.
-        self.report_visibility();
-
-        // Don't resize the renderer when the window is minimized, but record that it was minimized so
-        // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
+        // Repeated minimize messages must not replace the saved frame callback with None.
         if wparam.0 == SIZE_MINIMIZED as usize {
-            self.state
-                .restore_from_minimized
-                .set(self.state.callbacks.request_frame.take());
+            self.report_visibility();
+            if let Some(frame) = self.state.callbacks.request_frame.take() {
+                self.state.restore_from_minimized.set(Some(frame));
+            }
             return Some(0);
         }
 
@@ -242,32 +238,23 @@ impl WindowsWindowInner {
         let new_size = size(DevicePixels(width), DevicePixels(height));
 
         let scale_factor = self.state.scale_factor.get();
-        let mut should_resize_renderer = false;
-        if let Some(restore_from_minimized) = self.state.restore_from_minimized.take() {
-            self.state
-                .callbacks
-                .request_frame
-                .set(Some(restore_from_minimized));
-        } else {
-            should_resize_renderer = true;
+        if let Some(frame) = self.state.restore_from_minimized.take() {
+            self.state.callbacks.request_frame.set(Some(frame));
+            self.report_visibility();
+        } else if self.state.last_visibility.get() != Some(WindowVisibility::Visible) {
+            // Normal interactive resizing does not change visibility. Show, hide and
+            // cloaking have their own messages, so do not schedule a task per pixel.
+            self.report_visibility();
         }
-
-        self.handle_size_change(new_size, scale_factor, should_resize_renderer);
+        self.handle_size_change(new_size, scale_factor);
         Some(0)
     }
 
-    fn handle_size_change(
-        &self,
-        device_size: Size<DevicePixels>,
-        scale_factor: f32,
-        should_resize_renderer: bool,
-    ) {
+    fn handle_size_change(&self, device_size: Size<DevicePixels>, scale_factor: f32) {
         let new_logical_size = device_size.to_pixels(scale_factor);
-
         self.state.logical_size.set(new_logical_size);
-        if should_resize_renderer {
-            self.state.renderer.borrow_mut().resize(device_size);
-        }
+        // A restore may land on a different monitor. D3D skips unchanged dimensions.
+        self.state.renderer.borrow_mut().resize(device_size);
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(new_logical_size, scale_factor);
             self.state.callbacks.resize.set(Some(callback));
@@ -930,7 +917,7 @@ impl WindowsWindowInner {
                 // SetWindowPos may not send WM_SIZE for maximized windows in some cases,
                 // so we manually update the size to ensure proper rendering
                 let device_size = size(DevicePixels(width), DevicePixels(height));
-                self.handle_size_change(device_size, new_scale_factor, true);
+                self.handle_size_change(device_size, new_scale_factor);
             }
         } else {
             // For non-maximized windows, use the suggested RECT from the system
@@ -1029,26 +1016,12 @@ impl WindowsWindowInner {
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
         // quiet.md: a frameless window (Windows 10) has no resize border outside the client
-        // area: its edges are the frame-wide strips just inside it.
+        // area: its edges are strips just inside it (`frameless_edge`).
         if self.frameless && !self.state.is_maximized() {
             let mut rect = RECT::default();
             unsafe { GetClientRect(handle, &mut rect) }.log_err();
-            let (x, y) = (cursor_point.x, cursor_point.y);
-            let left = x < frame_x;
-            let right = x >= rect.right - frame_x;
-            let top = y < frame_y;
-            let bottom = y >= rect.bottom - frame_y;
-            let edge = match (left, right, top, bottom) {
-                (true, _, true, _) => Some(HTTOPLEFT),
-                (_, true, true, _) => Some(HTTOPRIGHT),
-                (true, _, _, true) => Some(HTBOTTOMLEFT),
-                (_, true, _, true) => Some(HTBOTTOMRIGHT),
-                (true, ..) => Some(HTLEFT),
-                (_, true, ..) => Some(HTRIGHT),
-                (_, _, true, _) => Some(HTTOP),
-                (_, _, _, true) => Some(HTBOTTOM),
-                _ => None,
-            };
+            let thin = frameless_thin_edge(dpi);
+            let edge = frameless_edge(cursor_point.x, cursor_point.y, rect.right, rect.bottom, frame_x, frame_y, thin);
             return edge.map(|edge| edge as _).or(drag_area);
         }
         if self.is_resizable
@@ -1876,6 +1849,32 @@ pub(crate) fn current_modifiers() -> Modifiers {
 pub(crate) fn current_capslock() -> Capslock {
     let on = unsafe { GetKeyState(VK_CAPITAL.0 as i32) & 1 } > 0;
     Capslock { on }
+}
+
+/// quiet.md: how thick a frameless window's right and bottom edges are, in device pixels: 3 points.
+/// The page's scrollbars run flush along them (a 10pt bar, its thumb 1 to 8 in from the edge), and
+/// a frame-wide strip (8pt) lay over the whole bar, so it showed the resize arrow and could not be
+/// dragged (#841). Only the outer few points resize there, as an Electron frameless window's do.
+fn frameless_thin_edge(dpi: u32) -> i32 {
+    ((3 * dpi as i32 + 48) / 96).max(2)
+}
+
+/// quiet.md: the resize edge a point `(x, y)` in a frameless window's `w` × `h` client area is on:
+/// the frame-wide strips along the top and left, the `thin` ones along the right and bottom, where
+/// the scrollbars are; a corner reaches the frame's width along either of its edges.
+fn frameless_edge(x: i32, y: i32, w: i32, h: i32, frame_x: i32, frame_y: i32, thin: i32) -> Option<u32> {
+    let (left, top) = (x < frame_x, y < frame_y);
+    let (right, bottom) = (x >= w - thin, y >= h - thin);
+    let (near_right, near_bottom) = (x >= w - frame_x, y >= h - frame_y);
+    if left && top { Some(HTTOPLEFT) }
+    else if near_right && top || right && y < frame_y * 2 { Some(HTTOPRIGHT) }
+    else if left && near_bottom || bottom && x < frame_x * 2 { Some(HTBOTTOMLEFT) }
+    else if right && near_bottom || bottom && near_right { Some(HTBOTTOMRIGHT) }
+    else if left { Some(HTLEFT) }
+    else if right { Some(HTRIGHT) }
+    else if top { Some(HTTOP) }
+    else if bottom { Some(HTBOTTOM) }
+    else { None }
 }
 
 // there is some additional non-visible space when talking about window

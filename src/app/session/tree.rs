@@ -96,6 +96,11 @@ impl Workspace {
         let Some(id) = id else { return };
         if self.focus_mode.on() { self.leave_focus(window, cx); }
         self.set_sidebar(true, cx);
+        self.reveal_sidebar_row(id, window, cx);
+    }
+
+    /// A confirmed search result also reveals its row, without changing focus mode or opening a hidden sidebar.
+    pub(crate) fn reveal_sidebar_row(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal_in_tree(&id, cx);
         // Two frames: the first lays out the unfolded rows, the second has measured them.
         let this = cx.entity().downgrade();
@@ -134,7 +139,7 @@ impl Workspace {
             return;
         }
         let file_before = self.store.track_file_changes();
-        let made = if plain_folder { self.store.create().and_then(|(id, _)| self.store.set_parent(&id, Some(parent)).map(|_| id)) }
+        let made = if plain_folder { self.store.create_from_in(&crate::model::Document::default(), Some(parent)) }
             else { self.store.create_child(parent, &crate::model::Document::default()) };
         match made {
             Ok(id) => {
@@ -248,7 +253,7 @@ impl Workspace {
         levels.dedup();
         for l in levels { if !self.placed_by_hand(l.as_deref(), cx) { return } }
         let tree = Tree::new(&self.entries);
-        let ids = tree.outermost(&sel);
+        let ids = tree.outermost(&self.batch.read(cx).checked(&self.entries));
         let rows: Vec<(String, Option<String>)> = tree.rows(|_| true).into_iter().map(|(e, _)| (e.id.clone(), e.meta.parent.clone())).collect();
         let mut parents: Vec<Option<String>> = vec![];
         for (id, p) in &rows { if ids.contains(id) && !parents.contains(p) { parents.push(p.clone()); } }

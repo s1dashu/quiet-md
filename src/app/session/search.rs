@@ -23,7 +23,11 @@ impl Workspace {
             }
             SearchAsk::Open { id, how, anchor } => {
                 self.close_search(window, cx);
-                self.open_in(id, *how, window, cx);
+                let opened = self.open_in(id, *how, window, cx);
+                let target = self.note_or(id);
+                if opened || self.opening.as_ref() == Some(&target) || self.downloading.as_ref() == Some(&target) {
+                    self.reveal_sidebar_row(self.row_of(&target), window, cx);
+                }
                 if let Some(ed) = &self.editor {
                     if let Some((term, line, nth)) = anchor && self.current.as_deref() == Some(id.as_str()) {
                         ed.update(cx, |e, cx| e.reveal_body_hit(term, Some((line, *nth)), window, cx));

@@ -193,6 +193,7 @@ impl Run {
         scenario!(self, "search", self.search());
         scenario!(self, "import-markdown-and-folder", self.import());
         scenario!(self, "trash-and-restore", self.trash_restore());
+        scenario!(self, "folder-card-hover", self.folder_hover());
         scenario!(self, "delete-open-folder", self.delete_open_folder());
         scenario!(self, "board-opens", self.board());
         scenario!(self, "update-check-and-signature", self.update());
@@ -387,6 +388,38 @@ impl Run {
         self.until("the restored document", 10, move |w, _, _| w.entries.iter().any(|e| e.id == i) && !w.trash.iter().any(|t| t.id == i)).await?;
         let back = self.file_of(&id)?;
         if !std::fs::read_to_string(&back).is_ok_and(|s| s.contains("importedfilemarker")) { return Err(format!("{} not restored", back.display())) }
+        Ok(())
+    }
+
+    /// A folder card under the pointer rises on its springs at the default 设置 › 动效 (克制):
+    /// caught on its way up, then at the top, never put there at once (0.2.14 did, 83553f55).
+    /// The frames are drawn here, ~120 a second, as the display link would.
+    async fn folder_hover(&mut self) -> Step {
+        if crate::reduce_motion::on() { return Ok(()) }
+        let p = self.carry.folder.clone();
+        let sub = self.ws(move |w, _, _| w.entries.iter().find(|e| e.meta.folder.as_deref() == Some("子目录 Sub") && e.meta.parent.as_deref() == Some(&p)).map(|e| e.id.clone()))?.ok_or("no 子目录 Sub")?;
+        let p = self.carry.folder.clone();
+        self.ws(move |w, window, cx| { w.folder_page.update(cx, |f, _| f.grid = true); w.open_folder(&p, window, cx) })?;
+        let s = sub.clone();
+        self.until("the sub-folder's card", 10, move |w, _, cx| w.view == View::Folder && w.folder_page.read(cx).folders.bounds.borrow().contains_key(&s)).await?;
+        self.settle().await?;
+        let s = sub.clone();
+        let at = self.ws(move |w, _, cx| w.folder_page.read(cx).folders.bounds.borrow().get(&s).map(|b| b.center()))?.ok_or("no card")?;
+        let pointer = |position| PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() });
+        self.any.update(&mut self.cx, |_, window, cx| { window.dispatch_event(pointer(at), cx); }).map_err(|e| e.to_string())?;
+        let mut rise = vec![];
+        let end = Instant::now() + Duration::from_millis(700);
+        while Instant::now() < end {
+            self.any.update(&mut self.cx, |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); }).map_err(|e| e.to_string())?;
+            let s = sub.clone();
+            rise.push(self.ws(move |w, _, cx| w.folder_page.read(cx).folders.fx.get(&s).map_or(0., |f| f.open.p))?);
+            self.cx.background_executor().timer(Duration::from_millis(8)).await;
+        }
+        self.any.update(&mut self.cx, |_, window, cx| { window.dispatch_event(pointer(point(px(2.), px(2.))), cx); }).map_err(|e| e.to_string())?;
+        self.settle().await?;
+        let shown = || rise.iter().map(|p| format!("{p:.2}")).collect::<Vec<_>>().join(" ");
+        if !rise.iter().any(|p| *p > 0.05 && *p < 0.95) { return Err(format!("the papers never rose on their way: {}", shown())) }
+        if !rise.last().is_some_and(|p| *p > 0.9) { return Err(format!("the papers never reached the top: {}", shown())) }
         Ok(())
     }
 

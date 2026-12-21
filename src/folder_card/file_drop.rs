@@ -8,7 +8,6 @@ use crate::ui::{icon, ui_text};
 use fdl_core::vfs::PathExt as _;
 use gpui::{prelude::FluentBuilder, *};
 use std::path::PathBuf;
-use web_time::Instant;
 
 impl FolderCards {
     /// Files dragged off the page (over the sidebar): the tray steps back. True when there was one.
@@ -78,7 +77,7 @@ impl FolderCards {
 fn file_drop_layer(d: &mut FileDrop, dragging: bool, place: SharedString, window: &mut Window) -> Option<AnyElement> {
     // The drag went away without a drop here (left the window, or let go elsewhere).
     if !dragging && d.landed.is_none() { d.leaving = true; }
-    let now = Instant::now();
+    let now = crate::design::motion::now();
     let dt = d.last.replace(now).map_or(1. / 120., |t| now.duration_since(t).as_secs_f32().min(0.032));
     let reject = d.importable() == 0;
     // Over a folder card (and after a drop into one) the folder answers; the tray steps back.

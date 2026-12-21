@@ -125,7 +125,7 @@ fn jet_label(whole_day: bool, cur: i64) -> String {
 pub fn default_reminder(now: i64) -> InlineReminder {
     let tod = now - day_start(now);
     let expire = day_start(now) + DAY + tod / SLOT * SLOT;
-    InlineReminder { expire, notify: expire, should_notify: true, whole_day: false }
+    InlineReminder { expire, notify: expire, should_notify: true, whole_day: false, countdown: false }
 }
 
 /// 设置时间 / 提醒 toggled (`handleNotifyChange`): a reminder made timed
@@ -142,7 +142,7 @@ pub fn toggle(r: &InlineReminder, whole_day: bool, should_notify: bool, now: i64
     };
     let expire = day + tod;
     let jet = if changed_day || should_notify != r.should_notify { jet_lags(whole_day, jet)[0].1 } else { jet };
-    InlineReminder { expire, notify: expire + jet, should_notify, whole_day }
+    InlineReminder { expire, notify: expire + jet, should_notify, whole_day, countdown: false }
 }
 
 /// Moves the reminder to local day `day`, keeping its time and 提醒.

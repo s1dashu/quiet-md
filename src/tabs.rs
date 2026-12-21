@@ -587,7 +587,8 @@ mod tests {
             ("app/session/card_drag.rs", 1), ("app/cloud/mod.rs", 1),
             // a phone's page stack going back (‹, the edge swipe, the system's back)
             ("app/nav_history.rs", 1),
-            ("selftest.rs", 1),
+            // the release self-test: a folder hovered, a folder deleted while open
+            ("selftest.rs", 2),
         ];
         fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, usize)>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {

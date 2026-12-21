@@ -556,12 +556,20 @@ pub(super) fn dir(root: &Path) -> PathBuf { root.join(INTERNAL).join(META) }
 /// Every device's files under `root` merged. A file that does not parse is
 /// passed over (a sync's torn copy); this device's own falls back to its
 /// `.bak`, as the index did. A device with a folder is read from it alone.
-pub(super) fn load(root: &Path, me: &str, warnings: &mut Vec<String>) -> Merged {
+pub(super) fn load(root: &Path, me: &str, warnings: &mut Vec<String>) -> Merged { load_shards(root, me, None, warnings) }
+
+/// `load` of item `item` alone, for what one item says (the root folder's look at launch): only
+/// the shard it lives in is read from each device, not the whole library's (a device that
+/// keeps one file is read whole). The other items may be missing; `item` merges as in `load`.
+pub(super) fn load_item(root: &Path, me: &str, item: &str, warnings: &mut Vec<String>) -> Merged { load_shards(root, me, Some(shard_of(item)), warnings) }
+
+fn load_shards(root: &Path, me: &str, only: Option<u8>, warnings: &mut Vec<String>) -> Merged {
     let mut merged = Merged::default();
     let (files, dirs) = listing(root);
     for (rel, p) in files {
         match kind_of(&rel) {
             Kind::Device => {}
+            Kind::Shard(Some(n)) if only.is_some_and(|o| o != n) => {}
             Kind::Shard(_) => read_shard(root, me, &rel, &mut merged, warnings),
             Kind::Whole => {
                 let stem = rel.trim_end_matches(".json").to_string();

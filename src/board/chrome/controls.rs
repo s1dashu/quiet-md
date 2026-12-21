@@ -16,7 +16,7 @@ use crate::board::action::BoardAction;
 use crate::design::{Button, ButtonSize};
 use crate::l10n::tr;
 
-pub(crate) fn footer(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement {
+pub(crate) fn footer(me: &BoardView, bottom: Pixels, cx: &mut Context<BoardView>) -> impl IntoElement {
     let pct = format!("{}%", (me.viewport().zoom * 100.).round() as i64);
     let run = |a: BoardAction| cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| me.run(a.clone(), window, cx));
     let btn = |id: &'static str| Button::ghost(id).sized(ButtonSize::Sm);
@@ -37,15 +37,15 @@ pub(crate) fn footer(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoEl
         .on_click(cx.listener(|me, _, _, cx| { let open = !me.help_open(); me.set_help_open(open, cx) })));
     // `ExitZenModeButton`: bottom right, where help was (`Footer.tsx`)
     let exit_zen = Button::outline("board-exit-zen").sized(ButtonSize::Sm).label(tr("退出禅模式", "Exit zen mode")).on_click(run(BoardAction::ToggleZenMode));
-    div().absolute().left(px(style::PADDING)).right(px(style::PADDING)).bottom(px(style::PADDING)).flex().items_center().gap(px(8.))
+    div().absolute().left(px(style::PADDING)).right(px(style::PADDING)).bottom(px(style::PADDING) + bottom).flex().items_center().gap(px(8.))
         .child(zoom).when(!zen && !view, |d| d.child(undo)).child(div().flex_1()).map(|d| if zen { d.child(div().relative().children(crate::devtools::anchor_probe("board-exit-zen")).child(exit_zen)) } else { d.child(help) })
 }
 
 /// `.scroll-back-to-content`: bottom center, in line with the footer's bars.
-pub(crate) fn scroll_back(cx: &mut Context<BoardView>) -> impl IntoElement {
+pub(crate) fn scroll_back(bottom: Pixels, cx: &mut Context<BoardView>) -> impl IntoElement {
     let b = bar("board-scroll-back-bar").child(Button::ghost("board-scroll-back").sized(ButtonSize::Sm).label(tr("滚动回到内容", "Scroll back to content"))
         .on_click(cx.listener(|me, _, _, cx| me.scroll_back_to_content(cx))));
-    div().absolute().left_0().right_0().bottom(px(style::PADDING)).flex().justify_center().child(b)
+    div().absolute().left_0().right_0().bottom(px(style::PADDING) + bottom).flex().justify_center().child(b)
 }
 
 /// The selection as an agent's context quotes it: each element's kind and id, and its words (a text's, the

@@ -4,18 +4,28 @@
 // Times are milliseconds since the process started (the kernel's exec time), written as
 // lines `qperf <event> t=<ms> ...` to $QPERF_LOG:
 //   order      the first window ordered on screen
-//   commit     a frame handed to the GPU (presentDrawable:)
+//   commit     a frame handed to the GPU (presentDrawable:); work= the main thread's time on it: since it
+//              last woke (a run-loop observer) or since the previous frame, whichever came later
 //   presented  that frame's presentedTime: when it reached the display (Metal's own clock)
 //   thumb      a downscaled copy of that frame, written to $QPERF_DIR (with QPERF_CAPTURE=<max frames>)
-//   probe      an input event sent (QPERF_PROBE=scroll|type), when it was queued and when the
-//              main thread ran it: a busy main thread delays it as it would the user's input.
+//   probe      an input event sent (QPERF_PROBE=scroll|type|keys|drag|hover), when it was queued and when
+//              the main thread ran it: a busy main thread delays it as it would the user's input.
+//   profile    with QPERF_PROFILE=<ms>, QPERF_PROFILE_OUT: the main thread's stacks from exec (profile.py)
+//   tick       a display-link callback on the main thread (GPUI draws a frame in one when something
+//              changed): when it began and how long it took (ms=). A tick that drew is a frame's
+//              main-thread work; ticks that drew nothing are the display link left running.
 // Build: clang -dynamiclib -fobjc-arc -framework Cocoa -framework Metal -framework QuartzCore qperf.m -o qperf.dylib
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <mach/mach_time.h>
+#import <mach/thread_policy.h>
+#import <mach/thread_act.h>
 #import <sys/sysctl.h>
+#import <dlfcn.h>
+#import <pthread.h>
+#import <mach-o/dyld.h>
 #import <fcntl.h>
 #import <unistd.h>
 
@@ -94,10 +104,22 @@ static void hook_display_link(void) {
     }));
 }
 
+static double last_wake, last_commit;
+static id<MTLCommandBuffer> last_main_commit;
+static void watch_main_wakes(void) {
+    CFRunLoopObserverRef o = CFRunLoopObserverCreateWithHandler(NULL, kCFRunLoopAfterWaiting, true, 0, ^(CFRunLoopObserverRef _, CFRunLoopActivity a) {
+        last_wake = mach_s(); });
+    CFRunLoopAddObserver(CFRunLoopGetMain(), o, kCFRunLoopCommonModes);
+}
+
+static char presented_key;
 static void on_present(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
+    objc_setAssociatedObject(drawable, &presented_key, @YES, OBJC_ASSOCIATION_RETAIN);
     long n = ++frames;
     id<MTLTexture> tex = drawable.texture;
-    emit([NSString stringWithFormat:@"qperf commit n=%ld t=%.2f w=%lu h=%lu layer=%p", n, now_rel(), (unsigned long)tex.width, (unsigned long)tex.height, drawable.layer]);
+    double now = mach_s(), work = (now - MAX(last_wake, last_commit)) * 1e3;
+    last_commit = now;
+    emit([NSString stringWithFormat:@"qperf commit n=%ld t=%.2f w=%lu h=%lu layer=%p work=%.3f", n, rel(now), (unsigned long)tex.width, (unsigned long)tex.height, drawable.layer, work]);
     // Drawables a CAMetalDisplayLink hands out report no presentedTime (always 0 here), so the
     // frame's time is when the GPU finished it (`done`), and the display link's target time for it
     // (`target`) when it came from one: it is on the display at the first refresh after both.
@@ -111,6 +133,75 @@ static void on_present(id<MTLCommandBuffer> cb, id<CAMetalDrawable> drawable) {
                    : [NSString stringWithFormat:@"qperf unpresented n=%ld", n]);
     }];
     if (captured < capture_max) { captured++; capture(cb, drawable, n); }
+}
+
+/// A frame presented in a Core Animation transaction (GPUI's first frame of a window, and frames while
+/// it resizes: `draw_in_transaction`) goes by `[drawable present]` after its command buffer was
+/// committed, not by presentDrawable:. Logged as a commit too (no `done`: its time on the display is
+/// the presented handler's). presentDrawable: presents by the same method later: those are skipped.
+static void hook_drawable_present(void) {
+    Class cls = NSClassFromString(@"CAMetalDrawable");
+    SEL sel = @selector(present);
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    if (!m) return;
+    typedef void (*Fn)(id, SEL);
+    Fn orig = (Fn)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^(id<CAMetalDrawable> self) {
+        if ([NSThread isMainThread] && !objc_getAssociatedObject(self, &presented_key)) {
+            objc_setAssociatedObject(self, &presented_key, @YES, OBJC_ASSOCIATION_RETAIN);
+            long n = ++frames;
+            double now = mach_s(), work = (now - MAX(last_wake, last_commit)) * 1e3;
+            last_commit = now;
+            emit([NSString stringWithFormat:@"qperf commit n=%ld t=%.2f w=%lu h=%lu layer=%p work=%.3f tx=1", n, rel(now), (unsigned long)self.texture.width, (unsigned long)self.texture.height, self.layer, work]);
+            [self addPresentedHandler:^(id<MTLDrawable> d) {
+                double p = d.presentedTime;
+                emit(p > 0 ? [NSString stringWithFormat:@"qperf presented n=%ld t=%.2f", n, rel(p)]
+                           : [NSString stringWithFormat:@"qperf unpresented n=%ld", n]);
+            }];
+            if (captured < capture_max) {
+                // read back on a queue of its own once the frame's own command buffer is done
+                static id<MTLCommandQueue> q;
+                if (!q) q = [self.texture.device newCommandQueue];
+                [last_main_commit waitUntilCompleted];
+                id<MTLCommandBuffer> c = [q commandBuffer];
+                captured++; capture(c, self, n);
+                [c commit];
+            }
+        }
+        orig(self, sel);
+    }));
+}
+
+/// GPUI paces frames with an NSView's CADisplayLink (macOS 14+): the target it hands the view is
+/// an object of its own class (`DisplayLinkTarget`), whose callback draws. That callback is timed.
+static NSMutableSet *tick_hooked;
+static void hook_tick_target(id target, SEL sel) {
+    Class cls = object_getClass(target);
+    NSString *key = [NSString stringWithFormat:@"%s %s", class_getName(cls), sel_getName(sel)];
+    if ([tick_hooked containsObject:key]) return;
+    [tick_hooked addObject:key];
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    typedef void (*Fn)(id, SEL, id);
+    Fn orig = (Fn)method_getImplementation(m);
+    class_replaceMethod(cls, sel, imp_implementationWithBlock(^(id self, id link) {
+        double t0 = mach_s();
+        orig(self, sel, link);
+        double t1 = mach_s();
+        emit([NSString stringWithFormat:@"qperf tick t=%.2f ms=%.3f", rel(t0), (t1 - t0) * 1e3]);
+    }), method_getTypeEncoding(m));
+}
+static void hook_ticks(void) {
+    tick_hooked = [NSMutableSet set];
+    SEL sel = NSSelectorFromString(@"displayLinkWithTarget:selector:");
+    Method m = class_getInstanceMethod([NSView class], sel);
+    if (!m) return;
+    typedef id (*Fn)(id, SEL, id, SEL);
+    Fn orig = (Fn)method_getImplementation(m);
+    method_setImplementation(m, imp_implementationWithBlock(^id(id self, id target, SEL s) {
+        hook_tick_target(target, s);
+        return orig(self, sel, target, s);
+    }));
 }
 
 static NSMutableSet *hooked;
@@ -127,6 +218,17 @@ static void hook_command_buffer(Class cls) {
         orig(self, sel, drawable);
     });
     class_replaceMethod(cls, sel, imp, method_getTypeEncoding(m));
+    // The last command buffer the main thread committed: a frame presented in a transaction is read
+    // back once it has finished (hook_drawable_present).
+    SEL csel = @selector(commit);
+    Method cm = class_getInstanceMethod(cls, csel);
+    if (!cm) return;
+    typedef void (*CFn)(id, SEL);
+    CFn corig = (CFn)method_getImplementation(cm);
+    class_replaceMethod(cls, csel, imp_implementationWithBlock(^(id self) {
+        if ([NSThread isMainThread]) last_main_commit = self;
+        corig(self, csel);
+    }), method_getTypeEncoding(cm));
 }
 
 /// QPERF_ALLOCS: logs every texture and buffer of 1 MB or more the app makes on its Metal device,
@@ -314,13 +416,70 @@ static void send_probe(NSString *kind, long i, double queued) {
     NSRect f = w.frame;
     double fx = env_num("QPERF_PROBE_X", 0.6), fy = env_num("QPERF_PROBE_Y", 0.5);
     CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
-    if ([kind isEqualToString:@"type"]) {
+    if ([kind isEqualToString:@"keys"]) {
+        // QPERF_PROBE_KEYS: keystrokes by turns, comma-separated, each a letter, `space` or
+        // `delete`, after `cmd+` / `shift+` / `alt+` / `ctrl+` as wanted (`cmd+j,w,o,r,k`).
+        NSArray<NSString *> *keys = [@(getenv("QPERF_PROBE_KEYS") ?: "x") componentsSeparatedByString:@","];
+        NSString *spec = keys[i % keys.count];
+        NSEventModifierFlags mods = 0;
+        NSArray<NSString *> *parts = [spec componentsSeparatedByString:@"+"];
+        for (NSString *m in [parts subarrayWithRange:NSMakeRange(0, parts.count - 1)]) {
+            if ([m isEqualToString:@"cmd"]) mods |= NSEventModifierFlagCommand;
+            else if ([m isEqualToString:@"shift"]) mods |= NSEventModifierFlagShift;
+            else if ([m isEqualToString:@"alt"]) mods |= NSEventModifierFlagOption;
+            else if ([m isEqualToString:@"ctrl"]) mods |= NSEventModifierFlagControl;
+        }
+        NSString *key = parts.lastObject, *chars = key;
+        // ANSI key codes: GPUI reads both the characters and the code
+        static NSDictionary<NSString *, NSNumber *> *codes;
+        if (!codes) codes = @{@"a": @0, @"s": @1, @"d": @2, @"f": @3, @"h": @4, @"g": @5, @"z": @6, @"x": @7, @"c": @8, @"v": @9, @"b": @11, @"q": @12,
+                              @"w": @13, @"e": @14, @"r": @15, @"y": @16, @"t": @17, @"o": @31, @"u": @32, @"i": @34, @"p": @35, @"l": @37, @"j": @38,
+                              @"k": @40, @"n": @45, @"m": @46, @"space": @49, @"delete": @51};
+        if ([key isEqualToString:@"space"]) chars = @" "; else if ([key isEqualToString:@"delete"]) chars = @"\x7f";
+        NSPoint loc = NSMakePoint(f.size.width * fx, f.size.height * (1 - fy));
+        for (NSNumber *t in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {
+            NSEvent *e = [NSEvent keyEventWithType:t.unsignedIntegerValue location:loc modifierFlags:mods timestamp:NSProcessInfo.processInfo.systemUptime
+                                      windowNumber:w.windowNumber context:nil characters:chars charactersIgnoringModifiers:chars isARepeat:NO
+                                           keyCode:(unsigned short)(codes[key] ?: @7).intValue];
+            [w sendEvent:e];
+        }
+    } else if ([kind isEqualToString:@"type"]) {
         NSPoint loc = NSMakePoint(f.size.width * fx, f.size.height * (1 - fy));
         for (NSNumber *t in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {
             NSEvent *e = [NSEvent keyEventWithType:t.unsignedIntegerValue location:loc modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
                                       windowNumber:w.windowNumber context:nil characters:@"x" charactersIgnoringModifiers:@"x" isARepeat:NO keyCode:7];
             [w sendEvent:e];
         }
+    } else if ([kind isEqualToString:@"drag"] || [kind isEqualToString:@"hover"]) {
+        // drag: press at (X, Y), move QPERF_PROBE_DELTA pt a step (down for the first half of the
+        // steps, back up for the second), let go on the last. QPERF_PROBE_XPT: X as points from the
+        // window's right edge (a scrollbar). hover: the pointer to (X, Y) and (X2, Y2) by turns.
+        long count = (long)env_num("QPERF_PROBE_COUNT", 10);
+        double x = getenv("QPERF_PROBE_XPT") ? f.size.width - env_num("QPERF_PROBE_XPT", 4) : f.size.width * fx;
+        double y = f.size.height * (1 - fy);
+        NSEventType type = NSEventTypeMouseMoved;
+        if ([kind isEqualToString:@"hover"]) {
+            if (i % 2) { x = f.size.width * env_num("QPERF_PROBE_X2", fx); y = f.size.height * (1 - env_num("QPERF_PROBE_Y2", fy)); }
+        } else {
+            // the pointer onto the page, then onto the thumb (a frame to show it), then pressed
+            static double at;
+            double dy = env_num("QPERF_PROBE_DELTA", 4);
+            long steps = count - 4;
+            if (i == 0) { x = f.size.width / 2; y = f.size.height / 2; }
+            else if (i == 1) at = y;
+            else if (i == 2) type = NSEventTypeLeftMouseDown;
+            else { at += i - 3 < steps / 2 ? -dy : dy; type = i == count - 1 ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDragged; }
+            if (i) y = at;
+        }
+        NSPoint loc = NSMakePoint(x, y);
+        NSView *root = w.contentView, *view = [root hitTest:[root.superview convertPoint:loc fromView:nil]] ?: root;
+        NSEvent *e = [NSEvent mouseEventWithType:type location:loc modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                    windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:type == NSEventTypeLeftMouseDown ? 1 : 0
+                                        pressure:type == NSEventTypeLeftMouseUp || type == NSEventTypeMouseMoved ? 0 : 1];
+        if (type == NSEventTypeLeftMouseDown) [view mouseDown:e];
+        else if (type == NSEventTypeLeftMouseDragged) [view mouseDragged:e];
+        else if (type == NSEventTypeLeftMouseUp) [view mouseUp:e];
+        else [view mouseMoved:e];
     } else {
         // GPUI scrolls what is under the pointer as it last saw it: move it there first, as a
         // real pointer resting over the window would be.
@@ -354,14 +513,19 @@ static void start_probes(void) {
     NSString *kind = @(k);
     double at = env_num("QPERF_PROBE_START_MS", 2000), every = env_num("QPERF_PROBE_INTERVAL_MS", 200);
     long count = (long)env_num("QPERF_PROBE_COUNT", 10);
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+    // A real-time thread of its own: macOS coalesces the timers of an app that isn't in front (by
+    // 100-200 ms here), and a probe must go out on time however the app is treated.
+    [[[NSThread alloc] initWithBlock:^{
+        thread_time_constraint_policy_data_t p = { .period = 0, .computation = (uint32_t)(0.0005 / tick_s),
+                                                   .constraint = (uint32_t)(0.001 / tick_s), .preemptible = 1 };
+        thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
         for (long i = 0; i < count; i++) {
             double due = at + i * every, wait = due - now_rel();
             if (wait > 0) mach_wait_until(mach_absolute_time() + (uint64_t)(wait / 1e3 / tick_s));
             double queued = now_rel();
             dispatch_async(dispatch_get_main_queue(), ^{ send_probe(kind, i, queued); });
         }
-    });
+    }] start];
 }
 
 /// QPERF_CMD=<fifo>: window states for idle measurements (idle_compare.py), one word per line:
@@ -439,6 +603,123 @@ static void start_commands(void) {
     dispatch_resume(src);
 }
 
+// QPERF_PROFILE=<ms>: the main thread's stack sampled every QPERF_PROFILE_US (default 1000) µs from
+// exec for that long, written to $QPERF_PROFILE_OUT (profile.py reads it). `sample` attaches too late
+// for start-up; this runs from the first instruction qperf gets. The thread is suspended, its frame
+// pointers walked (arm64 macOS keeps them) and resumed: nothing is allocated while it is stopped.
+enum { PMAX = 48, PNAMES = 128 };
+typedef struct { double t; uint64_t tid; int n; uintptr_t pc[PMAX]; } psample;
+static psample *psamples; static int pcount, pcap;
+static mach_port_t main_mach; static uint64_t main_tid;
+static struct { uint64_t tid; char name[64]; } pnames[PNAMES]; static int pnamed;
+static uint64_t tid_of(mach_port_t t) {
+    thread_identifier_info_data_t ii; mach_msg_type_number_t c = THREAD_IDENTIFIER_INFO_COUNT;
+    return thread_info(t, THREAD_IDENTIFIER_INFO, (thread_info_t)&ii, &c) == KERN_SUCCESS ? ii.thread_id : 0;
+}
+static void remember_name(mach_port_t t, uint64_t tid) {
+    for (int i = 0; i < pnamed; i++) if (pnames[i].tid == tid) { if (pnames[i].name[0]) return; goto set; }
+    if (pnamed >= PNAMES) return;
+    pnames[pnamed].tid = tid; pnames[pnamed].name[0] = 0; pnamed++;
+    set:;
+    thread_extended_info_data_t xi; mach_msg_type_number_t c = THREAD_EXTENDED_INFO_COUNT;
+    if (thread_info(t, THREAD_EXTENDED_INFO, (thread_info_t)&xi, &c) == KERN_SUCCESS)
+        for (int i = 0; i < pnamed; i++) if (pnames[i].tid == tid) { strlcpy(pnames[i].name, xi.pth_name, sizeof pnames[i].name); break; }
+}
+static void write_profile(const char *out) {
+    FILE *f = fopen(out, "w"); if (!f) return;
+    fprintf(f, "qperf-profile 2\n");
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        const char *n = _dyld_get_image_name(i);
+        if (strstr(n, "/quiet_md")) fprintf(f, "img %s 0x%lx\n", n, (uintptr_t)_dyld_get_image_header(i));
+    }
+    fprintf(f, "thread %llx main\n", main_tid);
+    for (int i = 0; i < pnamed; i++) if (pnames[i].tid != main_tid) fprintf(f, "thread %llx %s\n", pnames[i].tid, pnames[i].name[0] ? pnames[i].name : "-");
+    NSMutableSet *seen = [NSMutableSet set];
+    for (int i = 0; i < pcount; i++) {
+        fprintf(f, "s %.3f %llx", psamples[i].t, psamples[i].tid);
+        for (int j = 0; j < psamples[i].n; j++) fprintf(f, " %lx", psamples[i].pc[j]);
+        fprintf(f, "\n");
+        for (int j = 0; j < psamples[i].n; j++) [seen addObject:@(psamples[i].pc[j])];
+    }
+    for (NSNumber *a in seen) {
+        Dl_info di; uintptr_t pc = a.unsignedLongValue;
+        if (dladdr((void *)pc, &di) && di.dli_fname) {
+            const char *base = strrchr(di.dli_fname, '/'); base = base ? base + 1 : di.dli_fname;
+            fprintf(f, "a %lx %s %s\n", pc, base, di.dli_sname && !strstr(di.dli_fname, "/quiet_md") ? di.dli_sname : "?");
+        }
+    }
+    fclose(f);
+}
+// One thread's stack, read with vm_read_overwrite: a frame pointer that leads nowhere fails the read
+// instead of faulting, so any thread can be walked while it is stopped.
+static BOOL read_word(uintptr_t at, uintptr_t *v) {
+    vm_size_t got = 0;
+    return vm_read_overwrite(mach_task_self(), at, sizeof *v, (vm_address_t)v, &got) == KERN_SUCCESS && got == sizeof *v;
+}
+static void take(mach_port_t t, uint64_t tid) {
+    if (pcount >= pcap || thread_suspend(t) != KERN_SUCCESS) return;
+    psample *s = &psamples[pcount];
+    arm_thread_state64_t st; mach_msg_type_number_t c = ARM_THREAD_STATE64_COUNT;
+    if (thread_get_state(t, ARM_THREAD_STATE64, (thread_state_t)&st, &c) == KERN_SUCCESS) {
+        s->t = now_rel(); s->tid = tid; s->n = 0;
+        uintptr_t pc = arm_thread_state64_get_pc(st), lr = arm_thread_state64_get_lr(st), fp = arm_thread_state64_get_fp(st), sp = arm_thread_state64_get_sp(st);
+        s->pc[s->n++] = pc;
+        uintptr_t ret0 = 0;
+        if (fp && !(fp & 7)) read_word(fp + 8, &ret0);
+        if (lr && (lr & 0x0000000fffffffffULL) != (ret0 & 0x0000000fffffffffULL)) s->pc[s->n++] = lr & 0x0000000fffffffffULL;  // a leaf without a frame of its own
+        while (s->n < PMAX && fp >= sp && !(fp & 7)) {
+            uintptr_t ret, up;
+            if (!read_word(fp + 8, &ret) || !read_word(fp, &up) || !ret) break;
+            s->pc[s->n++] = ret & 0x0000000fffffffffULL;
+            if (up <= fp) break;
+            fp = up;
+        }
+        pcount++;
+    }
+    thread_resume(t);
+}
+static void *profiler(void *arg) {
+    double until = ((double *)arg)[0], every = ((double *)arg)[1];
+    BOOL all = getenv("QPERF_PROFILE_ALL") != NULL;
+    thread_time_constraint_policy_data_t pol = { (uint32_t)(every / tick_s), (uint32_t)(every / 4 / tick_s), (uint32_t)(every / 2 / tick_s), 1 };
+    thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&pol, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    mach_port_t me = mach_thread_self();
+    uint64_t next = mach_absolute_time();
+    while (pcount < pcap && now_rel() < until) {
+        if (!all) take(main_mach, main_tid);
+        else {
+            thread_act_array_t ts; mach_msg_type_number_t n;
+            if (task_threads(mach_task_self(), &ts, &n) == KERN_SUCCESS) {
+                for (mach_msg_type_number_t i = 0; i < n; i++) {
+                    if (ts[i] != me) {
+                        // a thread waiting in the kernel has nothing to say: only running ones are taken
+                        thread_basic_info_data_t bi; mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
+                        BOOL busy = thread_info(ts[i], THREAD_BASIC_INFO, (thread_info_t)&bi, &c) == KERN_SUCCESS && bi.run_state == TH_STATE_RUNNING;
+                        uint64_t tid = tid_of(ts[i]);
+                        if (ts[i] == main_mach || busy) { take(ts[i], tid); remember_name(ts[i], tid); }
+                    }
+                    mach_port_deallocate(mach_task_self(), ts[i]);
+                }
+                vm_deallocate(mach_task_self(), (vm_address_t)ts, n * sizeof(thread_t));
+            }
+        }
+        next += (uint64_t)(every / tick_s);
+        mach_wait_until(next);
+    }
+    write_profile(getenv("QPERF_PROFILE_OUT"));
+    emit([NSString stringWithFormat:@"qperf profile samples=%d t=%.2f", pcount, now_rel()]);
+    return NULL;
+}
+static void start_profiler(void) {
+    const char *ms = getenv("QPERF_PROFILE");
+    if (!ms || !getenv("QPERF_PROFILE_OUT")) return;
+    static double arg[2]; arg[0] = atof(ms); arg[1] = env_num("QPERF_PROFILE_US", 1000) / 1e6;
+    pcap = ((int)(arg[0] / (arg[1] * 1e3)) + 16) * (getenv("QPERF_PROFILE_ALL") ? 6 : 1);
+    psamples = calloc(pcap, sizeof(psample));
+    main_mach = mach_thread_self(); main_tid = tid_of(main_mach);
+    pthread_t t; pthread_create(&t, NULL, profiler, arg); pthread_detach(t);
+}
+
 __attribute__((constructor)) static void qperf_init(void) {
     const char *path = getenv("QPERF_LOG");
     if (!path) return;
@@ -458,14 +739,15 @@ __attribute__((constructor)) static void qperf_init(void) {
     writer = dispatch_queue_create("qperf.writer", DISPATCH_QUEUE_SERIAL);
     hooked = [NSMutableSet set];
     emit([NSString stringWithFormat:@"qperf start epoch=%.6f pid=%d load=%.2f", start_epoch, getpid(), now_rel()]);
+    start_profiler();
     // QPERF_FRAMES=0: no frame hooks (idle_compare.py's CPU numbers: other apps draw in processes
     // nothing is injected into, so the measured app carries none of qperf's per-frame work either).
     BOOL frame_hooks = env_num("QPERF_FRAMES", 1) != 0;
-    if (frame_hooks) hook_layer();
+    if (frame_hooks) { hook_layer(); hook_drawable_present(); }
     pinning = getenv("QPERF_FRONT") != NULL;
     if (pinning) { hook_frames(); hook_activation(); }
     hook_order();
-    if (frame_hooks) hook_display_link();
+    if (frame_hooks) { hook_display_link(); hook_ticks(); watch_main_wakes(); }
     start_probes();
     // NSApp exists only once the app has started; commands arrive long after that.
     dispatch_async(dispatch_get_main_queue(), ^{ start_commands(); });

@@ -6,21 +6,19 @@ use super::style::*;
 use super::*;
 use crate::ui::ui_text;
 
+/// `s` on one line: each line break (`\r\n`, `\n`, `\r`, U+2028/9) a space, as a one-line row shows a
+/// cell typed with ⇧⏎ (#840: a single-line layout given the `\n` drew its lines over one another).
+pub(crate) fn one_line(s: &str) -> String {
+    if !s.contains(['\n', '\r', '\u{2028}', '\u{2029}']) { return s.to_string() }
+    s.replace("\r\n", "\n").replace(['\n', '\r', '\u{2028}', '\u{2029}'], " ")
+}
+
 /// One line of text that ends in an ellipsis (telling `cut` whether it cut it), or (in a tall row) wraps.
-fn text_line(mut s: String, color: Hsla, wrap: bool, mut cut: Option<Rc<std::cell::Cell<bool>>>) -> Div {
-    let first = s.find(['\r', '\n']).unwrap_or(s.len());
-    let rtl = crate::bidi::rtl_line(&s[..first]);
+fn text_line(s: String, color: Hsla, wrap: bool, cut: Option<Rc<std::cell::Cell<bool>>>) -> Div {
+    let rtl = crate::bidi::rtl_line(s.split('\n').next().unwrap_or(""));
+    if wrap { div().w_full().text_color(color).line_height(px(20.)).overflow_hidden().when(rtl, |d| d.text_align(TextAlign::Right)).child(SharedString::from(s)) }
     // the in-place editor's line height (`TextField`: 20), so typing and the finished cell put the text at the same place
-    let line = div().w_full().text_color(color).line_height(px(20.)).overflow_hidden();
-    if wrap { return line.when(rtl, |d| d.text_align(TextAlign::Right)).child(SharedString::from(s)) }
-    // DirectWrite honours hard breaks even in a single line. The hidden lines count as cut
-    // even when UiText fits the entire first line.
-    if first < s.len() {
-        s.truncate(first);
-        s.push('…');
-        if let Some(c) = cut.take() { c.set(true); }
-    }
-    line.when(rtl, |d| d.flex().justify_end()).whitespace_nowrap().text_ellipsis().child(ui_text(s).strut().map(|t| if rtl { t.end() } else { t }).map(|t| match cut { Some(c) => t.cut(c), None => t }))
+    else { div().w_full().when(rtl, |d| d.flex().justify_end()).text_color(color).line_height(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(one_line(&s)).strut().map(|t| if rtl { t.end() } else { t }).map(|t| match cut { Some(c) => t.cut(c), None => t })) }
 }
 
 /// A value as shown, without anything to click. `wrap`: there is room for more than one line.
@@ -38,7 +36,7 @@ fn value_view_cut(base: &Base, f: &Field, v: &Value, wrap: bool, cut: Option<Rc<
             let other = f.opts.link_table.and_then(|t| base.table(t));
             chips().children(ids.iter().map(|id| {
                 let title = other.and_then(|t| t.record(*id).map(|r| t.title(r))).unwrap_or_default();
-                link_chip(if title.is_empty() { crate::l10n::text("未命名记录") } else { &title })
+                link_chip(&if title.is_empty() { crate::l10n::text("未命名记录").to_string() } else { one_line(&title) })
             })).into_any_element()
         }
         Value::Files(fs) => chips().children(fs.iter().map(|a| div().flex_none().h(px(22.)).max_w(px(160.)).px(px(6.)).rounded(px(4.)).border_1().border_color(line()).flex().items_center().gap(px(4.))
@@ -86,5 +84,20 @@ pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Rec
         }
         FieldType::Note => match val { Value::Text(href) => notes::cell_view(v, href), _ => div().into_any_element() },
         _ => value_view_cut(base, f, val, wrap, cut),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    // #840: a one-line row's text goes to a single-line layout, which draws each line of a `\n` over the last
+    #[test]
+    fn a_one_line_cell_has_no_line_breaks() {
+        assert_eq!(one_line("123\n你好啊你好啊"), "123 你好啊你好啊");
+        assert_eq!(one_line("a\r\nb\rc\u{2028}d\u{2029}e"), "a b c d e");
+        assert_eq!(one_line("\n\n"), "  ");
+        assert_eq!(one_line("plain"), "plain");
+        for s in ["x\ny", "x\r\ny", "x\ry"] { assert!(!one_line(s).contains(['\n', '\r'])) }
     }
 }

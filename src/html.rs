@@ -87,7 +87,7 @@ a { color: $a.color|inherit:#0f5492$; text-decoration: $a.underline:underline$; 
 "#;
 
 /// The document as a standalone page, always in the light colours (it is printed or opened elsewhere).
-pub fn to_html(doc: &Document, opts: &Options) -> String { crate::theme::light(|| page(doc, opts)) }
+pub fn to_html(doc: &Document, opts: &Options) -> String { crate::theme::light(|| page(doc, opts, &Default::default(), &Default::default())) }
 
 fn html_lang(lang: crate::l10n::Lang) -> &'static str {
     match lang { crate::l10n::Lang::Zh => "zh-CN", l => l.code() }
@@ -101,14 +101,61 @@ fn container_rtl(children: &[Block]) -> bool {
     children.first().is_some_and(|c| first_line_rtl(&c.text.text))
 }
 
-fn page(doc: &Document, opts: &Options) -> String {
+type Diagrams = rustc_hash::FxHashMap<BlockId, crate::mermaid::Diagram>;
+
+type Pictures = rustc_hash::FxHashMap<String, Option<String>>;
+
+fn picture<'a>(pictures: &'a Pictures, src: &str) -> Option<std::borrow::Cow<'a, str>> {
+    match pictures.get(src) {
+        Some(uri) => uri.as_deref().map(std::borrow::Cow::Borrowed),
+        None => data_uri(src).map(std::borrow::Cow::Owned),
+    }
+}
+
+/// Draw on a worker, from the export snapshot (never a stale editor preview).
+pub async fn print_html(doc: &Document, opts: &Options<'_>, cx: &mut gpui::AsyncApp) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let mut sources = Vec::new();
+        let mut images = rustc_hash::FxHashSet::default();
+        if let Some(c) = &doc.cover { images.insert(c.src.clone()); }
+        doc.for_each_block(|b| {
+            if let BlockKind::Image { src, .. } = &b.kind { images.insert(src.clone()); }
+            if matches!(&b.kind, BlockKind::Code { lang, show_code: false, .. } if lang == crate::mermaid::LANG) {
+                sources.push((b.id, b.text.text.clone()));
+            }
+        });
+        if !sources.is_empty() || !images.is_empty() {
+            // Snapshot the library before yielding: switching windows while a
+            // large export runs must not resolve relative images in another one.
+            let root = crate::store::Store::active_dir();
+            let renderer = cx.update(|cx| cx.svg_renderer());
+            let style = crate::theme::light(crate::mermaid::style);
+            let frame = crate::mermaid::Frame::new(640.);
+            let (diagrams, pictures) = cx.background_executor().spawn(async move {
+                let pictures: Pictures = images.into_iter().map(|src| {
+                    let uri = data_uri_in(&src, &root);
+                    (src, uri)
+                }).collect();
+                let diagrams: Diagrams = sources.into_iter().filter_map(|(id, src)| crate::mermaid::draw(&src, &style, frame, &renderer).ok().map(|d| (id, d))).collect();
+                (diagrams, pictures)
+            }).await;
+            return crate::theme::light(|| page(doc, opts, &diagrams, &pictures));
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    let _ = cx;
+    to_html(doc, opts)
+}
+
+fn page(doc: &Document, opts: &Options, diagrams: &Diagrams, pictures: &Pictures) -> String {
     let title = crate::l10n::display_title(&doc.title.text);
     let sheet = sheet(opts.style);
     let lang = html_lang(crate::l10n::lang());
     let mut out = String::new();
     let _ = write!(out, "<!DOCTYPE html>\n<html lang=\"{lang}\"><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; base-uri 'none'\"><title>{}</title><style>{sheet}</style></head><body>", esc(&title));
     if let Some(c) = &doc.cover
-        && let Some(uri) = data_uri(&c.src)
+        && let Some(uri) = picture(pictures, &c.src)
     {
         let _ = write!(out, "<div class=\"cover\" style=\"background-image:url('{uri}')\"></div>");
     }
@@ -116,7 +163,7 @@ fn page(doc: &Document, opts: &Options) -> String {
         let _ = write!(out, "<div class=\"icon\">{}</div>", esc(i));
     }
     let _ = write!(out, "<h1 class=\"title\" dir=\"auto\">{}</h1>", esc(&title));
-    let w = Writer { opts, headings: fdl_core::editor::core::heading_orders(&doc.blocks), toc: crate::editor::catalogue::entries(doc) };
+    let w = Writer { opts, diagrams, pictures, headings: fdl_core::editor::core::heading_orders(&doc.blocks), toc: crate::editor::catalogue::entries(doc) };
     w.blocks(&doc.blocks, 0, &mut out);
     out.push_str("</body></html>\n");
     out
@@ -184,6 +231,7 @@ impl Values<'_> {
 
     /// Values `CSS` leaves to the browser (or sets once for every level), written out where the theme or the reader's settings differ from craft's.
     fn extra(&self, out: &mut String) {
+        if themes::first_line_indent() { out.push_str(".indent { text-indent: 2em; } .quote .indent, .callout .indent, table .indent { text-indent: 0; }\n"); }
         let (st, base) = (self.st, self.base);
         let len = |k: &str| themes::doc_len_in(st, st.num(k));
         let body = themes::doc_font_in(st, "page.font");
@@ -250,6 +298,8 @@ fn stack_with(f: &str, mono: bool, second: Option<&str>) -> String {
 
 struct Writer<'a> {
     opts: &'a Options<'a>,
+    diagrams: &'a Diagrams,
+    pictures: &'a Pictures,
     headings: rustc_hash::FxHashMap<BlockId, String>,
     toc: Vec<crate::editor::catalogue::CatEntry>,
 }
@@ -291,7 +341,8 @@ impl Writer<'_> {
                     // `[TOC]`: the page's headings, as the page shows them
                     for h in self.toc.iter().skip(1) { let _ = write!(out, "<div class=\"b\" dir=\"auto\" style=\"padding-inline-start:{}em\">{}</div>", css_num((h.level.max(1) - 1) as f32 * 1.5), esc(&h.text)); }
                 } else {
-                    let _ = write!(out, "<div class=\"b\" dir=\"auto\"{align}>{}</div>", inline(&b.text, self.opts.style));
+                    let indent = if depth == 0 && themes::indent_body(b) { " indent" } else { "" };
+                    let _ = write!(out, "<div class=\"b{indent}\" dir=\"auto\"{align}>{}</div>", inline(&b.text, self.opts.style));
                 }
                 self.kids(b, depth, out);
             }
@@ -323,12 +374,19 @@ impl Writer<'_> {
                 out.push_str("</div></div>");
             }
             BlockKind::Code { lang, caption, .. } => {
-                out.push_str("<pre dir=\"ltr\">");
-                if lang != "Plain Text" {
-                    let _ = write!(out, "<div class=\"lang\">{}</div>", esc(lang));
+                if let Some(d) = self.diagrams.get(&b.id) {
+                    use base64::Engine as _;
+                    // Only SVG produced by Pele, isolated as an image, never user markup.
+                    let svg = base64::engine::general_purpose::STANDARD.encode(d.image.bytes());
+                    let _ = write!(out, r#"<div class="img" style="text-align:center;break-inside:avoid"><img alt="Mermaid" style="width:{}px;max-height:240mm;object-fit:contain" src="data:image/svg+xml;base64,{svg}"></div>"#, d.size.0);
+                } else {
+                    out.push_str("<pre dir=\"ltr\">");
+                    if lang != "Plain Text" {
+                        let _ = write!(out, "<div class=\"lang\">{}</div>", esc(lang));
+                    }
+                    out.push_str(&code(lang, &b.text.text));
+                    out.push_str("</pre>");
                 }
-                out.push_str(&code(lang, &b.text.text));
-                out.push_str("</pre>");
                 if let Some(c) = caption.as_ref().filter(|c| !c.is_empty()) {
                     let _ = write!(out, "<div class=\"cap\" dir=\"auto\">{}</div>", esc(c));
                 }
@@ -360,7 +418,7 @@ impl Writer<'_> {
             BlockKind::Divider => out.push_str("<hr>"),
             BlockKind::Image { src, width, height, caption, crop, .. } => {
                 let _ = write!(out, "<div class=\"img\"{align}>");
-                match data_uri(src) {
+                match picture(self.pictures, src) {
                     Some(uri) => out.push_str(&image(&uri, *width, *height, *crop)),
                     None => {
                         let _ = write!(out, "<div class=\"raw\">{}</div>", esc(crate::l10n::tr("图片不可用", "Image unavailable")));
@@ -522,7 +580,9 @@ fn image(uri: &str, width: Option<f32>, height: Option<f32>, crop: Option<[f32; 
 
 /// An image source as a data URI: local files, and remote images already
 /// downloaded for display. Other remote images stay links.
-fn data_uri(src: &str) -> Option<String> {
+fn data_uri(src: &str) -> Option<String> { data_uri_in(src, &crate::store::Store::active_dir()) }
+
+fn data_uri_in(src: &str, root: &std::path::Path) -> Option<String> {
     use base64::Engine;
     if src.starts_with("data:") {
         let encoded = ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/jpg;base64,", "data:image/gif;base64,", "data:image/webp;base64,", "data:image/bmp;base64,"]
@@ -535,11 +595,11 @@ fn data_uri(src: &str) -> Option<String> {
     // In the library, as written; else where the page finds it (#751: another top folder, a picture a
     // .md links outside its vault, a path written on another computer), a picture's bytes alone.
     let (bytes, inside) = if remote {
-        (crate::editor::image::cached_remote(src).and_then(read), true)
+        (read(fdl_core::library_paths::assets_in(root).join("remote").join(crate::editor::image::remote_name(src))), true)
     } else {
-        match crate::store::export_path(src).and_then(read) {
+        match fdl_core::library_paths::export_path_in(root, src).and_then(read) {
             Some(b) => (Some(b), true),
-            None => (crate::store::image_path(src).filter(|p| p.fs_is_file()).and_then(read), false),
+            None => (fdl_core::library_paths::image_path_in(root, src).filter(|p| p.fs_is_file()).and_then(read), false),
         }
     };
     let Some(bytes) = bytes else { return remote.then(|| src.replace('"', "%22")) };
@@ -630,8 +690,17 @@ fn inline(t: &RichText, theme_style: &crate::themes::Style) -> String {
         if m.bold {
             x = format!("<b>{x}</b>");
         }
-        if let Some(url) = m.link.as_ref().filter(|url| crate::paste::link_ok(url)) {
-            x = format!("<a href=\"{}\">{x}</a>", esc(url));
+        // The editor also follows scheme-less www addresses and mailboxes.
+        // Keep the same export allowlist after normalising the destination.
+        if let Some(url) = m.link.as_deref().map(str::trim) {
+            let normalized;
+            let url = if (url.starts_with("www.") || url.contains('@')) && crate::urls::is_link_input(url) {
+                normalized = crate::urls::normalize(url);
+                normalized.as_str()
+            } else { url };
+            if crate::paste::link_ok(url) && !url.chars().any(char::is_control) {
+                x = format!("<a href=\"{}\">{x}</a>", esc(url));
+            }
         }
         out.push_str(&x);
     }
@@ -761,6 +830,8 @@ mod tests {
     /// Craft exports as the page always has; another theme fills in its own values, the feishu base drawing its checkbox unfilled.
     #[test]
     fn export_css_follows_the_theme() {
+        // Another test may have picked a document font (themes' global); the sheets here are the default's.
+        themes::set_doc_font("");
         let literal = |s: &str| { let mut out = String::new(); for (i, part) in s.split('$').enumerate() { out.push_str(if i % 2 == 1 { part.split_once(':').map_or(part, |p| p.1) } else { part }) } out };
         assert_eq!(crate::theme::light(|| sheet(&Style::plain(false))), literal(CSS));
         let (craft, _, _) = themes::parse(include_str!("../assets/themes/craft.css"), &[]).unwrap();

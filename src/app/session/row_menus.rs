@@ -26,7 +26,7 @@ impl Workspace {
         // 在文件夹内置顶 is the row's own (a folder with a 正文 pins the folder)
         let (in_folder, folder_pinned) = self.entries.iter().find(|e| e.id == m.id).map_or((false, false), |e| (e.meta.parent.is_some(), e.meta.folder_pinned));
         let info = DocMenu {
-            pos: m.pos, corner: m.corner, sub: m.sub, child, pinned, in_folder, folder_pinned,
+            pos: m.pos, corner: m.corner, pointer: m.from.is_none(), sub: m.sub, child, pinned, in_folder, folder_pinned,
             template: crate::templates::can_save_as(&self.entries, &doc),
             // 转换为 Markdown / 转换为 Quiet 文档: documents only, not a 画板, a 数据表, a folder's 正文 or an HTML page.
             convertible: kind.is_doc() && !html && doc == m.id, markdown,
@@ -61,7 +61,7 @@ impl Workspace {
             DocAct::FolderPin => self.toggle_folder_pin(&row, cx),
             DocAct::Convert(to_markdown) => self.ask_convert(&doc, to_markdown, window, cx),
             DocAct::Rename => self.start_rename(&row, window, cx),
-            DocAct::Delete => self.ask_delete(&row, cx),
+            DocAct::Delete => self.ask_delete(&row, window, cx),
             DocAct::Pdf => { self.close_menus(); cx.notify(); let d = self.page_now(&doc, cx); crate::export::pdf(d, window, cx) }
             DocAct::Markdown => self.open_export_md(&doc, window, cx),
         }
@@ -81,8 +81,7 @@ impl Workspace {
     /// A row 批量管理 can check: not a heading, and in the top-level folder it was entered from.
     pub(crate) fn in_batch_scope(&self, id: &str, cx: &App) -> bool { self.batch.read(cx).in_scope(id, &self.entries) }
 
-    /// Check or uncheck a 我的文档 row (entering 批量操作 if needed); false
-    /// when the 50-page limit blocks it.
+    /// Check or uncheck a document row, entering batch mode as needed.
     pub(crate) fn toggle_check(&mut self, id: &str, cx: &mut Context<Self>) -> bool { self.batch.update(cx, |b, _| b.toggle(id)) }
 
     /// The checked rows, in list order.

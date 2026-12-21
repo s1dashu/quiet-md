@@ -91,7 +91,23 @@ impl FolderFx {
             last: None,
         }
     }
+
+    /// One frame of the hover, drop and press springs; true while any still moves. Not
+    /// animating, each is put straight where it goes.
+    pub(crate) fn settle(&mut self, dt: f32, animate: bool) -> bool {
+        let mut moving = false;
+        for f in [&mut self.open, &mut self.mouth, &mut self.dip].into_iter().chain(&mut self.papers) {
+            if animate { moving |= f.step(dt); } else { f.p = f.to; f.v = 0.; }
+        }
+        moving
+    }
 }
+
+/// Whether folder cards and the 瀑布流's pictures move under the pointer: always, at every
+/// 设置 › 动效 (克制, the default, too — the rise is the card's look), unless the system asks
+/// for less motion (`reduce_motion`), which puts them straight where they go.
+pub(crate) fn hover_motion() -> bool { hover_motion_with(crate::reduce_motion::on()) }
+pub(crate) fn hover_motion_with(reduce_motion: bool) -> bool { !reduce_motion }
 
 pub(crate) struct CardDrag {
     pub(crate) id: String,
@@ -477,7 +493,7 @@ mod file_drop;
 
 #[cfg(test)]
 mod tests {
-    use super::{CardDrag, Spring, aim_reorder, drag_order};
+    use super::{CardDrag, FolderFx, Spring, aim_reorder, drag_order, hover_motion_with};
     use gpui::{Bounds, point, px, size};
 
     /// Four cards in a row, 100 wide with 20 between; C is a folder; A is carried.
@@ -488,6 +504,26 @@ mod tests {
             rect: Spring::new([0.; 4]), over: None, returning: false, last: None, slots, target, chip: false, list: false, touch: false, excluded: Default::default(), dwell: None, into: None, up: None }
     }
     fn aim(d: &CardDrag, x: f32) -> (Option<String>, Option<usize>) { aim_reorder(d, point(px(x), px(60.)), &|k| k == "C") }
+
+    /// 0.2.14 put the papers straight at their place unless 动效 was 丰富 (83553f55): at the
+    /// default the hover lost its rise. At 克制, 80 ms in, the papers are on their way, not there.
+    #[test]
+    fn a_hovered_folder_card_rises_at_the_default_motion() {
+        assert!(!crate::prefs::motion_high(), "the default 动效 is 克制");
+        assert!(hover_motion_with(false), "folder cards move at the default 动效");
+        assert!(!hover_motion_with(true), "Reduce Motion puts them in place");
+        let mut fx = FolderFx::new();
+        fx.open.to = 1.;
+        for p in &mut fx.papers { p.to = 1.; }
+        let mut moving = false;
+        for _ in 0..10 { moving = fx.settle(1. / 120., hover_motion_with(false)); }
+        assert!(moving, "still rising after 10 frames");
+        for (i, p) in fx.papers.iter().enumerate() { assert!(p.p > 0.05 && p.p < 0.95, "paper {i} at {} after 83 ms: midway, not jumped", p.p); }
+        assert!(fx.open.p > 0.05 && fx.open.p < 0.95);
+        let mut still = FolderFx::new();
+        still.open.to = 1.;
+        assert!(!still.settle(1. / 120., hover_motion_with(true)) && still.open.p == 1., "Reduce Motion: there at once");
+    }
 
     #[test]
     fn the_half_of_a_card_says_before_or_after_it() {

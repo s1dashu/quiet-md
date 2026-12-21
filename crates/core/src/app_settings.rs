@@ -101,6 +101,8 @@ pub struct Settings {
     /// that key is no longer read.
     #[serde(default, rename = "folders_first", skip_serializing_if = "Option::is_none")]
     pub page_folders_first: Option<bool>,
+    #[serde(default)]
+    pub page_new_first: bool,
     #[serde(default, rename = "home_manual_initialized")]
     pub manual_initialized: bool,
     /// 文件夹级排序: a folder's own 排序方式和方向, by folder id; a folder set here — and

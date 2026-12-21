@@ -56,15 +56,11 @@ impl Workspace {
             // In a folder: written into that folder's top-level folder at once.
             if markdown { self.store.create_markdown_in(&doc, "", parent.as_deref()) } else { self.store.create_from_in(&doc, parent.as_deref()) }
         } else if markdown {
-            self.store.create_markdown(&doc, "").and_then(|id| {
-                if let Some(p) = &parent { self.store.set_parent(&id, Some(p))?; }
-                Ok(id)
-            })
+            self.store.create_markdown(&doc, "")
+        } else if doc.title.is_empty() {
+            self.store.create().map(|(id, _)| id)
         } else {
-            self.store.create_from(&doc).and_then(|id| {
-                if let Some(p) = &parent { self.store.set_parent(&id, Some(p))?; }
-                Ok(id)
-            })
+            self.store.create_from(&doc)
         };
         match made {
             Ok(id) => {

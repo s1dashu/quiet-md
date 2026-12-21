@@ -1,7 +1,7 @@
 //! The window's side of `loading` (its `impl Workspace`): moved here from src/loading.rs,
 //! which keeps the feature's own types and logic.
 #[cfg(not(target_family = "wasm"))]
-use {crate::loading::{Load, WAIT, finish}, crate::store::{ListProgress, Store}, std::{sync::Arc, time::Duration}, web_time::Instant};
+use {crate::loading::{Load, LISTED_IN_WAIT, WAIT, finish}, crate::store::{ListProgress, Store}, std::{sync::Arc, time::Duration}, web_time::Instant};
 use gpui::*;
 
 /// The entries a new window starts with: listed here when quick enough,
@@ -38,6 +38,8 @@ pub fn begin_added(store: &mut crate::shared_store::SharedStore, key: &str, cx: 
 #[cfg(not(target_family = "wasm"))]
 fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: bool, cx: &mut App) -> Option<crate::shared_store::Rows> {
     let writers: Vec<(String, Store)> = keys.into_iter().filter_map(|k| store.top_writer(&k).map(|w| (k, w))).collect();
+    // a big library takes longer than `WAIT` to list: the window opens without waiting for it
+    let big = writers.iter().map(|(_, w)| w.indexed()).sum::<usize>() > LISTED_IN_WAIT;
     let progress = Arc::new(ListProgress::default());
     let counted = progress.clone();
     let started = Instant::now();
@@ -54,11 +56,12 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
     store.begin_loading();
     cx.set_global(Load { started, done: None, fading: None, frames: 0, progress, over, remote: false });
     // A folder added under what the window shows needs no wait: nothing is blank meanwhile.
-    match cx.foreground_executor().block_with_timeout(if over { Duration::ZERO } else { WAIT }, task) {
+    match cx.foreground_executor().block_with_timeout(if over || big { Duration::ZERO } else { WAIT }, task) {
         Ok(done) => {
             let entries = finish(store, done);
             cx.global_mut::<Load>().done = Some(Instant::now());
             crate::devtools::mark("listed");
+            fdl_core::perf::mark_n("listed", entries.len());
             Some(entries)
         }
         Err(task) => {
@@ -76,6 +79,7 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
                         let _ = handle.update(cx, |ws, window, cx| ws.loaded(entries, window, cx));
                     }
                     crate::devtools::mark("listed");
+                    fdl_core::perf::mark_n("listed", entries.len());
                     crate::logging::write(&format!("library: listed {} entries in {:.2} s; taken over in {} ms, windows {} ms",
                         entries.len(), back.duration_since(started).as_secs_f32(), taken.as_millis(), back.elapsed().saturating_sub(taken).as_millis()));
                 });

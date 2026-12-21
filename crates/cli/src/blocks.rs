@@ -6,7 +6,8 @@
 //! (it moved), else the ref is stale. So a ref read before someone else
 //! edited the document still finds its block or fails; it never edits
 //! another one. Inside one `quiet run` a block also has an id (`b17`) that
-//! stays put however the document is edited. Table cells have no refs.
+//! stays put however the document is edited. Blocks in table cells have no
+//! refs: `blocks` lists them with their table's ref and their cell.
 
 use fdl_core::api::doc::model::{Block, BlockId, BlockKind, Document, InlineDocLink, InlineKind, Marks, RichText};
 use serde_json::{Value, json};
@@ -68,6 +69,27 @@ pub fn block_json(it: &Item) -> Value {
         BlockKind::Table(t) if !t.nowrap.is_empty() => { v["nowrap"] = json!((0..t.ncols()).filter(|&c| t.nowrap(c)).map(|c| c + 1).collect::<Vec<_>>()); }
         _ => {}
     }
+    if !b.children.is_empty() { v["children"] = json!(b.children.len()); }
+    v
+}
+
+/// The blocks in the cells of table `it`, children too, row by row: (block, depth, row, column).
+pub fn cell_blocks<'a>(it: &Item<'a>) -> Vec<(&'a Block, usize, usize, usize)> {
+    fn walk<'a>(list: &'a [Block], depth: usize, r: usize, c: usize, out: &mut Vec<(&'a Block, usize, usize, usize)>) {
+        for b in list { out.push((b, depth, r, c)); walk(&b.children, depth + 1, r, c, out); }
+    }
+    let mut out = vec![];
+    let BlockKind::Table(t) = &it.block.kind else { return out };
+    for (r, row) in t.rows.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate().filter(|(_, c)| !c.is_covered()) { walk(&cell.blocks, it.path.len(), r, c, &mut out); }
+    }
+    out
+}
+
+/// A block in a cell of `table`: no ref or id of its own, its table's ref and its cell (from 1) instead.
+pub fn cell_json(table: &Item, b: &Block, depth: usize, r: usize, c: usize) -> Value {
+    let mut v = json!({ "kind": kind_name(&b.kind), "depth": depth, "text": text_of(b), "table": pin(table), "row": r + 1, "col": c + 1 });
+    if let BlockKind::Todo { done } = b.kind { v["done"] = json!(done); }
     if !b.children.is_empty() { v["children"] = json!(b.children.len()); }
     v
 }

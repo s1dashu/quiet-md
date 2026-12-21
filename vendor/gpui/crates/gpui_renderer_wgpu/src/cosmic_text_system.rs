@@ -46,6 +46,12 @@ struct LoadedFontKey {
     font: FontKey,
 }
 
+/// quiet.md: fallback rasterizer for color glyphs swash cannot draw (COLRv1 emoji on Android 15+).
+/// Called with `(font_path, face_index, glyph_id, size_px)`; returns placement
+/// `[left, top_above_baseline, width, height]` in device pixels and straight-alpha RGBA bytes.
+pub type ColorGlyphFallback =
+    Arc<dyn Fn(&str, u32, u16, f32) -> Option<([i32; 4], Vec<u8>)> + Send + Sync>;
+
 struct CosmicTextSystemState {
     font_system: FontSystem,
     scratch: ShapeBuffer,
@@ -59,6 +65,7 @@ struct CosmicTextSystemState {
     font_ids_by_family_cache: FxHashMap<FontKey, SmallVec<[FontId; 4]>>,
     system_font_fallback: String,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
+    color_glyph_fallback: Option<ColorGlyphFallback>,
 }
 
 struct LoadedFont {
@@ -141,6 +148,7 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: FxHashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            color_glyph_fallback: None,
         }))
     }
 
@@ -170,7 +178,14 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: FxHashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            color_glyph_fallback: None,
         }))
+    }
+
+    /// quiet.md: installs a platform rasterizer for color glyphs swash cannot draw
+    /// (e.g. Android 15+'s COLRv1-only `NotoColorEmoji.ttf`, drawn by `Canvas.drawGlyphs`).
+    pub fn set_color_glyph_fallback(&self, fallback: Option<ColorGlyphFallback>) {
+        self.0.write().color_glyph_fallback = fallback;
     }
 
     pub fn new_without_system_fonts(system_font_fallback: &str) -> Self {
@@ -189,6 +204,7 @@ impl CosmicTextSystem {
             font_ids_by_family_cache: FxHashMap::default(),
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
+            color_glyph_fallback: None,
         }))
     }
 }
@@ -632,7 +648,47 @@ impl CosmicTextSystemState {
         }
 
         let glyph_id: u16 = params.glyph_id.0.try_into()?;
-        Ok(renderer.render(&mut scaler, glyph_id))
+        let rendered = renderer.render(&mut scaler, glyph_id);
+        if rendered.as_ref().is_some_and(|im| im.placement.width > 0 && im.placement.height > 0) {
+            return Ok(rendered);
+        }
+        // quiet.md: swash 0.2 renders only COLRv0 and bitmaps; hand COLRv1 emoji to the platform hook.
+        if params.is_emoji
+            && let Some(fallback) = &self.color_glyph_fallback
+        {
+            let db_id = self.loaded_fonts[params.font_id.0].font.id();
+            if let Some(face) = self.font_system.db().face(db_id) {
+                let path = match &face.source {
+                    cosmic_text::fontdb::Source::File(p)
+                    | cosmic_text::fontdb::Source::SharedFile(p, _) => p.to_str(),
+                    cosmic_text::fontdb::Source::Binary(_) => None,
+                };
+                if let Some(path) = path
+                    && let Some(([left, top, width, height], data)) = fallback(
+                        path,
+                        face.index,
+                        glyph_id,
+                        pixel_size * params.scale_factor,
+                    )
+                    && width > 0
+                    && height > 0
+                    && data.len() == width as usize * height as usize * 4
+                {
+                    return Ok(Some(swash::scale::image::Image {
+                        source: Source::ColorOutline(0),
+                        content: swash::scale::image::Content::Color,
+                        placement: swash::zeno::Placement {
+                            left,
+                            top,
+                            width: width as u32,
+                            height: height as u32,
+                        },
+                        data,
+                    }));
+                }
+            }
+        }
+        Ok(rendered)
     }
 
     /// This is used when cosmic_text has chosen a fallback font instead of using the requested

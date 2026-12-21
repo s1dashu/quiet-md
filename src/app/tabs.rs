@@ -23,7 +23,7 @@ impl Workspace {
         s(&mut self.versions, &mut t.versions);
         s(&mut self.conflicts_for, &mut t.conflicts_for);
         s(&mut self.nav, &mut t.nav);
-        self.folder_page.update(cx, |p, _| std::mem::swap(p, &mut t.folder_page));
+        self.folder_page.update(cx, |p, _| s(p, &mut t.folder_page));
         s(&mut self.page_nav, &mut t.page_nav);
         s(&mut self.settings_from, &mut t.settings_from);
     }
@@ -67,7 +67,11 @@ impl Workspace {
     pub(crate) fn open_in(&mut self, id: &str, how: OpenIn, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let id = self.note_or(id);
         let now = self.target_now();
-        let to = landing(how, self.tabs_on(), self.tabs.front_pinned(), now.as_deref(), self.tab_showing(&id), &id);
+        // History belongs to this tab, even when another tab shows its destination.
+        let history = how == OpenIn::Here && self.nav.going.as_ref().is_some_and(|(_, to)| to == &id);
+        let keeps = self.tabs.front_pinned() || (!history && crate::prefs::prefs().new_tab
+            && self.entries.iter().any(|e| e.id == id && e.meta.folder.is_none()));
+        let to = landing(how, self.tabs_on(), keeps, now.as_deref(), self.tab_showing(&id), &id);
         match to {
             Landing::Front => {
                 crate::crash::crumb("open", match self.store.kind(&id) { crate::doc_kind::DocKind::Board => "board", crate::doc_kind::DocKind::Table => "table", crate::doc_kind::DocKind::Doc => "doc" });
@@ -134,6 +138,11 @@ impl Workspace {
         let reading = self.opening.take().or_else(|| self.downloading.take());
         self.preloaded = None;
         let pending = st.pending.take();
+        self.folder_page.update(cx, |p, _| {
+            // The worker writes to the front page. Requeue visible cards when this tab returns.
+            p.thumb_task = None;
+            p.thumb_queue.borrow_mut().clear();
+        });
         self.swap_tab(&mut st, cx);
         st.pending = reading;
         self.tab_pending = pending;
@@ -152,6 +161,9 @@ impl Workspace {
         }
         if let Some(t) = self.tab_pending.take() { self.open_target(&t, window, cx); }
         if self.view == View::Doc && let Some(ed) = &self.editor {
+            if !cfg!(mobile) && let Some(pinned) = crate::prefs::prefs().outline_pinned && ed.read(cx).cat_pinned != pinned {
+                ed.update(cx, |e, cx| { e.cat_pinned = pinned; cx.notify(); });
+            }
             if !cfg!(mobile) { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
         } else { window.focus(&self.focus, cx); }
         let shown = if self.view == View::Doc { self.current.clone() } else { self.folder_current.clone() };

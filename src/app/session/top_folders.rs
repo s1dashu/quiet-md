@@ -393,8 +393,9 @@ impl Workspace {
                 close(self);
                 self.folder_page.update(cx, |p, _| p.view_menu = false);
                 let page = top.is_none();
-                self.batch.update(cx, |b, _| (b.ids, b.top) = (Some(vec![]), top));
-                if !page { self.sidebar.update(cx, |s, _| s.expanded.insert(row)); }
+                window.focus(&self.focus, cx);
+                self.batch.update(cx, |b, _| { b.tree_focus = !page; (b.ids, b.top) = (Some(Default::default()), top); });
+                if !page { self.sidebar.update(cx, |s, _| { s.cursor = Some(row.clone()); s.expanded.insert(row); }); }
                 cx.notify();
             }
             Act::CollapseAll { key, row } => {

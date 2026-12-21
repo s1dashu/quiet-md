@@ -168,7 +168,7 @@ impl Workspace {
     /// 后退 / 前进: a document gone from the library (or now a folder) is skipped. On the web the
     /// browser takes the step and its `popstate` comes back here (`go_now`), so the two stay in step.
     pub(crate) fn go(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layer_open(window) { return }
+        if self.layer_open(window) || (self.tabs_on() && self.tabs.front_pinned()) { return }
         #[cfg(target_family = "wasm")]
         if web::step(dir) { return }
         self.go_now(dir, window, cx);
@@ -188,7 +188,7 @@ impl Workspace {
     }
 
     pub(crate) fn go_now(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layer_open(window) { return }
+        if self.layer_open(window) || (self.tabs_on() && self.tabs.front_pinned()) { return }
         let entries = &self.entries;
         let Some(id) = self.nav.target(dir, |id| entries.iter().any(|e| e.id == id && e.meta.folder.is_none())) else { return };
         self.open(&id, window, cx);

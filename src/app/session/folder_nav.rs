@@ -48,6 +48,7 @@ impl Workspace {
         if self.manual_page_sort(cx) { let _s = crate::devtools::span("manual-order"); self.prepare_manual_order(false, cx); }
         self.folder_current = Some(id.to_string());
         self.view = View::Folder;
+        self.batch.update(cx, |b, _| b.tree_focus = false);
         self.row_menu = None;
         self.shut_create_menu(cx);
         self.doc_menu = false;
@@ -197,7 +198,7 @@ impl Workspace {
         let id = id.to_string();
         match a {
             RowAct::Close => { self.row_menu = None; cx.notify(); }
-            RowAct::Batch => { self.row_menu = None; self.batch.update(cx, |b, _| (b.ids, b.top) = (Some(vec![]), None)); self.folder_page.update(cx, |p, _| p.view_menu = false); cx.notify(); }
+            RowAct::Batch => { window.focus(&self.focus, cx); self.batch.update(cx, |b, _| b.tree_focus = false); self.row_menu = None; self.batch.update(cx, |b, _| (b.ids, b.top) = (Some(Default::default()), None)); self.folder_page.update(cx, |p, _| p.view_menu = false); cx.notify(); }
             RowAct::NewDoc => { self.row_menu = None; self.new_child(&id, window, cx); }
             RowAct::NewFolder => { self.row_menu = None; self.new_folder(Some(id), window, cx); }
             RowAct::Open(OpenIn::Window) => { self.open_in(&id, OpenIn::Window, window, cx); }
@@ -210,7 +211,7 @@ impl Workspace {
             RowAct::Reveal(dir) => { self.row_menu = None; cx.reveal_path(&dir); cx.notify(); }
             RowAct::Zip(dir) => { self.row_menu = None; cx.notify(); crate::folder_zip::export(&self.store, dir, window, cx) }
             RowAct::Pin => self.toggle_pin(&id, cx),
-            RowAct::Delete => self.ask_delete(&id, cx),
+            RowAct::Delete => self.ask_delete(&id, window, cx),
         }
     }
 }

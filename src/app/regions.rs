@@ -101,7 +101,7 @@ pub(crate) fn page_header_with(ws: &Workspace, title: impl IntoElement, left: f3
         .items_center()
         // Clear of the traffic lights, like the document header.
         .pl(if !ws.tabs.corner.get() { px(left) } else if ios && ws.view != crate::shell::View::Trash { px(crate::sidebar::TOUCH_BUTTON_X) } else { px(theme::traffic_lights_w()) })
-        .pr(px(crate::ui::header_right_inset()))
+        .pr(if ios && ws.view != crate::shell::View::Trash && ws.tabs.corner.get() { px(crate::sidebar::TOUCH_BUTTON_X) } else { px(crate::ui::header_right_inset()) })
         .title_bar()
         // 回收站 (设置's sidebar): 展开侧栏, as 设置's own header; a folder's page: the toggle. Either
         // way then the document header's rule, so the text after it starts where a document's

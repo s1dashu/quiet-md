@@ -1320,3 +1320,34 @@ fn file_links_list_read_and_edit_through() {
     assert!(text.contains("先跑全部测试") && text.contains("推之前跑 check.sh"), "{text}");
     assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
 }
+
+/// #793: to-dos in a table's cells are listed by `blocks` (after their table, by its ref and
+/// their cell), and a table read as Markdown and written back with `replace` keeps them.
+#[test]
+fn table_cell_todos_are_listed_and_survive_read_and_replace() {
+    let dir = TestDir::inside("quiet-cli-cell-todos", "lib");
+    let mut store = Store::open_at(dir.to_path_buf()).unwrap();
+    let xml = "<title>Demo</title><checkbox done=\"false\">outside the table</checkbox><table><tr><td>Task</td><td>Who</td></tr>\
+        <tr><td><checkbox done=\"false\">inside the table</checkbox></td><td>Anna</td></tr>\
+        <tr><td><checkbox done=\"true\">done in it</checkbox><p>a note</p></td><td>Bob</td></tr></table>";
+    store.create_from(&fdl_core::api::convert::docxml::parse(xml).unwrap()).unwrap();
+    drop(store);
+    let open = json(&dir, &["blocks", "Demo", "--kind", "todo", "--undone"]);
+    let open = open["blocks"].as_array().unwrap();
+    assert_eq!(open.iter().map(|b| b["text"].as_str().unwrap()).collect::<Vec<_>>(), ["outside the table", "inside the table"]);
+    let table = &open[1];
+    assert!(table["ref"].is_null() && table["id"].is_null() && table["table"].as_str().unwrap().starts_with("#2~"), "{table}");
+    assert_eq!((table["row"].as_u64(), table["col"].as_u64(), table["depth"].as_u64()), (Some(2), Some(1), Some(1)));
+    let text = ok(&dir, &["blocks", "Demo#2", "--kind", "todo"]);
+    assert!(text.contains("todo[ ]  inside the table  (in table #2~") && text.contains("row 2, column 1)") && text.contains("todo[x]  done in it"), "{text}");
+    let js = ok(&dir, &["run", "-e", "return lib.doc('Demo').blocks({ kind: 'todo', done: true }).map(b => b.text).join(',');"]);
+    assert_eq!(js.trim(), "done in it");
+    // read → replace: the cells' to-dos and paragraphs come back as they were.
+    let md = ok(&dir, &["read", "Demo#2"]);
+    assert!(md.contains("| [ ] inside the table | Anna |") && md.contains("| [x] done in it<br>a note | Bob |"), "{md}");
+    let cells = || json(&dir, &["blocks", "Demo"])["blocks"].as_array().unwrap().iter().map(|b| format!("{} {} {} {} {}", b["kind"], b["text"], b["done"], b["row"], b["col"])).collect::<Vec<_>>();
+    let before = cells();
+    assert_eq!(before.len(), 9, "{before:?}");
+    ok(&dir, &["replace", "Demo#2", "--md", &md]);
+    assert_eq!(cells(), before);
+}

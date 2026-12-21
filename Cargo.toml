@@ -1,6 +1,6 @@
 [package]
 name = "quiet_md"
-version = "0.2.13"
+version = "0.2.15"
 edition = "2024"
 description = "A fast, local-first rich text notes app for macOS and Windows, drawn with GPUI and compatible with Feishu DocxXML"
 license = "MIT"
@@ -33,6 +33,7 @@ exclude = ["vendor", "tools/vendor-sync"]
 default-members = [".", "crates/core", "crates/cli"]
 
 [dependencies]
+accesskit = "0.24"
 # Mermaid drawn by pele-rs only natively (below): the web client fetches crates/web-parts for it.
 fdl_core = { path = "crates/core", default-features = false }
 anyhow = "1.0.104"

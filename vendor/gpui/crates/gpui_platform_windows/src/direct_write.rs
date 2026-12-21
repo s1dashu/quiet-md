@@ -501,25 +501,33 @@ impl DirectWriteState {
         font_size: Pixels,
         font_runs: &[FontRun],
     ) -> Result<LineLayout> {
-        let tab_interval = if let Some(first_run) = font_runs.first() {
-            let key = (first_run.font_id, font_size);
+        // quiet.md: a tab stop is four spaces of the first run's font, or of the next run's that has
+        // a space. A font without one (the board's Xiaolai, CJK only: GetGlyphIndices gives glyph 0,
+        // whose advance is 0) made a stop of 0, SetIncrementalTabStop failed with E_INVALIDARG and
+        // the whole line was laid out empty: text starting with Chinese drew nothing (#813). With
+        // no font to measure, DirectWrite keeps its own stops.
+        let mut tab_interval = None;
+        for run in font_runs {
+            let key = (run.font_id, font_size);
             let interval = match self.tab_intervals.get(&key).copied() {
                 Some(interval) => interval,
                 None => {
-                    let space = self
-                        .glyph_for_char(first_run.font_id, ' ')
-                        .context("failed to find the initial font's space glyph")?;
-                    let advance = self.get_advance(first_run.font_id, space)?.width;
-                    let units_per_em = self.font_metrics(first_run.font_id).units_per_em;
-                    let interval = font_size * (4.0 * advance / units_per_em as f32);
+                    let advance = self
+                        .glyph_for_char(run.font_id, ' ')
+                        .filter(|g| g.0 != 0)
+                        .and_then(|space| self.get_advance(run.font_id, space).ok())
+                        .map_or(0., |a| a.width);
+                    let units_per_em = self.font_metrics(run.font_id).units_per_em;
+                    let interval = font_size * (4.0 * advance / units_per_em.max(1) as f32);
                     self.tab_intervals.insert(key, interval);
                     interval
                 }
             };
-            Some(interval)
-        } else {
-            None
-        };
+            if interval > px(0.) {
+                tab_interval = Some(interval);
+                break;
+            }
+        }
         if !text.contains(is_line_separator) {
             return self.layout_line_without_separators(
                 components,
@@ -628,7 +636,7 @@ impl DirectWriteState {
                 if let Some(ref fallbacks) = font_info.fallbacks {
                     format.SetFontFallback(fallbacks)?;
                 }
-                if let Some(tab_interval) = tab_interval {
+                if let Some(tab_interval) = tab_interval.filter(|t| *t > px(0.)) {
                     format.SetIncrementalTabStop(tab_interval.as_f32())?;
                 }
 

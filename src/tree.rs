@@ -127,10 +127,20 @@ impl<'a> Tree<'a> {
     /// Of `ids`, those none of the others holds, in their order (上层优先): a folder
     /// picked with something in it is moved, copied or deleted once, as a whole.
     pub fn outermost(&self, ids: &[String]) -> Vec<String> {
-        let inner: HashSet<String> = ids.iter().flat_map(|id| self.subtree(id).into_iter().skip(1)).collect();
-        let mut out: Vec<String> = vec![];
-        for id in ids { if !inner.contains(id) && !out.contains(id) { out.push(id.clone()); } }
-        out
+        // A selection may include every expanded row. Walk each subtree only once.
+        let mut inner = HashSet::new();
+        let mut stack: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) { continue }
+            if let Some(&note) = self.notes.get(id) { inner.insert(note); stack.push(note); }
+            for child in self.children(Some(id)) {
+                inner.insert(child.id.as_str());
+                stack.push(child.id.as_str());
+            }
+        }
+        seen.clear();
+        ids.iter().filter(|id| !inner.contains(id.as_str()) && seen.insert(id.as_str())).cloned().collect()
     }
 
     /// How many documents the rows `ids` hold under them (删除's 「包括其中的 M 篇文档」):

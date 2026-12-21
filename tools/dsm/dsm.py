@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # docs/ARCHITECTURE.md (Layering). Feature layers of one level are listed one after the other: a use
 # from a later one to an earlier one is counted as a violation only where `SIBLINGS` says so.
 LAYERS = [
-    ('核心·基础', r'core/(time|lang|paths|app_dirs|proxy|emoji|palette|highlight|natural|spell|file_ids|vfs|order_key|hash|provenance|xml|drop_later|journal|image_bytes|disk|device|\(root\))$'),
+    ('核心·基础', r'core/(time|lang|paths|perf|app_dirs|proxy|emoji|palette|highlight|natural|spell|file_ids|vfs|order_key|hash|provenance|xml|drop_later|journal|image_bytes|disk|device|\(root\))$'),
     ('核心·实体', r'core/(model|props|comments|block_ref|diagram|picture|spacing|table_model|board_model|app_url|changes|library_paths|app_settings|object_model|doc_kind|feishu_link)$'),
     ('核心·画板引擎', r'core/board$'),
     ('核心·格式读写', r'core/(markdown|docxml|comment_sidecar|diff|merge|paste|html_page|template|guides|proofing|whiteboard|doc_stats)$'),
@@ -35,7 +35,7 @@ LAYERS = [
     ('核心·同步与历史', r'core/(sync_base|file_diff|history_ops|provenance_log|git_export|git_push|remote|control|mirror)$'),
     ('核心·接口', r'core/api$'),
     ('核心·其他', r'core/'),
-    ('桌面·底层', r'app/(l10n|prefs|shell|devtools|platform|reduce_motion|assets|curl|url_session|logging|shortcuts|web_parts|crash|external_link|hotpatch|on_top|profile|zoom|nav_history|entries|disk_watch|local_files|show_aside|printing|siyuan|guides|android|ios_auth|ios_apple|agent_context|urls|pictures|clipboard|bidi)$'),
+    ('桌面·底层', r'app/(l10n|prefs|shell|devtools|platform|reduce_motion|assets|curl|url_session|logging|shortcuts|web_parts|crash|external_link|hotpatch|on_top|profile|zoom|nav_history|entries|disk_watch|local_files|show_aside|printing|siyuan|guides|android|ios_auth|ios_apple|agent_context|urls|pictures|clipboard|bidi|reminders)$'),
     ('桌面·设计系统', r'app/(design|ui|editor_ui|rich_text|theme|themes|input|fonts|font_\w+|emoji_style|toast|editor_theme|feishu_theme|thumb_style|regions|focus|highlight)$'),
     ('桌面·数据', r'app/(shared_store|page_order)$'),
     ('桌面·画板视图', r'app/board$'),
@@ -47,7 +47,7 @@ LAYERS = [
     ('桌面·移动与网页', r'app/(phone\w*|ios_\w+|web\w*)$'),
     ('桌面·AI 面板', r'app/(agent_\w+)$'),
     ('桌面·其他', r'app/'),
-    ('桌面·外壳', r'app/(app|main|web|\(root\)|settings|render|window_control|native_header\w*|tray|single_instance|autostart|update|releases|selftest|big_alloc|changelog|usage|reminders)$'),
+    ('桌面·外壳', r'app/(app|main|web|\(root\)|settings|render|window_control|native_header\w*|tray|single_instance|autostart|update|releases|selftest|big_alloc|changelog|usage)$'),
 ]
 SHELL = '桌面·外壳'
 # Layers side by side: a use between two of them, either way, is a violation too (engines don't use each other).

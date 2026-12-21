@@ -162,7 +162,7 @@ impl Pen<'_> {
         TextRun { len, font: f, color, background_color: None, underline: None, strikethrough: None }
     }
     fn shape(&self, text: &str, size: f32, weight: FontWeight, color: Hsla) -> ShapedLine {
-        let text: SharedString = text.replace('\n', " ").into();
+        let text: SharedString = super::cell::one_line(text).into();
         self.ts.shape_line(text.clone(), self.s(size), &[Self::run(text.len(), weight, color)], None)
     }
     /// One line of text at `x`, centred on `y_mid` (a 20pt line), ending in … past `max`; its width.
@@ -170,7 +170,7 @@ impl Pen<'_> {
         if text.is_empty() || max <= px(0.) { return px(0.) }
         let mut line = self.shape(text, size, weight, color);
         if line.width > max {
-            let text: SharedString = text.replace('\n', " ").into();
+            let text: SharedString = super::cell::one_line(text).into();
             let run = Self::run(text.len(), weight, color);
             let (cut, runs) = self.ts.line_wrapper(run.font.clone(), self.s(size)).truncate_line(text, max, "…", std::slice::from_ref(&run), TruncateFrom::End);
             line = self.ts.shape_line(cut, self.s(size), &runs, None);

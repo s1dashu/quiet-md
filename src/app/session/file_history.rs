@@ -185,6 +185,24 @@ impl Workspace {
         self.run_file_history(window, cx);
     }
 
+    /// A toast can outlive its undo step. Never undo a later edit or the focused editor.
+    pub(crate) fn undo_deletion(&mut self, token: u64, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_history.busy || self.store.file_task_busy() || self.tree_writes_pending()
+            || !self.file_history.requests.is_empty() {
+            return self.show_toast(crate::l10n::tr("可在回收站中恢复文档", "You can restore the document from Trash"), cx)
+        }
+        if self.file_history.undo.last().is_none_or(|r| r.token != token) {
+            // Other pages may have gone since. Restore this one only if the same deletion still stands.
+            if self.trash.iter().any(|t| t.id == id)
+                && self.file_history.undo.iter().rev().find(|r| r.changes.iter().any(|c| c.id == id)).is_some_and(|r| r.token == token) {
+                self.restore_doc(id, cx);
+            }
+            return
+        }
+        self.file_history.requests.push_back(false);
+        self.run_file_history(window, cx);
+    }
+
     fn run_file_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_history.busy || self.file_history.requests.is_empty() { return; }
         if self.tree_writes_pending() {

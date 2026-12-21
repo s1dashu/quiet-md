@@ -173,6 +173,21 @@ struct Lightbox {
     /// A Mermaid block's diagram shown instead of the images (`ids` is that block
     /// alone): no turning, no other pictures, 下载 saves the SVG.
     diagram: Option<crate::mermaid::Diagram>,
+    diagram_full: Option<(Arc<RenderImage>, Subscription)>,
+}
+
+/// `blocks` with each picture from the web named by its copy downloaded into `remote_dir`, where it is
+/// there (#849): its address alone left other apps an HTML picture to fetch, which WPS never showed.
+pub(crate) fn with_local_copies(blocks: &[Block], remote_dir: &Path) -> Vec<Block> {
+    fn walk(dir: &Path, b: &mut Block) {
+        if let BlockKind::Image { src, .. } = &mut b.kind
+            && (src.starts_with("http://") || src.starts_with("https://"))
+            && let p = dir.join(remote_name(src)) && p.fs_is_file() { *src = p.to_string_lossy().into_owned(); }
+        for c in &mut b.children { walk(dir, c) }
+    }
+    let mut out = blocks.to_vec();
+    for b in &mut out { walk(remote_dir, b) }
+    out
 }
 
 pub struct ImageUi {
@@ -234,6 +249,9 @@ impl ImageUi {
     fn remote_path(&self, url: &str) -> PathBuf {
         self.remote_dir.join(remote_name(url))
     }
+
+    /// `blocks` for the clipboard, a picture from the web as the copy of it already downloaded (#849).
+    pub(super) fn with_local_copies(&self, blocks: &[Block]) -> Vec<Block> { with_local_copies(blocks, &self.remote_dir) }
 
     fn resolve(&self, src: &str) -> Src {
         if src.starts_with("http://") || src.starts_with("https://") {
@@ -1379,7 +1397,6 @@ impl Editor {
     // ---- lightbox
 
     /// The viewer is up (iOS: its black room wants the status bar's light text).
-    #[cfg(mobile)]
     pub fn viewer_open(&self) -> bool { self.img.lightbox.as_ref().is_some_and(|l| l.closing.is_none()) }
 
     fn open_lightbox(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1395,12 +1412,33 @@ impl Editor {
 
     /// A Mermaid block's diagram in the viewer, to zoom and pan (#614).
     pub(super) fn open_diagram(&mut self, id: BlockId, d: crate::mermaid::Diagram, window: &mut Window, cx: &mut Context<Self>) {
+        let task = d.viewer(window, cx);
         self.open_viewer(vec![id], 0, Some(d), window, cx);
+        let Some(task) = task else { return };
+        let opened = self.img.lightbox.as_ref().unwrap().opened;
+        cx.spawn(async move |this, cx| {
+            let Some(image) = task.await else { return };
+            let _ = this.update(cx, |e, cx| {
+                let Some(lb) = &mut e.img.lightbox else { return };
+                if lb.opened != opened || lb.closing.is_some() || lb.diagram.is_none() { return; }
+                // The tab can close while the viewer is still up.
+                let release = cx.on_release(|e, cx| {
+                    if let Some((im, _)) = e.img.lightbox.as_mut().and_then(|lb| lb.diagram_full.take()) {
+                        cx.defer(move |cx| cx.drop_image(im, None));
+                    }
+                });
+                lb.diagram_full = Some((image, release));
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn open_viewer(&mut self, ids: Vec<BlockId>, ix: usize, diagram: Option<crate::mermaid::Diagram>, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         let vp = window.viewport_size();
+        if let Some((old, _)) = self.img.lightbox.as_mut().and_then(|lb| lb.diagram_full.take()) {
+            let _ = window.drop_image(old);
+        }
         self.img.lightbox = Some(Lightbox {
             ids,
             ix,
@@ -1429,6 +1467,7 @@ impl Editor {
             // away, left it popping up on the way back).
             refocus: !crate::design::touch() || self.focus.is_focused(window) && window.insets().ime.bottom > px(0.),
             diagram,
+            diagram_full: None,
         });
         // (a picture has nothing to type into: the keyboard goes while it shows, back after if it was up)
         if crate::design::touch() { window.dismiss_virtual_keyboard(); }
@@ -1448,6 +1487,10 @@ impl Editor {
             if lb.refocus { window.focus(&self.focus, cx); } else { self.img.quiet.set(true); window.blur(cx); }
             cx.notify();
         }
+    }
+
+    fn lb_pending(&self, id: BlockId) -> bool {
+        matches!(self.core.kind_of(id), Some(BlockKind::Image { src, .. }) if matches!(self.img.resolve(src), Src::Pending))
     }
 
     /// Path, crop and pixel size of the visible part of image `id`.
@@ -1714,6 +1757,7 @@ impl Editor {
                 let _ = window.drop_image(im);
             }
             for im in lb.thumbs.take().into_values().flatten() { let _ = window.drop_image(im); }
+            if let Some((im, _)) = lb.diagram_full.take() { let _ = window.drop_image(im); }
             self.img.lightbox = None;
             self.img.chrome_task = None;
             return;
@@ -1729,6 +1773,12 @@ impl Editor {
         let diagram = lb.diagram.is_some();
         let gone = |id: BlockId| if diagram { !matches!(self.core.kind_of(id), Some(BlockKind::Code { lang, .. }) if lang == crate::mermaid::LANG) } else { self.lb_source(id).is_none() };
         if cur.is_none_or(gone) {
+            // A tap can land on a newly visible picture before its download finishes
+            // (#733). Keep the viewer and its initial fit until the download notifies us.
+            if !diagram && cur.is_some_and(|id| self.lb_pending(id)) {
+                if animating { window.request_animation_frame(); }
+                return;
+            }
             // The image went away (undo, another edit).
             if let Some(lb) = &mut self.img.lightbox
                 && lb.closing.is_none()
@@ -1752,8 +1802,10 @@ impl Editor {
     pub(super) fn lightbox_el(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let lb = self.img.lightbox.as_ref()?;
         let id = *lb.ids.get(lb.ix)?;
-        let source = if lb.diagram.is_some() { None } else { Some(self.lb_source(id)?) };
-        let (w, h) = self.lb_size()?;
+        let source = if lb.diagram.is_some() { None } else { self.lb_source(id) };
+        let pending = lb.diagram.is_none() && source.is_none();
+        if pending && !self.lb_pending(id) { return None }
+        let (w, h) = if pending { (0., 0.) } else { self.lb_size()? };
         let (vw, vh) = lb.vp;
         let fade = match lb.closing {
             Some(t) => 1. - (t.elapsed().as_secs_f32() / FADE).min(1.),
@@ -1770,9 +1822,12 @@ impl Editor {
         let backdrop = if touch { 1. - (lb.pull.1.abs() / 300.).min(0.7) } else { 0.8 };
         let chrome = if touch { 1. } else { chrome };
         let can_drag = sw > vw + 0.5 || sh > vh + 0.5;
-        let pic = if let Some(d) = &lb.diagram {
-            // On the page it was coloured for.
-            div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).rounded(px(8.)).bg(crate::theme::Theme::code_bg()).child(img(d.source()).size_full().object_fit(ObjectFit::Fill))
+        let pic = if pending {
+            div().absolute().inset_0().child(loading_el())
+        } else if let Some(d) = &lb.diagram {
+            // Keep showing the cached preview until the full drawing arrives.
+            let picture = lb.diagram_full.as_ref().map(|(im, _)| ImageSource::Render(im.clone())).unwrap_or_else(|| d.source());
+            div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).rounded(px(8.)).bg(crate::theme::Theme::code_bg()).child(img(picture).size_full().object_fit(ObjectFit::Fill))
         } else if let Some((path, crop, _, _)) = source.as_ref().filter(|_| lb.rot == 0) {
             let (path, crop) = (path, *crop);
             let (frw, frh) = (crop[2] - crop[0], crop[3] - crop[1]);
@@ -1942,7 +1997,11 @@ impl Editor {
             .h(px(vh))
             .bg(theme::rgbaf(0, 0, 0, backdrop))
             .opacity(fade)
-            .on_pinch(cx.listener(|e, ev: &PinchEvent, _, cx| e.lb_pinch(ev, cx)))
+            .on_pinch(cx.listener(|e, ev: &PinchEvent, window, cx| {
+                cx.stop_propagation();
+                if crate::design::touch() { e.lb_pinch(ev, cx) }
+                else if ev.delta != 0. { e.lb_zoom_at(1. + ev.delta, ev.position, window, cx) }
+            }))
             .on_action(cx.listener(|e, _: &LbClose, window, cx| e.close_lightbox(window, cx)))
             .on_action(cx.listener(|e, _: &LbPrev, _, cx| e.lb_go(-1, cx)))
             .on_action(cx.listener(|e, _: &LbNext, _, cx| e.lb_go(1, cx)))
@@ -2391,23 +2450,30 @@ const FETCH_FOR: std::time::Duration = std::time::Duration::from_secs(90);
 /// `url` into `dest`, with each of `refs` in turn until one works or `within` is over.
 fn fetch(url: &str, dest: &Path, refs: &[Option<String>], within: std::time::Duration) -> bool {
     let until = Instant::now() + within;
-    refs.iter().any(|r| Instant::now() < until && download(url, dest, r.as_deref(), until))
-        // (#756: curl can fail where the browser didn't — missing on an older Windows 10, Schannel unable to
-        // check a certificate's revocation, the system proxy it doesn't read — so in-process once more)
-        || refs.iter().any(|r| Instant::now() < until && download_in_process(url, dest, r.as_deref()))
+    if !cfg!(target_os = "ios") && refs.iter().any(|r| Instant::now() < until && download(url, dest, r.as_deref(), until)) { return true }
+    // (#756: curl can fail where the browser didn't — missing on an older Windows 10, Schannel unable to
+    // check a certificate's revocation, the system proxy it doesn't read — so in-process once more)
+    refs.iter().any(|r| Instant::now() < until && download_before(url, dest, r.as_deref(), until))
 }
 
-/// [`download`] without curl: ureq over rustls, through the proxy Settings or the system gives.
-#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
-fn download_in_process(url: &str, dest: &Path, referer: Option<&str>) -> bool {
-    use fdl_core::remote::Http;
+/// Fetch without curl (the only path on iOS), using the platform's HTTP client.
+#[cfg(not(target_family = "wasm"))]
+fn download_before(url: &str, dest: &Path, referer: Option<&str>, until: Instant) -> bool {
     if !url.starts_with("https://") { return false }
     let Some(dir) = dest.parent() else { return false };
-    if fdl_core::vfs::create_dir_all(dir).is_err() { return false }
+    let Some(assets) = dir.parent() else { return false };
+    if !assets.fs_symlink_metadata().is_ok_and(|m| m.is_dir())
+        || fdl_core::vfs::create_dir_all(dir).is_err() || !dir.fs_symlink_metadata().is_ok_and(|m| m.is_dir()) { return false }
     let mut headers = vec![("User-Agent".to_string(), BROWSER_UA.to_string()), ("Accept".to_string(), "image/avif,image/webp,image/png,image/*,*/*;q=0.8".to_string())];
     if let Some(r) = referer { headers.push(("Referer".into(), r.into())) }
-    let req = fdl_core::remote::Request { method: "GET".into(), url: url.into(), headers, body: None };
-    let Ok(res) = fdl_core::remote::UreqHttp::new(None).send(req) else { return false };
+    #[cfg(target_os = "ios")]
+    let Ok(res) = ({
+        static IMAGES: std::sync::OnceLock<crate::url_session::NsHttp> = std::sync::OnceLock::new();
+        let req = fdl_core::remote::Request { method: "GET".into(), url: url.into(), headers, body: None };
+        IMAGES.get_or_init(crate::url_session::NsHttp::new).send_before(req, Some(until))
+    }) else { return false };
+    #[cfg(not(target_os = "ios"))]
+    let Ok(res) = fdl_core::remote::UreqHttp::new(None).get_before(url, headers, until) else { return false };
     if !(200..300).contains(&res.status) || !downloaded_picture(&res.body) { return false }
     let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
     let ok = fdl_core::vfs::write(&tmp, &res.body).is_ok() && fdl_core::vfs::rename(&tmp, dest).is_ok();
@@ -2415,11 +2481,16 @@ fn download_in_process(url: &str, dest: &Path, referer: Option<&str>) -> bool {
     ok
 }
 
-#[cfg(any(target_family = "wasm", target_os = "ios"))]
-fn download_in_process(_: &str, _: &Path, _: Option<&str>) -> bool { false }
+#[cfg(target_family = "wasm")]
+fn download_before(_: &str, _: &Path, _: Option<&str>, _: Instant) -> bool { false }
+
+#[cfg(test)]
+fn download_in_process(url: &str, dest: &Path, referer: Option<&str>) -> bool {
+    download_before(url, dest, referer, Instant::now() + FETCH_FOR)
+}
 
 /// Bytes that read as a picture we show: a size from the header, or an SVG with one.
-#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+#[cfg(not(target_family = "wasm"))]
 fn downloaded_picture(b: &[u8]) -> bool {
     image::ImageReader::new(std::io::Cursor::new(b)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok()).is_some()
         || looks_svg(b) && svg_size(b).is_some()
@@ -2545,7 +2616,7 @@ pub(crate) fn local_file(src: &str) -> Option<PathBuf> {
 }
 
 /// File name of a remote image's download in `assets/remote`.
-fn remote_name(url: &str) -> String {
+pub(crate) fn remote_name(url: &str) -> String {
     let mut h = rustc_hash::FxHasher::default();
     url.hash(&mut h);
     format!("{:016x}", h.finish())

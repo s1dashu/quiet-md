@@ -174,12 +174,12 @@ export const OLD_APPS_FOR = 30 * 24 * 3600_000;
  */
 export async function oldApps(env: Env, user: string): Promise<OldApp[]> {
   const t = now();
-  const rows = await env.DB.prepare("SELECT device_name, platform, app_version, last_seen, protocol FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND kind != 'web' AND last_seen > ? AND protocol IN (0, 3) ORDER BY last_seen DESC LIMIT 50").bind(user, t, t - OLD_APPS_FOR).all<any>();
+  const rows = await env.DB.prepare("SELECT device_name, platform, app_version, last_seen, protocol FROM sessions WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? AND kind != 'web' AND last_seen > ? AND protocol IN (0, 3) ORDER BY last_seen DESC").bind(user, t, t - OLD_APPS_FOR).all<any>();
   const encrypts = (v: string) => {
-    const n = (v ?? "").split(/[.+-]/).slice(0, 3).map(Number);
+    const n = (v ?? "").split("/")[0].split(/[.+-]/).slice(0, 3).map(Number);
     return n.length === 3 && n.every(Number.isInteger) && n[0] === 0 && n[1] === 2 && n[2] >= 7 && n[2] <= 13;
   };
-  return rows.results.filter((r) => r.protocol === 3 || encrypts(r.app_version)).map((r) => ({ device_name: r.device_name, platform: r.platform, app_version: r.app_version, last_seen: r.last_seen }));
+  return rows.results.filter((r) => r.protocol === 3 || encrypts(r.app_version)).slice(0, 50).map((r) => ({ device_name: r.device_name, platform: r.platform, app_version: r.app_version, last_seen: r.last_seen }));
 }
 
 /** Whether the account has a library made plaintext: an app that encrypts may not encrypt anything of it again. */

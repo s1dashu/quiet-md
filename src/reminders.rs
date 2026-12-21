@@ -6,6 +6,19 @@
 //! notification (`app::notify_system`): Notification Center on macOS, a toast on Windows, the
 //! desktop's notifications on Linux.
 
+use gpui::App;
+use std::rc::Rc;
+
+/// How the shell plans its next look again now (`app::reminders`, set when it starts).
+pub struct LookAgain(pub Rc<dyn Fn(&mut App)>);
+impl gpui::Global for LookAgain {}
+
+/// Plans the next look again now: a 倒计时 just set can end before the one planned, up to a minute
+/// away (#791).
+pub fn look_again(cx: &mut App) {
+    if let Some(f) = cx.try_global::<LookAgain>().map(|l| l.0.clone()) { f(cx) }
+}
+
 /// A reminder that fell due on a page: its id, title, time and notification.
 pub type Due = (String, String, i64, String);
 

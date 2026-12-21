@@ -1,6 +1,6 @@
 //! The window's side of `page_keys` (its `impl Workspace`): moved here from src/page_keys.rs,
 //! which keeps the feature's own types and logic.
-use crate::app::Workspace; use crate::shell::RowMenu;
+use crate::app::Workspace;
 use gpui::*;
 use crate::page_keys::page_step;
 
@@ -36,7 +36,7 @@ impl Workspace {
                 _ if menu => {
                     let b = self.folder_page.read(cx).folders.slots.borrow().get(&id).copied();
                     let pos = b.map_or(point(px(0.), px(0.)), |b| point(b.left() + px(16.), b.top() + px(16.)));
-                    self.row_menu = Some(RowMenu { id, pos, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
+                    self.row_menu = Some(self.row_menu_at(id, pos, false, window));
                     cx.notify();
                     return true;
                 }

@@ -87,6 +87,13 @@ impl BtnUi {
     }
 }
 
+/// What a 打开链接 button's link opens, as the panel takes it: a web address, or a file's, a
+/// folder's or another app's link (`external_link::link_input`, #801); `None` for anything else.
+fn link_to_open(src: &str) -> Option<&str> {
+    let src = src.trim();
+    (is_link_input(src) || crate::external_link::link_input(src).is_some()).then_some(src)
+}
+
 fn text_error(t: &str) -> Option<&'static str> {
     if t.trim().is_empty() {
         Some(crate::l10n::text("按钮不能为空"))
@@ -157,11 +164,13 @@ impl Editor {
         let Some(b) = self.core.button_at(at) else { return };
         match b.action {
             ButtonAction::OpenLink => {
-                let src = b.src.trim();
-                if is_link_input(src) {
-                    if !crate::editor::link::follow(cx, src) { self.toast_kind(ToastKind::Info, crate::editor::link::not_opened(), cx); }
-                } else {
-                    self.toast_kind(ToastKind::Error, crate::l10n::tr("请输入有效的链接", "Enter a valid link"), cx);
+                match link_to_open(&b.src) {
+                    // A page or a file here as a link in the text opens it (`LinkTo::url`); the rest as the text's links do (`link::follow`).
+                    Some(src) => match super::link::LinkTo::url(src) {
+                        Some(to) => cx.emit(to.event(self.link_ui.click_in)),
+                        None => if !crate::editor::link::follow(cx, src) { self.toast_kind(ToastKind::Info, crate::editor::link::not_opened(), cx); },
+                    },
+                    None => self.toast_kind(ToastKind::Error, crate::l10n::tr("请输入有效的链接", "Enter a valid link"), cx),
                 }
             }
             ButtonAction::DuplicatePage => cx.emit(EditorEvent::Duplicate),
@@ -316,7 +325,7 @@ impl Editor {
         let text = self.btn.text.read(cx).text.clone();
         let link = self.btn.url.read(cx).text.trim().to_string();
         p.text_err = text_error(&text);
-        p.link_err = p.preview.action == ButtonAction::OpenLink && !is_link_input(&link) && crate::external_link::link_input(&link).is_none();
+        p.link_err = p.preview.action == ButtonAction::OpenLink && link_to_open(&link).is_none();
         p.drop = false;
         if p.text_err.is_some() || p.link_err {
             return cx.notify();
@@ -571,5 +580,20 @@ impl Editor {
             );
         }
         div().id("btn-type-menu-box").child(el)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link_to_open;
+
+    #[test]
+    fn a_button_opens_files_and_other_apps_links() {
+        for ok in ["https://quiet.md", "quiet.md", "obsidian://open?vault=Notes", "file:///Users/me/a%20b.pdf", "/Users/me/Notes", "~/Documents", "whatsapp://send?phone=1"] {
+            assert_eq!(link_to_open(&format!(" {ok} ")), Some(ok), "{ok}");
+        }
+        for no in ["", "not a link", "javascript:alert(1)", "ms-msdt:/id"] {
+            assert_eq!(link_to_open(no), None, "{no}");
+        }
     }
 }

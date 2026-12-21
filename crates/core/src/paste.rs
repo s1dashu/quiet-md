@@ -2375,7 +2375,7 @@ fn table_cells(line: &str) -> Vec<String> {
 }
 
 /// GFM pipe table at the start of `lines`: (table, lines used).
-fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
+pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     let head = lines.first()?;
     let sep = lines.get(1)?;
     if !head.contains(['|', '\u{ff5c}']) {
@@ -2416,9 +2416,9 @@ fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
         .map(|r| {
             (0..ncols)
                 .map(|c| {
-                    let mut b = Block::new(BlockKind::Text, md_inline(r.get(c).map_or("", String::as_str)));
-                    b.align = aligns[c];
-                    TableCell { blocks: vec![b], ..TableCell::empty() }
+                    let mut blocks = cell_blocks(r.get(c).map_or("", String::as_str));
+                    for b in &mut blocks { b.align = aligns[c]; }
+                    TableCell { blocks, ..TableCell::empty() }
                 })
                 .collect()
         })
@@ -2427,6 +2427,40 @@ fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     let mut t = Table { col_widths, header_rows: 1, header_col: false, caption: None, rows, nowrap: vec![] };
     t.repair();
     Some((Block::new(BlockKind::Table(t), RichText::default()), n))
+}
+
+/// A pipe table's cell as blocks: one paragraph, its `<br>`s line breaks; but with a line that
+/// starts `[ ]` / `[x]`, a block a line, those to-dos (as the Markdown writer puts a cell's to-dos).
+fn cell_blocks(raw: &str) -> Vec<Block> {
+    // Its lines: split at the `<br>`s md_inline reads as line breaks (not escaped, not in code).
+    let mut lines = vec![];
+    let (mut start, mut i) = (0, 0);
+    while let Some(c) = raw[i..].chars().next() {
+        let rest = &raw[i..];
+        if c == '\\' && rest[1..].chars().next().is_some_and(|n| n.is_ascii_punctuation()) { i += 2; continue; }
+        if c == '`' {
+            let n = rest.bytes().take_while(|&b| b == b'`').count();
+            i += find_run(&rest[n..], &rest[..n], b'`').map_or(n, |end| 2 * n + end);
+            continue;
+        }
+        if let Some(t) = ["<br>", "<br/>", "<br />"].into_iter().find(|t| rest.get(..t.len()).is_some_and(|r| r.eq_ignore_ascii_case(t))) {
+            lines.push(&raw[start..i]);
+            i += t.len();
+            start = i;
+            continue;
+        }
+        i += c.len_utf8();
+    }
+    lines.push(&raw[start..]);
+    fn todo(l: &str) -> Option<(bool, &str)> {
+        let (done, rest) = match l.get(..3)? { "[ ]" => (false, &l[3..]), "[x]" | "[X]" => (true, &l[3..]), _ => return None };
+        (rest.is_empty() || rest.starts_with(' ')).then(|| (done, rest.strip_prefix(' ').unwrap_or(rest)))
+    }
+    if !lines.iter().any(|l| todo(l).is_some()) { return vec![Block::new(BlockKind::Text, md_inline(raw))] }
+    lines.into_iter().map(|l| match todo(l) {
+        Some((done, rest)) => Block::new(BlockKind::Todo { done }, md_inline(rest)),
+        None => Block::new(BlockKind::Text, md_inline(l)),
+    }).collect()
 }
 
 /// What another app's copy pastes as, `html` its HTML read as blocks: those blocks, unless they are

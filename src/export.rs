@@ -53,13 +53,19 @@ pub(crate) fn pdf(doc: Option<(Document, Vec<String>)>, window: &mut Window, cx:
         }
         cx.update(|cx| toast(h, ToastKind::Info, crate::l10n::text("正在导出文档"), cx));
         let style = crate::themes::active();
-        let html = crate::html::to_html(&doc, &crate::html::Options { sub_pages: &subs, style });
-        let _ = fdl_core::vfs::remove_file(&path);
-        let res = printing::run(html, name, Job::Pdf(path.clone()), view, cx).await;
-        let ok = matches!(res, Ok(true)) && path.fs_is_file();
+        let html = crate::html::print_html(&doc, &crate::html::Options { sub_pages: &subs, style }, cx).await;
+        // Never remove the previous export while WebKit or WebView2 can still fail (#730).
+        let tmp = path.with_file_name(format!(".quiet-{}.pdf", uuid::Uuid::new_v4()));
+        let res = printing::run(html, name, Job::Pdf(tmp.clone()), view, cx).await;
+        let ok = matches!(res, Ok(true)) && fdl_core::vfs::read_head(&tmp, 5).is_ok_and(|head| head == b"%PDF-")
+            && fdl_core::vfs::rename(&tmp, &path).is_ok();
+        if !ok { let _ = fdl_core::vfs::remove_file(&tmp); }
         // A failure with its own message (no WebView2, no WebKitGTK) says it.
         let why = match res { Err(e) => e, _ => crate::l10n::text("导出失败，请重试").to_string() };
-        cx.update(|cx| if ok { done(h, crate::l10n::text("正在导出文档"), cx) } else { toast(h, ToastKind::Error, &why, cx) });
+        cx.update(|cx| {
+            done(h, crate::l10n::text("正在导出文档"), cx);
+            if !ok { toast(h, ToastKind::Error, &why, cx); }
+        });
     })
     .detach();
 }
@@ -70,15 +76,15 @@ pub(crate) fn print(doc: Option<(Document, Vec<String>)>, window: &mut Window, c
     if !supported(h, cx) { return }
     let Some((doc, subs)) = doc else { return };
     let name = file_name(&doc);
-    let html = crate::html::to_html(&doc, &crate::html::Options { sub_pages: &subs, style: crate::themes::active() });
     let view = crate::platform::handle_of(window);
     cx.spawn(async move |cx| {
         if let Err(e) = printing::ready(cx).await { cx.update(|cx| toast(h, ToastKind::Error, &e, cx)); return }
         cx.update(|cx| toast(h, ToastKind::Info, crate::l10n::text("文档打印中"), cx));
+        let html = crate::html::print_html(&doc, &crate::html::Options { sub_pages: &subs, style: crate::themes::active() }, cx).await;
         let res = printing::run(html, name, Job::Print, view, cx).await;
-        cx.update(|cx| match res {
-            Ok(_) => done(h, crate::l10n::text("文档打印中"), cx),
-            Err(e) => toast(h, ToastKind::Error, &e, cx),
+        cx.update(|cx| {
+            done(h, crate::l10n::text("文档打印中"), cx);
+            if let Err(e) = res { toast(h, ToastKind::Error, &e, cx); }
         });
     })
     .detach();
@@ -91,6 +97,7 @@ pub struct ExportMd {
     doc: Document,
     subs: Vec<String>,
     all: bool,
+    library: PathBuf,
     /// The window's dialog keys (`Workspace::dialog_focus`), which this one holds while open.
     keys: FocusHandle,
 }
@@ -98,15 +105,18 @@ pub struct ExportMd {
 impl EventEmitter<Ask> for ExportMd {}
 
 impl ExportMd {
-    pub fn new(doc: Document, subs: Vec<String>, all: bool, keys: FocusHandle) -> Self { ExportMd { doc, subs, all, keys } }
+    pub fn new(doc: Document, subs: Vec<String>, all: bool, keys: FocusHandle) -> Self { ExportMd { doc, subs, all, keys, library: crate::store::Store::active_dir() } }
 
     /// 导出: written off the main thread once the user picked where, saying in the window how it went.
     pub fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (doc, subs, all, h) = (self.doc.clone(), self.subs.clone(), self.all, window.window_handle());
+        let library = self.library.clone();
         let path = save_path(&format!("{}.md", file_name(&doc)), cx);
         cx.spawn(async move |_, cx| {
             let Some(path) = path.await else { return };
-            let written = crate::markdown::export_to(&doc, &path, &subs, all, &crate::store::Store::active_dir(), Some(fdl_core::table::block_markdown));
+            let written = cx.background_executor().spawn(async move {
+                crate::markdown::export_to(&doc, &path, &subs, all, &library, Some(fdl_core::table::block_markdown))
+            }).await;
             let missing = *written.as_ref().unwrap_or(&0);
             if written.is_err() {
                 cx.update(|cx| toast(h, ToastKind::Error, crate::l10n::text("导出失败，请重试"), cx));

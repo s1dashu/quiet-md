@@ -54,6 +54,18 @@ pub(crate) struct SortSpec { pub field: PageSort, pub dir: SortDir }
 /// `FolderPage`) is what every folder without a nearer folder here follows.
 pub(crate) type FolderSorts = HashMap<String, SortSpec>;
 
+pub(crate) fn sort_owner<'a>(overrides: &FolderSorts, parent: Option<&'a str>, entries: &'a [Entry]) -> Option<&'a str> {
+    if overrides.is_empty() { return None }
+    let mut cur = parent;
+    // A parent chain with a cycle ends at the cap; it is not a folder's sort anyway.
+    for _ in 0..4096 {
+        let id = cur?;
+        if overrides.contains_key(id) { return Some(id) }
+        cur = entries.iter().find(|e| e.id == id).and_then(|e| e.meta.parent.as_deref()).filter(|p| *p != id);
+    }
+    None
+}
+
 /// `Settings::folder_sorts` read as sorts: an entry whose field this build does not
 /// know is ignored, and a missing or unknown direction is the field's first. Ids are
 /// kept exactly as saved, so a folder that leaves and comes back keeps its sort; one

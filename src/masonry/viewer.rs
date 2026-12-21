@@ -139,12 +139,23 @@ impl super::Masonry {
     }
 
     fn picture_zoom(&self, factor: f32, window: &mut Window) {
+        self.picture_zoom_at(factor, None, window);
+    }
+
+    fn picture_zoom_at(&self, factor: f32, at: Option<Point<Pixels>>, window: &mut Window) {
         let mut v = self.viewer.borrow_mut();
         let Some(v) = v.as_mut() else { return };
         let z = (v.zoom * factor).clamp(1., 8.);
         let k = z / v.zoom;
         v.zoom = z;
-        v.pan = (v.pan.0 * k, v.pan.1 * k);
+        // Keep the point under the fingers fixed relative to the fitted picture, clear of the sidebar.
+        let (x, y) = at.map_or((0., 0.), |p| {
+            let vp = window.viewport_size();
+            let left = self.left.get();
+            let (_, [x, y, w, h]) = fit(v.pic(v.ix), f32::from(vp.width) - left, f32::from(vp.height));
+            (f32::from(p.x) - left - x - w / 2., f32::from(p.y) - y - h / 2.)
+        });
+        v.pan = (x + (v.pan.0 - x) * k, y + (v.pan.1 - y) * k);
         if z == 1. { v.pan = (0., 0.); }
         window.refresh();
     }
@@ -295,6 +306,10 @@ impl super::Masonry {
                 // a click without a drag, on the picture or around it, closes
                 let click = w.viewer.borrow_mut().as_mut().is_some_and(|v| v.press.take().is_some() && !v.moved);
                 if click { w.close_picture(window, cx); }
+            } })
+            .on_pinch({ let w = self.clone(); move |ev: &PinchEvent, window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                if ev.delta != 0. { w.picture_zoom_at(1. + ev.delta, Some(ev.position), window); }
             } })
             .on_scroll({ let w = self.clone(); move |ev: &ScrollEvent, window: &mut Window, _: &mut App| {
                 let (dx, dy) = match ev.delta { ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)), ScrollDelta::Lines(l) => (l.x * 40., l.y * 40.) };

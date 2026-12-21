@@ -11,9 +11,8 @@ impl Workspace {
     pub(crate) fn card_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.batch.read(cx).on() { return self.open(id, window, cx) }
         if !self.in_batch_scope(id, cx) { return }
-        if !self.toggle_check(id, cx) {
-            self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_format!("一次最多选择 {} 项", "Select up to {} items at a time", crate::sidebar::BATCH_LIMIT), cx);
-        }
+        self.batch.update(cx, |b, _| b.tree_focus = false);
+        self.toggle_check(id, cx);
         cx.notify();
     }
 
@@ -114,14 +113,15 @@ impl Workspace {
     pub(crate) fn load_page_view(&mut self, cx: &mut App) {
         let s = self.store.settings();
         self.folder_page.update(cx, |p, _| p.load_view(s));
-        self.store.set_place_by_hand(self.folder_page.read(cx).manual());
+        let fp = self.folder_page.read(cx);
+        self.store.set_new_order(fp.manual(), fp.new_first, fp.overrides().clone());
     }
 
     pub(crate) fn save_page_view(&mut self, cx: &App) {
         let mut s = self.store.settings();
         let fp = self.folder_page.read(cx);
         fp.save_view(&mut s);
-        self.store.set_place_by_hand(fp.manual());
+        self.store.set_new_order(fp.manual(), fp.new_first, fp.overrides().clone());
         if let Err(e) = self.store.save_settings(&s) { eprintln!("无法保存文件夹视图：{e}"); }
     }
 
@@ -149,24 +149,36 @@ impl Workspace {
         crate::folder_page::thumb_page_with(e, &thumb, pad, 0., crate::folder_page::GRID_ROOM)
     }
 
-    /// Builds the previews a phone's cards asked for, one document a turn, each file read
-    /// off the UI thread first: scrolling never waits for a card's document.
+    /// Only one file in flight per window. Keep it in the queue until it lands, so a
+    /// hover frame cannot request it a second time while the background thread reads it.
     pub(crate) fn pump_thumbs(&mut self, cx: &mut Context<Self>) {
         if self.folder_page.read(cx).thumb_task.is_some() || self.folder_page.read(cx).thumb_queue.borrow().is_empty() { return }
         let task = cx.spawn(async move |this: WeakEntity<Workspace>, cx: &mut AsyncApp| {
             loop {
-                // The card asked for last is the one on screen now.
-                let Ok(Some((id, path))) = this.update(cx, |w, cx| { let id = w.folder_page.read(cx).thumb_queue.borrow_mut().pop()?; let path = w.store.file_path(&id); Some((id, path)) }) else { break };
-                // Warms the file for the read below.
-                if let Some(path) = path { cx.background_executor().spawn(async move { let _ = std::fs::read(path); }).await; }
+                let Ok(Some((e, generation, load))) = this.update(cx, |w, cx| {
+                    let mut q = w.folder_page.read(cx).thumb_queue.borrow_mut();
+                    q.retain(|(_, g)| *g == w.entries.generation());
+                    let (e, generation) = q.last()?.clone();
+                    let load = w.store.preview_load(e.note.as_deref().unwrap_or(&e.id));
+                    Some((e, generation, load))
+                }) else { break };
+                let read = match load {
+                    Some(job) => Some(cx.background_executor().spawn(async move { job.run() }).await),
+                    None => None,
+                };
                 let built = this.update(cx, |w, cx| {
-                    let Some(e) = w.entries.iter().find(|e| e.id == id).cloned() else { return };
-                    let was = w.folder_page.read(cx).thumb_deferred.replace(false);
-                    let _ = w.thumb(&e, cx);
-                    w.folder_page.read(cx).thumb_deferred.set(was);
-                    // the 数据库 grids it asked for, read off the main thread (the grid view does this per frame)
-                    fetch_card_grids(cx);
-                    if w.folder_page.read(cx).thumbs.borrow().contains_key(&id) { w.folder_page.read(cx).thumb_failed.borrow_mut().remove(&id); } else { w.folder_page.read(cx).thumb_failed.borrow_mut().insert(id.clone(), web_time::Instant::now()); }
+                    let page = w.folder_page.read(cx);
+                    page.thumb_queue.borrow_mut().retain(|(card, g)| card.id != e.id || *g != generation);
+                    if generation != w.entries.generation() { cx.notify(); return }
+                    let id = e.note.as_deref().unwrap_or(&e.id);
+                    let doc = match read { Some(r) => r.and_then(|r| w.store.finish_preview(id, r)), None => w.store.load(id) };
+                    if let Ok(doc) = doc {
+                        page.thumb_with(&e, &w.store, &w.entries, Some(doc));
+                        page.thumb_failed.borrow_mut().remove(&e.id);
+                        fetch_card_grids(cx);
+                    } else {
+                        page.thumb_failed.borrow_mut().insert(e.id.clone(), web_time::Instant::now());
+                    }
                     cx.notify();
                 });
                 if built.is_err() { break }

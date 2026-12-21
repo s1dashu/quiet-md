@@ -140,7 +140,9 @@ characters unless --max-chars says otherwise (0: everything).
 Blocks with ref, kind and text, filtered: --kind text|h1…h9|heading|bullet|
 ordered|todo|code|quote|callout|table|image|board|datatable…, --grep (any
 case), --done / --undone for todos. With #REF, only that block and its children.
-A heading also carries level and seq_auto (whether it numbers itself).
+A heading also carries level and seq_auto (whether it numbers itself). Blocks
+in a table's cells follow the table, with no ref of their own: the table's ref
+and their row and column (from 1) instead.
 
   quiet blocks 发布计划 --kind todo --undone"),
     (&["links"], "quiet links DOC

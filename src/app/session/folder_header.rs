@@ -7,16 +7,19 @@ use gpui::*;
 use std::rc::Rc;
 
 impl Workspace {
+    pub(crate) fn folder_scope(&self, folder: &str, cx: &App) -> Vec<String> {
+        self.level_entries(Some(folder), cx).iter().filter(|e| self.batch.read(cx).accepts(e)).map(|e| e.id.clone()).collect()
+    }
+
     /// Folder `folder`'s header; in 批量管理 the whole row is its toolbar. Its "…" and "+" are its
     /// sidebar row's: what acts on the folder, and 新建 with 导入 at its end.
     pub(crate) fn topbar(&self, folder: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let main = self.pane_w(window);
         let to = self.header_to(folder, cx);
         if let Some(sel) = &self.batch.read(cx).ids {
-            use crate::sidebar::BATCH_LIMIT;
             let n = sel.len();
-            let ids: Vec<String> = self.level_entries(Some(folder), cx).iter().take(BATCH_LIMIT).map(|e| e.id.clone()).collect();
-            let all = n > 0 && ids.iter().all(|id| self.batch.read(cx).has(id));
+            let ids = self.folder_scope(folder, cx);
+            let all = n > 0 && n == ids.len() && ids.iter().all(|id| sel.contains(id));
             let left = crate::folder_page::FolderPage::batch_title(n, all, ids, &to);
             let right = self.folder_page.read(cx).batch_actions(n, main < 640., &to);
             return crate::app::regions::page_header_with(self, left, 18., cx).child(right).into_any_element();
@@ -54,7 +57,7 @@ impl Workspace {
                 let pos = hang(b, Align::End, None).0;
                 return self.set_create_menu(on.then(|| (Some(folder.to_string()), pos, "create-folder".into())), window, cx);
             }
-            HeaderAct::Check(ids) => self.batch.update(cx, |b, _| b.ids = Some(ids)),
+            HeaderAct::Check(ids) => { window.focus(&self.focus, cx); self.batch.update(cx, |b, _| { b.tree_focus = false; b.select(ids); }); }
             HeaderAct::Copy => return self.batch_copy(window, cx),
             HeaderAct::Move => return self.batch_move(window, cx),
             HeaderAct::Delete => return self.ask_batch_delete(cx),
