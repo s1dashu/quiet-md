@@ -83,6 +83,7 @@ pub mod versions;
 pub mod image_bytes;
 pub mod hash;
 pub mod object_model;
+pub mod obsidian_excalidraw;
 pub mod journal;
 pub mod library_paths;
 pub mod vfs;

@@ -1978,6 +1978,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "libc",
+ "lz-string",
  "markup5ever_rcdom",
  "miniz_oxide 0.9.1",
  "ml-kem",
@@ -4738,6 +4739,12 @@ dependencies = [
  "lyon_geom",
  "num-traits",
 ]
+
+[[package]]
+name = "lz-string"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7a1598602fb75fd0985d9beb036b0eab8311033f9afed07f5499bf9c2515c0e"
 
 [[package]]
 name = "mac"
