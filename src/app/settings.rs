@@ -99,6 +99,10 @@ pub(crate) fn prefs_changed(cx: &mut App) {
     for w in cx.windows() {
         let Some(h) = crate::app::Win::of(w, cx) else { continue };
         let _ = h.update(cx, |ws, _, cx| {
+            // 打开文档时展开目录 just turned on: the pages open already, in every tab, show theirs too
+            if p.outline_open && !old.outline_open && !cfg!(mobile) {
+                for ed in ws.all_editors() { ed.update(cx, |e, cx| { e.cat_pinned = true; cx.notify(); }); }
+            }
             if let Some(ed) = ws.editor.clone() {
                 if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
                 if p.typewriter != old.typewriter { ed.update(cx, |e, cx| e.typewriter_changed(cx)); }

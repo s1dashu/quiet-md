@@ -1235,9 +1235,14 @@ impl SettingsView {
                         segmented("pref-outline", &[tr("左侧", "Left"), tr("右侧", "Right"), tr("关闭", "Off")], sel,
                             |w, i, cx| w.set_pref(|p| { p.hide_outline = i == 2; if i < 2 { p.outline_right = i == 1 } }, cx), cx)
                     }).into_any_element(),
+                ].into_iter().chain((!cfg!(mobile) && !prefs().hide_outline).then(|| {
+                    // A phone's outline opens over the text from the top bar and is never kept open.
+                    row(tr("打开文档时展开目录", "Show outline when opening documents"), desc(tr("每次打开文档都展开目录。关闭时沿用上次展开或收起的状态。", "Every document opens with its outline shown. Off, it opens as you last left it, shown or hidden.")),
+                        switch("pref-outline-open", prefs().outline_open).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.outline_open = !p.outline_open, cx)))).into_any_element()
+                })).chain([
                     row(tr("文档主题", "Document theme"), None, picker).into_any_element(),
                     sample.into_any_element(),
-                ].into_iter().chain(THEME_CSS.then(|| {
+                ]).chain(THEME_CSS.then(|| {
                     row(tr("主题 CSS", "Theme CSS"), Some(where_),
                         div().flex().items_center().gap(px(8.))
                             .when(customized || own, |d| d.child(link_button("theme-remove", if customized { tr("恢复默认", "Restore") } else { tr("删除", "Delete") })

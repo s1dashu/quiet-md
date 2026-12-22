@@ -161,7 +161,9 @@ impl Workspace {
         }
         if let Some(t) = self.tab_pending.take() { self.open_target(&t, window, cx); }
         if self.view == View::Doc && let Some(ed) = &self.editor {
-            if !cfg!(mobile) && let Some(pinned) = crate::prefs::prefs().outline_pinned && ed.read(cx).cat_pinned != pinned {
+            let p = crate::prefs::prefs();
+            // with 打开文档时展开目录 on, an outline folded in this tab stays folded until its page is opened again
+            if !cfg!(mobile) && !p.outline_open && let Some(pinned) = p.outline_pinned && ed.read(cx).cat_pinned != pinned {
                 ed.update(cx, |e, cx| { e.cat_pinned = pinned; cx.notify(); });
             }
             if !cfg!(mobile) { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
