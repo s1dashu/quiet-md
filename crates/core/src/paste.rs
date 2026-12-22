@@ -2353,20 +2353,20 @@ fn quote_line(s: &str) -> Option<&str> {
     s.strip_prefix("》 ")
 }
 
-fn table_cells(line: &str) -> Vec<String> {
+/// A row's cells, split at `delim` (the pipe its table is drawn with).
+fn table_cells(line: &str, delim: char) -> Vec<String> {
     let t = line.trim();
-    let t = t.strip_prefix(['|', '\u{ff5c}']).unwrap_or(t);
-    let t = t.strip_suffix(['|', '\u{ff5c}']).filter(|x| !x.ends_with('\\')).unwrap_or(t);
+    let t = t.strip_prefix(delim).unwrap_or(t);
+    let t = t.strip_suffix(delim).filter(|x| !x.ends_with('\\')).unwrap_or(t);
     let mut cells = vec![];
     let mut cur = String::new();
     let mut chars = t.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '\\' if chars.peek() == Some(&'|') || chars.peek() == Some(&'\u{ff5c}') => {
-                cur.push('|');
-                chars.next();
+                cur.push(chars.next().unwrap());
             }
-            '|' | '\u{ff5c}' => cells.push(std::mem::take(&mut cur).trim().to_string()),
+            c if c == delim => cells.push(std::mem::take(&mut cur).trim().to_string()),
             _ => cur.push(c),
         }
     }
@@ -2378,10 +2378,13 @@ fn table_cells(line: &str) -> Vec<String> {
 pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     let head = lines.first()?;
     let sep = lines.get(1)?;
-    if !head.contains(['|', '\u{ff5c}']) {
+    // The table splits on the pipe its separator row is drawn with: an ASCII table keeps a
+    // fullwidth `｜` in a cell as text (#882), a fullwidth table splits on `｜`.
+    let delim = if sep.contains('|') { '|' } else if sep.contains('\u{ff5c}') { '\u{ff5c}' } else { return None };
+    if !head.contains(delim) {
         return None;
     }
-    let seps = table_cells(sep);
+    let seps = table_cells(sep, delim);
     let ok = |c: &String| {
         let c = c.trim_matches([':', '\u{ff1a}']);
         !c.is_empty() && c.chars().all(|x| x == '-' || x == '\u{ff0d}')
@@ -2389,7 +2392,7 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     if !seps.iter().all(ok) || !sep.contains(['-', '\u{ff0d}']) {
         return None;
     }
-    let header = table_cells(head);
+    let header = table_cells(head, delim);
     let ncols = header.len();
     if ncols != seps.len() {
         return None;
@@ -2405,10 +2408,10 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     let mut n = 2;
     let mut rows = vec![header];
     while let Some(l) = lines.get(n) {
-        if l.trim().is_empty() || !l.contains(['|', '\u{ff5c}']) {
+        if l.trim().is_empty() || !l.contains(delim) {
             break;
         }
-        rows.push(table_cells(l));
+        rows.push(table_cells(l, delim));
         n += 1;
     }
     let rows: Vec<Vec<TableCell>> = rows
@@ -3615,6 +3618,28 @@ mod tests {
 
         let escaped = super::md_inline("\\＊不是");
         assert_eq!(escaped.text, "\\＊不是", "{escaped:?}");
+    }
+
+    #[test]
+    fn fullwidth_pipe_inside_ascii_table_cell_is_text() {
+        // #882: an ASCII table's cell keeps a fullwidth `｜` as text, bold spanning it intact,
+        // and the cells after it stay in their columns.
+        let t = markdown_table(
+            "| 配置档位 | 适用范围 | B1 | B2 |\n| --- | --- | --- | --- |\n| **A档｜多炉并发版** | 全厂 6-9 台炉 | 3 | 2 |\n| 选项一｜选项二 | x | y | z |\n",
+        );
+        assert!(t.rows.iter().all(|r| r.len() == 4), "{:?}", t.rows);
+        let cell = &t.rows[1][0].blocks[0];
+        assert_eq!(cell.text.text, "A档｜多炉并发版");
+        assert!(cell.text.runs.iter().all(|r| r.marks.bold), "{:?}", cell.text);
+        assert_eq!(t.rows[1][1].blocks[0].text.text, "全厂 6-9 台炉");
+        assert_eq!(t.rows[1][2].blocks[0].text.text, "3");
+        assert_eq!(t.rows[1][3].blocks[0].text.text, "2");
+        assert_eq!(t.rows[2][0].blocks[0].text.text, "选项一｜选项二");
+        // A fullwidth table, drawn with `｜`, still splits on it.
+        let f = markdown_table("｜列一｜列二｜\n｜：－：｜：－：｜\n｜甲｜乙｜\n");
+        assert_eq!(f.rows[1].len(), 2);
+        assert_eq!(f.rows[1][0].blocks[0].text.text, "甲");
+        assert_eq!(f.rows[1][1].blocks[0].text.text, "乙");
     }
 
     #[test]
