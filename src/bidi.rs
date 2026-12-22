@@ -205,6 +205,61 @@ mod tests {
         }
     }
 
+    /// A paragraph with Arabic in it wraps inside the page when the editor lays its glyphs out itself (inline
+    /// code, an inline object, justified text): those lines used to keep to one row, running off the page.
+    #[cfg(any(target_os = "macos", target_os = "linux"))] // gpui_renderer_wgpu is a dev-dependency there only
+    #[test]
+    fn rtl_lines_the_editor_spaces_itself_wrap_inside_the_page() {
+        use crate::editor::view::Editor;
+        use gpui::{AppContext, PlatformTextSystem, TestAppContext, TestDispatcher, size};
+        use std::{borrow::Cow, sync::Arc};
+        let platform = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("Inter"));
+        platform.add_fonts(vec![Cow::Borrowed(include_bytes!("../web/fonts/Inter-Regular.ttf"))]).unwrap();
+        let english = "Two VMs on the same Unraid server can look like one PC, because the app identifies a PC by its processor";
+        let arabic = "ربنا لا تزغ قلوبنا بعد أن هديتنا وهب لنا من لدنك رحمة إنك أنت الوهاب";
+        let mixed = format!("<b>{english}.</b> Compare معرف الجهاز on both sign-in screens before");
+        let page = format!("<title>t</title><p>{mixed} you run <code>quiet sync</code>, as {english}</p><p align=\"justify\">{mixed} {english}</p>\
+            <p>{mixed} <latex>E=mc^2</latex> {english}</p><p>{arabic} <code>quiet</code> {arabic} {arabic}</p>");
+        let doc = fdl_core::docxml::parse(&page).unwrap();
+        let blocks: Vec<_> = doc.blocks.iter().map(|b| (b.id, b.text.text.clone())).collect();
+        let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform);
+        let (editor, mut vcx) = crate::design::kit::test_window(&mut cx, move |window, cx| cx.new(|cx| Editor::new(doc, 0, None, window, cx)));
+        vcx.simulate_resize(size(px(700.), px(1200.)));
+        vcx.run_until_parked();
+        vcx.update(|_, cx| {
+            let cache = editor.read(cx).cache.borrow();
+            let mut formulas = 0;
+            for (id, text) in &blocks {
+                let l = &cache[id];
+                let width = l.bounds.size.width;
+                assert!(l.rows.len() > 2, "{text}: {} rows in {width:?}", l.rows.len());
+                assert_eq!((l.rows[0].range.start, l.rows[l.rows.len() - 1].range.end), (0, text.len()), "{text}");
+                for (i, r) in l.rows.iter().enumerate() {
+                    let line = &l.lines[r.hard].1;
+                    if rtl_line(&text[r.range.clone()]) {
+                        let left = line.unwrapped_layout.runs.iter().flat_map(|x| x.glyphs.iter()).find(|g| g.position.x >= r.x0).unwrap();
+                        assert!(!text[left.index..].starts_with(' '), "{text}: row {i} reads right to left and has a space at its left edge");
+                    }
+                    if let Some(at) = text[r.range.clone()].find('\u{fffc}').map(|at| r.range.start + at) {
+                        let slot = ranges_for(&line.unwrapped_layout, &line.text, r.x0..r.x1, at..at + 3)[0];
+                        let formula = l.equation_bounds(at).unwrap().size.width;
+                        assert!(i > 0 && slot.1 - slot.0 >= formula, "{text}: the formula in row {i} is {formula:?} wide in {:?}", slot.1 - slot.0);
+                        formulas += 1;
+                    }
+                    assert!(i == 0 || l.rows[i - 1].range.end == r.range.start, "{text}: the rows follow each other in reading order");
+                    // A space at the row's end may hang past the edge.
+                    assert!(r.x1 > r.x0 && r.x1 - r.x0 <= width + px(8.), "{text}: row {i} is {:?} wide in {width:?}", r.x1 - r.x0);
+                    for (at, _) in text[r.range.clone()].char_indices() {
+                        let x = l.position_for(r.range.start + at).x - l.bounds.left();
+                        assert!(x >= px(-1.) && x <= width + px(8.), "{text}: the caret at {} stands at {x:?}", r.range.start + at);
+                    }
+                }
+            }
+            assert_eq!(formulas, 1, "the formula stands in a row after the first");
+        });
+        cx.quit();
+    }
+
     /// Trailing ASCII spaces hang past `wrap_width` instead of pulling the preceding
     /// word/character onto a new line (vendor patch 0132, #764).
     #[test]

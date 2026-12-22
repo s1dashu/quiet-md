@@ -1151,6 +1151,16 @@ impl Element for RichTextElement {
                 if let Some(b) = &breaks {
                     let rows = b(&l.text);
                     break_line(&mut l, &rows);
+                } else if custom && bidi::has_rtl(&l.text) {
+                    wrap_rtl(&mut l, spacing, &line_eqs, start, wrap_width, |r| {
+                        let mut at = 0;
+                        let runs: Vec<TextRun> = runs.iter().filter_map(|run| {
+                            let (a, b) = (at.max(start + r.start), (at + run.len).min(start + r.end));
+                            at += run.len;
+                            (a < b).then(|| TextRun { len: b - a, ..run.clone() })
+                        }).collect();
+                        window.text_system().layout_line(&text[start + r.start..start + r.end], font_size, &runs, None)
+                    });
                 } else if custom {
                     let edges: Vec<(usize, Pixels)> = code_spans.iter().flat_map(|r| [r.start, r.end]).filter(|&i| i >= start && i <= start + len).map(|i| (i - start, px(code_room))).collect();
                     let inset = if indent && start == 0 && !line_eqs.iter().any(|e| e.display) { font_size * 2. } else { px(0.) };
@@ -1799,6 +1809,59 @@ fn widen_rtl_runs(src: &LineLayout, ls: Pixels, eqs: &[(usize, f32)]) -> (Vec<Sh
     (runs, src.width + acc)
 }
 
+/// `adjust_line` for a line with right-to-left text, whose glyphs stand in visual order: the rows
+/// are chosen with each glyph's advance taken in reading order, then each is shaped on its own
+/// (`shape`, by its bytes in the line) and laid after the last, as GPUI does for a line it wraps
+/// itself (vendor patch 0020). Such a line isn't justified.
+fn wrap_rtl(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, shape: impl Fn(Range<usize>) -> std::sync::Arc<LineLayout>) {
+    let text = line.text.clone();
+    let src = line.unwrapped_layout.clone();
+    let widen = |l: &LineLayout, at: usize| {
+        let advs: Vec<(usize, f32)> = eqs.iter().filter(|e| e.ix >= start + at).map(|e| (e.ix - start - at, e.adv)).collect();
+        widen_rtl_runs(l, ls, &advs)
+    };
+    let (runs, width) = widen(&src, 0);
+    let mut layout = LineLayout { font_size: src.font_size, width, ascent: src.ascent, descent: src.descent, runs, len: src.len };
+    let marks: Vec<(usize, bool)> = eqs.iter().map(|e| (e.ix - start, e.display)).collect();
+    let breaks = wrap_width.map(|w| rtl_breaks(&text, &layout, w, &marks)).unwrap_or_default();
+    let mut wraps = vec![];
+    if !breaks.is_empty() {
+        (layout.runs, layout.width) = (vec![], px(0.));
+        let mut from = 0;
+        for to in breaks.into_iter().chain([text.len()]) {
+            // Spaces at the end of a row that reads right to left would stand at its left, off its edge.
+            let row = &text[from..to];
+            let len = if bidi::rtl_line(row) { row.trim_end().len() } else { row.len() };
+            let (runs, width) = widen(&shape(from..from + len), from);
+            if from > 0 && let Some(k) = runs.iter().position(|r| !r.glyphs.is_empty()) {
+                wraps.push(WrapBoundary { run_ix: layout.runs.len() + k, glyph_ix: 0 });
+            }
+            for mut run in runs {
+                run.glyphs.translate(from, layout.width);
+                layout.runs.push(run);
+            }
+            layout.width += width;
+            from = to;
+        }
+    }
+    let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
+    *wrapped = std::sync::Arc::new(WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: wraps.into(), wrap_width });
+}
+
+/// Where the rows after the first start, by byte, in a line whose glyphs stand in visual order.
+fn rtl_breaks(text: &str, layout: &LineLayout, width: Pixels, eqs: &[(usize, bool)]) -> Vec<usize> {
+    let glyphs: Vec<&ShapedGlyph> = layout.runs.iter().flat_map(|r| r.glyphs.iter()).collect();
+    let mut order: Vec<(&ShapedGlyph, Pixels)> = glyphs.iter().enumerate().map(|(k, g)| (*g, glyphs.get(k + 1).map_or(layout.width, |n| n.position.x) - g.position.x)).collect();
+    order.sort_by_key(|(g, _)| g.index);
+    let mut x = px(0.);
+    let glyphs = order.into_iter().map(|(g, advance)| { let g = ShapedGlyph { position: point(x, g.position.y), ..g.clone() }; x += advance; g }).collect();
+    let Some(font_id) = layout.runs.first().map(|r| r.font_id) else { return vec![] };
+    let read = LineLayout { font_size: layout.font_size, width: x, ascent: layout.ascent, descent: layout.descent, runs: vec![ShapedRun { font_id, glyphs }], len: layout.len };
+    let mut breaks: Vec<usize> = wrap_spaced(text, &read, width, eqs).iter().map(|b| read.runs[0].glyphs[b.glyph_ix].index).filter(|&i| i > 0).collect();
+    breaks.dedup();
+    breaks
+}
+
 /// GPUI has no letter-spacing: shift the glyphs of an unwrapped line the way
 /// CSS does (the spacing goes after every character), widen each equation's
 /// stand-in glyph to the equation's advance, and redo the wrapping on the
@@ -1823,15 +1886,6 @@ fn code_edge(spec: &TextSpec) -> f32 {
 fn adjust_line(line: &mut WrappedLine, (ls, inset): (Pixels, Pixels), eqs: &[&EqGeom], start: usize, wrap_width: Option<Pixels>, justify: bool, edges: &[(usize, Pixels)]) {
     let text = line.text.clone();
     let src = line.unwrapped_layout.clone();
-    if bidi::has_rtl(&text) {
-        let eq_advs: Vec<(usize, f32)> = eqs.iter().map(|e| (e.ix - start, e.adv)).collect();
-        let (runs, width) = widen_rtl_runs(&src, ls, &eq_advs);
-        let layout = LineLayout { font_size: src.font_size, width, ascent: src.ascent, descent: src.descent, runs, len: src.len };
-        let wraps = line.wrap_boundaries.clone();
-        let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
-        *wrapped = std::sync::Arc::new(WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: wraps, wrap_width });
-        return;
-    }
     let x_at = |ix: usize| {
         src.runs.iter().flat_map(|r| r.glyphs.iter()).find(|g| g.index >= ix).map_or(src.width, |g| g.position.x)
     };
