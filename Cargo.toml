@@ -82,6 +82,9 @@ vello_cpu = { version = "=0.3.0", default-features = false, features = ["std", "
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 ureq = { version = "=3.5.2", default-features = false }
 url = "2.5.8"
+# The pages of an attached PDF (src/pdf.rs), drawn in a helper process: pure Rust, on the `vello_cpu` above
+# (hayro 0.10 wants vello_cpu 0.4, so the two move together).
+hayro = "=0.9.0"
 
 [dev-dependencies]
 # GPUI's headless test window, for the components' behaviour contracts (`design::contract`).

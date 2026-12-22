@@ -4,7 +4,7 @@ Quiet is distributed under the [MIT license](LICENSE). The following third-party
 
 ## Rust dependencies
 
-This table lists 891 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
+This table lists 918 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
 
 Run `scripts/licences.sh` to regenerate the table from the full dependency list.
 
@@ -18,6 +18,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 
 | Package | Version | License |
 |---|---|---|
+| ab_glyph_rasterizer | 0.1.10 | Apache-2.0 |
 | accesskit | 0.24.1 | MIT OR Apache-2.0 |
 | accesskit_atspi_common | 0.19.1 | MIT OR Apache-2.0 |
 | accesskit_consumer | 0.38.0 | MIT OR Apache-2.0 |
@@ -94,6 +95,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | bon-macros | 3.10.2 | MIT OR Apache-2.0 |
 | borsh | 1.9.0 | MIT OR Apache-2.0 |
 | borsh-derive | 1.9.0 | Apache-2.0 |
+| brotli | 8.0.4 | BSD-3-Clause AND MIT |
 | brotli-decompressor | 5.0.3 | BSD-3-Clause/MIT |
 | bstr | 1.14.0 | MIT OR Apache-2.0 |
 | built | 0.8.1 | MIT |
@@ -207,6 +209,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | fax | 0.2.7 | MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
 | fearless_simd | 0.7.0 | Apache-2.0 OR MIT |
+| fearless_simd | 1.4.0 | Apache-2.0 OR MIT |
 | fiat-crypto | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause |
 | filedescriptor | 0.8.3 | MIT |
 | filetime | 0.2.30 | MIT/Apache-2.0 |
@@ -216,6 +219,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | flate2 | 1.1.10 | MIT OR Apache-2.0 |
 | float-cmp | 0.9.0 | MIT |
 | float-ord | 0.3.2 | MIT / Apache-2.0 |
+| fluent-uri | 0.1.4 | MIT |
 | flume | 0.12.0 | Apache-2.0/MIT |
 | fnv | 1.0.7 | Apache-2.0 / MIT |
 | foldhash | 0.2.0 | Zlib |
@@ -300,7 +304,9 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | glutin_wgl_sys | 0.6.1 | Apache-2.0 |
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 |
 | gpui | 0.3.0 | Apache-2.0 |
+| gpui-base | 1.0.0 | Apache-2.0 |
 | gpui-macros | 0.3.0 | Apache-2.0 |
+| gpui-pre-macros | 0.3.16 | Apache-2.0 |
 | gpui_android | 0.1.0 | Apache-2.0 |
 | gpui_derive_refineable | 0.3.0 | Apache-2.0 |
 | gpui_http_client | 0.3.0 | Apache-2.0 |
@@ -327,6 +333,15 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 |
 | hashlink | 0.12.2 | MIT OR Apache-2.0 |
+| hayro | 0.9.0 | Apache-2.0 OR MIT |
+| hayro-ccitt | 0.5.0 | Apache-2.0 OR MIT |
+| hayro-cmap | 0.1.2 | Apache-2.0 OR MIT |
+| hayro-font | 0.5.0 | Apache-2.0 OR MIT |
+| hayro-interpret | 0.9.0 | Apache-2.0 OR MIT |
+| hayro-jbig2 | 0.4.0 | Apache-2.0 OR MIT |
+| hayro-jpeg2000 | 0.5.0 | Apache-2.0 OR MIT |
+| hayro-postscript | 0.2.0 | Apache-2.0 OR MIT |
+| hayro-syntax | 0.9.0 | Apache-2.0 OR MIT |
 | heapless | 0.9.3 | MIT OR Apache-2.0 |
 | heck | 0.4.1 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
@@ -421,6 +436,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | log | 0.4.34 | MIT OR Apache-2.0 |
 | loop9 | 0.1.5 | MIT |
 | lopdf | 0.48.0 | MIT |
+| lsp-types | 0.97.0 | MIT |
 | lyon_geom | 1.0.19 | MIT OR Apache-2.0 |
 | lyon_path | 1.0.19 | MIT OR Apache-2.0 |
 | mac | 0.1.1 | MIT/Apache-2.0 |
@@ -429,6 +445,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | macro_rules_attribute | 0.2.3 | Apache-2.0 OR MIT OR Zlib |
 | macro_rules_attribute-proc_macro | 0.2.3 | Apache-2.0 OR MIT OR Zlib |
 | malloc_buf | 0.0.6 | MIT |
+| markdown | 1.0.0 | MIT |
 | markup5ever | 0.12.1 | MIT OR Apache-2.0 |
 | markup5ever_rcdom | 0.3.0 | MIT OR Apache-2.0 |
 | maybe-rayon | 0.1.1 | MIT |
@@ -476,10 +493,13 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | objc2 | 0.6.5 | MIT |
 | objc2-app-kit | 0.2.2 | MIT |
 | objc2-app-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| objc2-cloud-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-data | 0.2.2 | MIT |
+| objc2-core-data | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-foundation | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-graphics | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-image | 0.2.2 | MIT |
+| objc2-core-image | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-services | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-text | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-video | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
@@ -532,6 +552,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | phf_shared | 0.11.3 | MIT |
 | phf_shared | 0.13.1 | MIT |
 | phf_shared | 0.14.0 | MIT |
+| pic-scale | 0.7.18 | BSD-3-Clause OR Apache-2.0 |
 | pico-args | 0.5.0 | MIT |
 | pin-project | 1.1.13 | Apache-2.0 OR MIT |
 | pin-project-internal | 1.1.13 | Apache-2.0 OR MIT |
@@ -565,6 +586,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | pulp | 0.22.3 | MIT |
 | pulp-wasm-simd-flag | 0.1.1 | MIT |
 | pxfm | 0.1.30 | BSD-3-Clause OR Apache-2.0 |
+| pxfm | 0.2.2 | BSD-3-Clause OR Apache-2.0 |
 | qrcode | 0.14.1 | MIT OR Apache-2.0 |
 | quick-error | 1.2.3 | MIT/Apache-2.0 |
 | quick-error | 2.0.1 | MIT/Apache-2.0 |
@@ -594,6 +616,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | rayon-core | 1.13.0 | MIT OR Apache-2.0 |
 | read-fonts | 0.37.0 | MIT OR Apache-2.0 |
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 |
+| read-fonts | 0.46.0 | MIT OR Apache-2.0 |
 | reborrow | 0.5.5 | MIT |
 | redox_syscall | 0.5.18 | MIT |
 | redox_syscall | 0.9.5 | MIT |
@@ -608,6 +631,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | resvg | 0.49.0 | Apache-2.0 OR MIT |
 | rgb | 0.8.53 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
+| ropey | 2.0.0-beta.1 | MIT OR Apache-2.0 |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 |
 | rquickjs | 0.14.0 | MIT |
@@ -663,6 +687,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | siphasher | 1.0.4 | MIT OR Apache-2.0 |
 | skrifa | 0.40.0 | MIT OR Apache-2.0 |
 | skrifa | 0.44.0 | MIT OR Apache-2.0 |
+| skrifa | 0.49.0 | MIT OR Apache-2.0 |
 | slab | 0.4.12 | MIT |
 | slotmap | 1.1.1 | Zlib |
 | smallvec | 1.16.3 | MIT OR Apache-2.0 |
@@ -676,6 +701,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | sqlite-wasm-rs | 0.6.3 | MIT |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | static_assertions | 1.1.0 | MIT OR Apache-2.0 |
+| str_indices | 0.4.4 | MIT OR Apache-2.0 |
 | strict-num | 0.1.1 | MIT |
 | string_cache | 0.8.9 | MIT OR Apache-2.0 |
 | string_cache_codegen | 0.5.4 | MIT OR Apache-2.0 |
@@ -731,6 +757,7 @@ GPUI and its crates (the `gpui*` packages at version 0.3.0 in the table, among t
 | unarray | 0.1.4 | MIT OR Apache-2.0 |
 | unicode-bidi | 0.3.18 | MIT OR Apache-2.0 |
 | unicode-bom | 2.0.3 | Apache-2.0 |
+| unicode-id | 0.3.7 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-linebreak | 0.1.5 | Apache-2.0 |
 | unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 |
@@ -999,7 +1026,7 @@ Upstream distributes the Excalidraw board fonts as WOFF2 subsets by Unicode rang
 | Asset | License |
 |---|---|
 | `assets/editor-icons/` (177 editor and document icons) | 30 icons, the block types (block handle, slash menu, 转换为), the colour pickers' `palette`, 评论's `comment`, 格式刷's `paint-roller` and the table menu's four insert-row/column glyphs, are Nucleo UI Outline 18 (see the adjacent `LICENSE-nucleo`), under the same commercial Nucleo license as `assets/icons/` and **likewise excluded from the MIT license**; 20 of them are Nucleo icons not used elsewhere, which brings the project to 97 distinct Nucleo icons of the 100 the license allows. 58 are from Lucide (ISC, see the adjacent `LICENSE-lucide`): 52 unchanged, 6 adapted or from an earlier Lucide version. The other 89 were drawn by the project (MIT): `callout`, `divider`, `board` and `doc-table` to the Nucleo-matching rules in docs/ICONS.md, each opening with a comment saying so, the rest to Lucide's 24 px grid and 2 px stroke. Each icon’s source is listed in [docs/ICONS.md](docs/ICONS.md). |
-| `assets/icons/` (86 interface icons, including `doc-md.svg`, which adds MD lettering to a Nucleo icon, and the insert menu’s `whiteboard.svg` from Nucleo UI Essential Outline 18 under the same license) | Nucleo UI Outline / Fill 18; 86 files drawing on 77 distinct Nucleo icons, each listed with its Nucleo name in [docs/ICONS.md](docs/ICONS.md). The project holds a commercial license permitting up to 100 icons in an open-source project. **These icons are excluded from the MIT license.** If you fork the project, verify your own license coverage or replace the icons. You may not extract them to create an icon library or pack. See the [Nucleo license](https://nucleoapp.com/license). |
+| `assets/icons/` (87 interface icons, including `doc-md.svg` and `doc-pdf.svg`, which add MD and PDF lettering to a Nucleo icon, and the insert menu’s `whiteboard.svg` from Nucleo UI Essential Outline 18 under the same license) | Nucleo UI Outline / Fill 18; 87 files drawing on 77 distinct Nucleo icons, each listed with its Nucleo name in [docs/ICONS.md](docs/ICONS.md). The project holds a commercial license permitting up to 100 icons in an open-source project. **These icons are excluded from the MIT license.** If you fork the project, verify your own license coverage or replace the icons. You may not extract them to create an icon library or pack. See the [Nucleo license](https://nucleoapp.com/license). |
 | `packaging/ios/Assets.xcassets/shortcut-new.imageset/pen.svg`, `packaging/android/app/src/main/res/drawable/ic_shortcut_new_glyph.xml` | The Home Screen long press's 新建文档 icon on iOS and Android: Nucleo UI Outline 18's Pen, the same icon as `assets/icons/pen-line.svg` (so not counted again), redrawn at a quick action's 35pt and as an Android vector. Same commercial Nucleo license, **excluded from the MIT license**. |
 | `assets/icons/folder.svg`, `assets/icons/folder-open.svg`, `assets/icons/disclosure.svg`, `assets/icons/import.svg`, `assets/icons/globe.svg`, `assets/icons/doc-table.svg`, `assets/icons/board.svg`, `assets/icons/doc-blocks.svg`, `assets/icons/diamond.svg`, `assets/icons/view-masonry.svg`, and the ten data-table field-type icons `assets/icons/ft-*.svg` (`ft-attach`, `ft-check`, `ft-date`, `ft-link`, `ft-lock`, `ft-multi`, `ft-number`, `ft-person`, `ft-select`, `ft-text`), the sync status's spinning ring `assets/icons/sync-ring.svg`, the web account row's `assets/icons/chevrons-up-down.svg` and a top-level folder menu's 全部折叠 `assets/icons/chevrons-down-up.svg`, 用邮箱登录's envelope `assets/icons/mail.svg`, the header's Restart to update arrow `assets/icons/update-arrow.svg`, 从模板新建's `assets/icons/template.svg`, and 批量操作's 移到最前 / 移到最后 `assets/icons/move-top.svg`, `assets/icons/move-bottom.svg` | Drawn by the project and distributed under MIT; each SVG opens with a comment saying so. These 28 are counted separately from the 86 Nucleo icons. |
 | `assets/icons/excalidraw/` (113 board icons; the property panel and its pickers draw with them, showing what each option draws on the canvas, the canvas's link icons and the link popup's 链接到对象 use three, the more-tools menu's 嵌入网页, 画出形状, 激光笔 and 油漆桶 four, its Mermaid 至 Excalidraw (and the command palette's) the Mermaid logo, the color picker's eye dropper one and the library sidebar two, its trigger (`sidebar-right`) and tab (`library`) (no Nucleo match); the rest of the toolbar, the menus and the footer use the Nucleo icons in `assets/icons/`, but for the main menu's theme row (`moon`, `sun`) and the stats panel's section arrows) | From Excalidraw `packages/excalidraw/components/icons.tsx` at 3a317b5 (MIT, © Excalidraw), mostly adapted from tabler-icons (MIT, © Paweł Kuna). SVG headers identify upstream icons. Rendering preserves the upstream SVG except for replacing `var(--icon-fill-color)` with `currentColor`, converting root CSS rotation to an SVG transform, and masking the white group/ungroup handles for monochrome drawing. These are separate from the Nucleo set. |

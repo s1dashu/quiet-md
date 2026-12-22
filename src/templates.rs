@@ -95,8 +95,8 @@ pub(crate) fn save_as(store: &SharedStore, id: &str, window: AnyWindowHandle, cx
     })) }, cx);
 }
 
-/// Whether `id` can be saved as a template: a page or a folder, not a templates folder or a top-level folder's row.
+/// Whether `id` can be saved as a template: a page or a folder, not a PDF, a templates folder or a top-level folder's row.
 pub(crate) fn can_save_as(entries: &Entries, id: &str) -> bool {
     if crate::shared_store::top_of_row(id).is_some() { return false }
-    entries.iter().find(|e| e.id == id).is_some_and(|e| !(e.meta.folder.as_deref().is_some_and(fdl_core::template::is_folder_name) && e.meta.parent.as_deref().is_none_or(|p| crate::shared_store::top_of_row(p).is_some())))
+    entries.iter().find(|e| e.id == id).is_some_and(|e| !e.meta.pdf() && !(e.meta.folder.as_deref().is_some_and(fdl_core::template::is_folder_name) && e.meta.parent.as_deref().is_none_or(|p| crate::shared_store::top_of_row(p).is_some())))
 }

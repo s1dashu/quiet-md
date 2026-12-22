@@ -204,7 +204,13 @@ impl Fade {
 /// own, not a `ScrollHandle`): `ScrollBar`'s fade, tone and colour for it, so it shows, darkens under
 /// the pointer and darkest while held as every other thumb does.
 #[derive(Default)]
-pub struct Thumb { fade: Fade, tone: Tone, on: Cell<bool> }
+pub struct Thumb {
+    fade: Fade,
+    tone: Tone,
+    on: Cell<bool>,
+    /// Over a picture, not a surface: the thumb is opaque (`solid_tone`).
+    pub solid: Cell<bool>,
+}
 
 impl Thumb {
     /// Paints the thumb at `thumb`, its band `zone` (the `BAR` that takes the press) lit under the
@@ -215,7 +221,7 @@ impl Thumb {
         self.on.set(on);
         let a = self.fade.step(active || held, offset, window, cx);
         let tone = self.tone.step(if held { HELD } else if on { HOVER } else { 0. }, window, cx);
-        if a > 0. { paint_thumb(window, thumb, thumb_tone(tone, a)); }
+        if a > 0. { paint_thumb(window, thumb, if self.solid.get() { solid_tone(tone, a) } else { thumb_tone(tone, a) }); }
         let (me, view) = (self.clone(), window.current_view());
         // onto or off the thumb: its tone moves
         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {

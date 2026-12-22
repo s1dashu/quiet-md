@@ -125,6 +125,8 @@ mod reduce_motion;
 mod search;
 mod comments_page;
 mod assets_page;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+mod pdf;
 mod phone;
 mod platform;
 mod curl;
@@ -423,6 +425,13 @@ fn main() {
     if let Some(rest) = std::env::args_os().nth(1).filter(|a| a == "--update-swap").map(|_| std::env::args_os().skip(2).collect::<Vec<_>>()) { std::process::exit(update::swap_main(&rest)) }
     #[cfg(any(target_os = "macos", windows))]
     if let Some(args) = cli_args() { quiet_cli::main(args) }
+    // A PDF's pages, drawn in a helper (pdf.rs), started by the app.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    if std::env::args_os().nth(1).is_some_and(|a| a == pdf::FLAG) {
+        #[cfg(unix)]
+        big_alloc::limit(pdf::ROOM);
+        std::process::exit(pdf::helper_main(std::env::args_os().skip(2).collect()))
+    }
     // 打印 and 下载为 › PDF's helper on Linux (printing/webkit.rs), started by the app.
     #[cfg(target_os = "linux")]
     if std::env::args().nth(1).is_some_and(|a| a == printing::webkit::FLAG) { std::process::exit(printing::webkit::helper_main(&std::env::args().skip(2).collect::<Vec<_>>())) }

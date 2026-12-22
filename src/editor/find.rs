@@ -63,6 +63,8 @@ const BTN_W: f32 = 80.;
 
 impl Editor {
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // a PDF's pages are pictures: nothing to find in them
+        if self.pdf_file.is_some() { return }
         self.core.extra.clear();
         self.html_full = None;
         if let Some(code) = self.source_view(window, cx) {

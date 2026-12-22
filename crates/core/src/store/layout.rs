@@ -86,9 +86,12 @@ pub(super) struct Scan {
     pub skipped: Vec<String>,
     /// Library files left out: ignored, or not ours inside (`shown::ours`).
     pub left: Vec<String>,
-    /// Of `empty`, the folders with pictures (`shown::PICTURES`) in them, at any depth, and those
-    /// directly in each (files relative to the library): a folder of pictures shows unless every
-    /// picture in it is a document's (`Store::list_with`).
+    /// PDFs (a file still in iCloud too), apart from `docs`: never read as text, and no reason of
+    /// their own to show a folder of attachments (`pictured`).
+    pub pdfs: Vec<String>,
+    /// Of `empty`, the folders with pictures (`shown::PICTURES`) or PDFs in them, at any depth, and those
+    /// directly in each (files relative to the library): a folder of them shows unless every
+    /// one in it is a document's (`Store::list_with`).
     pub pictured: Vec<(String, Vec<String>)>,
 }
 
@@ -145,6 +148,7 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
             if let Some(real) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")) {
                 // Not downloaded: taken by its name, as reading it would download it.
                 let child = join_rel(rel, real);
+                if crate::doc_kind::is_pdf_name(real) { if !crate::shown::ignored(rules, &child, false) { out.pdfs.push(child.clone()); pics.push(child); } continue; }
                 if crate::doc_kind::DocKind::of_name(real).is_some() && !crate::shown::ignored(rules, &child, false) { out.pending.push(child); shows = true; }
                 continue;
             }
@@ -159,6 +163,8 @@ pub(super) fn scan_observing(root: &Path, ours: &mut dyn FnMut(&str, &Path, DocK
                     (true, _) => { out.dirs.push(child); shows = true; }
                     (false, p) => { pictured |= p; out.empty.push(child); }
                 }
+            } else if crate::doc_kind::is_pdf_name(&name) && (kind.fs_is_file() || kind.is_symlink() && !dir.join(&name).fs_is_dir()) {
+                if crate::shown::ignored(rules, &child, false) { out.left.push(child); } else { out.pdfs.push(child.clone()); pics.push(child); }
             } else if kind.fs_is_file() && let Some((k, md)) = crate::doc_kind::DocKind::of_name(&name) && !stem_of(&name).is_empty() {
                 if crate::shown::ignored(rules, &child, false) || !ours(&child, &dir.join(&name), k, md) { out.left.push(child); }
                 else { out.docs.push(child); shows = true; }

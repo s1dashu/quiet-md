@@ -255,6 +255,7 @@ Whiteboard and history modules in core:
 | `spelling/` | 拼写和语法检查 through the system's checker: NSSpellChecker (spelling and grammar) on macOS, ISpellChecker on Windows, Enchant or Hunspell (loaded at run time) on Linux, UITextChecker on iOS, the system's spell checker service on Android (`Spelling.kt`); the language a paragraph is checked in, the user's words (`spelling-words.txt` in the settings folder) and Settings › 编辑 › 拼写和语法. The web build has none (its text is drawn on a canvas, which browsers do not spell check) |
 | `highlight.rs` | Code highlighting |
 | `mermaid.rs` | Mermaid code blocks drawn as diagrams: pele-rs (`vendor/pele-rs`, pure Rust, no dependencies) writes the SVG on a background thread, coloured from the Theme tokens, text measured by GPUI's resvg, laid out for the text column's width; cached in memory by source, theme and width |
+| `pdf.rs` | The pages of a PDF opened from a folder as PNGs (hayro, pure Rust): drawn in a helper process (`quiet_md --pdf-pages`) that is ended after 20 s and, on macOS and Linux, past 1 GiB of large blocks, so a damaged or hostile file never takes the app down; kept in the system's cache folder by path, size and time, 30 days. Shown by `editor/pdf_view.rs`. Not on the web, iOS or Android |
 | `assets.rs` | Embedded icons, fonts and cover gallery |
 | `fonts.rs` / `font_classes.rs` / `font_downloads.rs` | Installed families for the font settings and what each is (黑体, 宋体 …, scripts covered: read from the font files); fonts fetched on demand (the board's Xiaolai, downloadable document fonts). See [Downloadable fonts](FONTS.md). |
 | `devtools.rs` | Script driver compiled with `--features devtools`. See tools/harness/README.md. |
@@ -274,7 +275,7 @@ Whiteboard and history modules in core:
 | `render.rs` / `text.rs` | Page rendering and rich text elements |
 | `overlays.rs` | Handles, slash and + menus, block menu and floating toolbar |
 | `drag.rs` / `gap.rs` | Block dragging and clicks between blocks |
-| `table.rs` / `grid.rs` | Table UI (operations live in core's `table_ops.rs`) and columns |
+| `image.rs` / `file.rs` / `pdf_view.rs` / `cover.rs` | Images, video and files, a PDF from a folder read over the pane, icons and covers |
 | `image.rs` / `file.rs` / `cover.rs` | Images, video and files, icons and covers |
 | `math.rs` | Formula layout from katex-rs HTML |
 | `link.rs` / `links.rs` | Link panels and cards, document mentions and references |

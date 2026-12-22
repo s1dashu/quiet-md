@@ -30,6 +30,8 @@ pub mod menus;
 pub(crate) mod overlays;
 mod numbering;
 mod painter;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+mod pdf_view;
 mod place;
 #[cfg(not(any(mobile, target_family = "wasm")))]
 pub(crate) mod picgo;
