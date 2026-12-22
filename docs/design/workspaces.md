@@ -74,7 +74,7 @@ Obsidian Vault      ← 用户打开的 Obsidian 库
 | | `history_limit` 每篇保留几个版本 | 文件夹级 | 决定这个文件夹 `.quiet/history/` 的大小，跟着同步也应一致 |
 | | `home_manual_initialized` | 文件夹级 | 标记这个顶层文件夹的手动排序已经初始化过 |
 | | `home_list`、`home_sort`、`folders_first`（0.2.10 及以前叫 `home_folders_first`）主页视图 | 应用级 | 主页是全部顶层文件夹的汇总视图，不属于哪个顶层文件夹 |
-| | `sidebar_width`、`quick_note_size`、`refs_hide_no_ask` | 应用级 | 窗口和界面状态 |
+| | `sidebar_width`、`search_size`、`quick_note_size`、`refs_hide_no_ask` | 应用级 | 窗口和界面状态 |
 | 本机 `libraries/<key>.json`（`Local`） | `window_size`、`window_origin`、`window_display` | 应用级 | 窗口位置 |
 | | `files` 单个本机文件 | 应用级 | 和顶层文件夹无关 |
 | | `opened` 最近打开时间 | 本机·按顶层文件夹 | sync.md 1.5：设备状态，不同步 |

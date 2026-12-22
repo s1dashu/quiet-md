@@ -10,7 +10,7 @@ use crate::theme::{self, Theme};
 use crate::ui::{ROW_RADIUS, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::{cell::RefCell, rc::Rc};
-use super::{INFO_W, MORE_H, PHONE_ROWS, PHONE_ROW_H, RECENT, ROW_H, SearchCache, SearchOptions, TAGS_SHOWN, TagChip, body_hit, clean_query, complete_tag, entry_icon, find_all, find_ci, hit_anchor, hit_line, last_tag, min_width, option_toggle, result_info, snippet, snippet_folded, snippet_text, summary_lines, summary_style, swap_last_tag, tag_counts, tag_level, tag_matches, tag_prefix};
+use super::{INFO_INSET, MORE_H, PHONE_ROWS, PHONE_ROW_H, RECENT, ROW_H, SearchCache, SearchOptions, TAGS_SHOWN, TagChip, body_hit, clean_query, complete_tag, entry_icon, find_all, find_ci, hit_anchor, hit_line, last_tag, min_width, option_toggle, result_info, snippet, snippet_folded, snippet_text, summary_lines, summary_style, swap_last_tag, tag_counts, tag_level, tag_matches, tag_prefix};
 
 /// What the dialog asks the window.
 pub(crate) enum SearchAsk {
@@ -32,10 +32,51 @@ pub(crate) struct SearchDialog {
     scroll: ScrollHandle,
     cache: RefCell<SearchCache>,
     scrollbar: Rc<crate::design::ScrollBar>,
+    /// The size asked for (`Settings::search_size`), drawn as `dialog_size` fits it.
+    size: Option<[f32; 2]>,
+    drag: Option<EdgeDrag>,
     _sub: Subscription,
 }
 
 impl EventEmitter<SearchAsk> for SearchDialog {}
+
+/// The dialog's size until it is dragged, and the least it is dragged to.
+const SIZE: [f32; 2] = [540., 630.];
+const MIN_SIZE: [f32; 2] = [420., 320.];
+/// A resize strip along an edge: how far it reaches out of the dialog and into it.
+const EDGE_OUT: f32 = 7.;
+const EDGE_IN: f32 = 2.;
+
+/// An edge or a corner being dragged.
+#[derive(Clone, Copy)]
+struct EdgeDrag {
+    /// The way it pulls: −1 left / up, 1 right / down, 0 not along that axis.
+    pull: [f32; 2],
+    /// At the press: the pointer, the size drawn and the size asked for.
+    from: Point<Pixels>,
+    size: [f32; 2],
+    kept: Option<[f32; 2]>,
+}
+
+impl EdgeDrag {
+    /// The size with the pointer at `to`, an axis not pulled left as asked for (a small window may
+    /// draw it smaller). The dialog stays centred, so it grows by twice the pointer's travel.
+    fn size_at(&self, to: Point<Pixels>, view: Size<Pixels>) -> Option<[f32; 2]> {
+        if to == self.from { return self.kept }
+        let by = [f32::from(to.x - self.from.x), f32::from(to.y - self.from.y)];
+        let asked = std::array::from_fn(|i| self.size[i] + 2. * self.pull[i] * by[i]);
+        let (w, h) = dialog_size(Some(asked), view);
+        let kept = self.kept.unwrap_or(SIZE);
+        Some([if self.pull[0] == 0. { kept[0] } else { w }, if self.pull[1] == 0. { kept[1] } else { h }])
+    }
+}
+
+/// The dialog's width and height in a window of `view`: as `asked`, 60 of the window left round it.
+fn dialog_size(asked: Option<[f32; 2]>, view: Size<Pixels>) -> (f32, f32) {
+    let [w, h] = asked.unwrap_or(SIZE);
+    let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+    (w.min((vw - 120.).max(SIZE[0])).max(MIN_SIZE[0]), h.max(MIN_SIZE[1]).min(vh - 120.).max(200.))
+}
 
 impl SearchDialog {
     pub(crate) fn new(field: Entity<TextField>, store: crate::shared_store::SharedStore, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -64,12 +105,13 @@ impl SearchDialog {
             }
             cx.notify();
         });
-        SearchDialog { field, entries: Entries::default(), store, sel: None, menu: None, scroll: ScrollHandle::new(), cache: Default::default(), scrollbar: Default::default(), _sub: sub }
+        SearchDialog { field, entries: Entries::default(), store, sel: None, menu: None, scroll: ScrollHandle::new(), cache: Default::default(), scrollbar: Default::default(), size: None, drag: None, _sub: sub }
     }
 
     /// Opened: an empty field, focused, the first row selected, the list at its top.
     pub(crate) fn opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sel = Some(0);
+        self.size = self.store.settings().search_size;
         let phone = theme::compact(f32::from(window.viewport_size().width));
         self.field.update(cx, |s, cx| {
             // The dialog's query reads at body size, above the 13pt rows.
@@ -83,7 +125,7 @@ impl SearchDialog {
         self.scroll.set_offset(point(px(0.), px(0.)));
     }
 
-    pub(crate) fn closed(&mut self) { self.menu = None; }
+    pub(crate) fn closed(&mut self) { self.menu = None; self.drag = None; }
 }
 
 impl Render for SearchDialog {
@@ -223,11 +265,11 @@ impl SearchDialog {
 
     /// Each hit row's height for `q` (not empty): the summary's line count
     /// decides it, so only rows near the view need building.
-    fn search_heights(&self, q: &str, window: &Window) -> Vec<f32> {
+    fn search_heights(&self, q: &str, info_w: f32, window: &Window) -> Vec<f32> {
         let twins = self.search_mask();
         let mut cache = self.cache.borrow_mut();
         let cache = &mut *cache;
-        if let Some((font, h)) = &cache.rows(&self.entries, q, twins).heights && *font == theme::ui_family() {
+        if let Some((font, w, h)) = &cache.rows(&self.entries, q, twins).heights && *font == theme::ui_family() && *w == info_w {
             return h.clone();
         }
         let SearchCache { docs, hits, ascii, options, .. } = cache;
@@ -241,21 +283,21 @@ impl SearchDialog {
             heights.push(match snippet_text(&d.body, d.body_l(), q, o) {
                 None => ROW_H,
                 // Clearly wider than a line: two lines, cut by `summary_text` if longer.
-                Some(text) if min_width(ascii, &text, &style, window) > INFO_W + 12. => ROW_H + 40.,
+                Some(text) if min_width(ascii, &text, &style, window) > info_w + 12. => ROW_H + 40.,
                 // Else shaped as `summary_text` and the row will.
-                Some(text) if summary_lines(&text, &style, &[], INFO_W, window) > 2 => ROW_H + 40.,
+                Some(text) if summary_lines(&text, &style, &[], info_w, window) > 2 => ROW_H + 40.,
                 Some(text) => {
                     let hits = find_all(&text, q, o);
-                    ROW_H + 20. * summary_lines(&text, &style, &hits, INFO_W, window) as f32
+                    ROW_H + 20. * summary_lines(&text, &style, &hits, info_w, window) as f32
                 }
             });
         }
-        hits.heights = Some((theme::ui_family(), heights.clone()));
+        hits.heights = Some((theme::ui_family(), info_w, heights.clone()));
         heights
     }
 
     /// Result `ix`, the entry at `i`.
-    fn search_row(&self, i: usize, ix: usize, q: &str, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn search_row(&self, i: usize, ix: usize, q: &str, info_w: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let e = &self.entries[i];
         let o = self.search_options();
         let summary = match self.cache.borrow().docs.get(i) {
@@ -284,7 +326,7 @@ impl SearchDialog {
             }))
             .map(|d| self.result_clicks(d, row, cx))
             .child(entry_icon(e))
-            .child(result_info(e, crate::entries::path_line(&self.entries.folder_path(&e.id)), q, o, summary, INFO_W, window))
+            .child(result_info(e, crate::entries::path_line(&self.entries.folder_path(&e.id)), q, o, summary, info_w, window))
     }
 
     /// Item `ix`, a further hit of the entry at `i`, at `at` in its body (#467):
@@ -430,8 +472,8 @@ impl SearchDialog {
         let results = self.search_items(&q);
         // over the list, not scrolling with it (the rows' heights and positions stay the list's own)
         let tags = self.search_tag_section(cx).map(|d| d.border_b_1().border_color(Theme::line_divider()));
-        let vh = f32::from(window.viewport_size().height);
-        let dialog_h = 630f32.min(vh - 120.).max(200.);
+        let (dialog_w, dialog_h) = dialog_size(self.size, window.viewport_size());
+        let info_w = dialog_w - INFO_INSET;
         // Room for 搜索范围's track (#744) when there is a choice of folders.
         let footer_h = if self.search_scopes().is_some() { 44. } else { 36. };
 
@@ -514,14 +556,14 @@ impl SearchDialog {
         }
         if q.is_empty() {
             for (ix, &(i, _)) in results.iter().enumerate() {
-                list = list.child(self.search_row(i, ix, &q, window, cx).into_any_element());
+                list = list.child(self.search_row(i, ix, &q, info_w, window, cx).into_any_element());
             }
         } else {
             // Hits can number thousands: rows away from the view and the
             // selection (which a keyboard move scrolls to this frame) are
             // spacers of the row's height, so the scrollbar and scroll
             // positions stay the same.
-            let heights = self.search_heights(&q, window);
+            let heights = self.search_heights(&q, info_w, window);
             let view = dialog_h - 46. - 1. - footer_h;
             let top = -f32::from(self.scroll.offset().y);
             let (mut y, mut sel) = (4., None);
@@ -535,7 +577,7 @@ impl SearchDialog {
                 list = if near((top - 100., top + view + 100.)) || sel.is_some_and(near) {
                     match at {
                         Some(at) => list.child(self.search_more_row(i, at, ix, &q, cx).into_any_element()),
-                        None => list.child(self.search_row(i, ix, &q, window, cx).into_any_element()),
+                        None => list.child(self.search_row(i, ix, &q, info_w, window, cx).into_any_element()),
                     }
                 } else {
                     list.child(div().flex_none().h(px(h)).into_any_element())
@@ -574,7 +616,7 @@ impl SearchDialog {
 
         // The dialog's shell only: the input row, list and footer run edge to edge.
         let modal = Dialog::new("search-dialog")
-            .w(px(540.))
+            .w(px(dialog_w))
             .h(px(dialog_h))
             .p_0()
             .gap_0()
@@ -591,11 +633,59 @@ impl SearchDialog {
             scrim()
                 .id("search-mask")
                 .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(SearchAsk::Close)))
-                .child(modal)
-                .children(menu),
+                // Its edges over it, the strips mostly outside it (the scrollbar keeps its lane).
+                .child(div().relative().child(modal).children(self.resize_edges(cx)))
+                .children(menu)
+                .children(self.resize_overlay(cx)),
         )
         .with_priority(crate::design::layer::DIALOG)
         .into_any_element()
+    }
+
+    /// The strips the dialog is resized by: its four edges, and its corners over their ends.
+    fn resize_edges(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let strip = |ix: usize, x: f32, y: f32| {
+            let (thick, corner) = (EDGE_OUT + EDGE_IN, x != 0. && y != 0.);
+            let len = if corner { EDGE_OUT + 10. } else { thick };
+            div().id(("search-resize", ix)).absolute().occlude().cursor(edge_cursor([x, y]))
+                .map(|d| if x < 0. { d.left(px(-EDGE_OUT)).w(px(len)) } else if x > 0. { d.right(px(-EDGE_OUT)).w(px(len)) } else { d.left_0().right_0() })
+                .map(|d| if y < 0. { d.top(px(-EDGE_OUT)).h(px(len)) } else if y > 0. { d.bottom(px(-EDGE_OUT)).h(px(len)) } else { d.top_0().bottom_0() })
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let (w, h) = dialog_size(this.size, window.viewport_size());
+                    this.menu = None;
+                    this.drag = Some(EdgeDrag { pull: [x, y], from: ev.position, size: [w, h], kept: this.size });
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        [(-1., 0.), (1., 0.), (0., -1.), (0., 1.), (-1., -1.), (1., -1.), (-1., 1.), (1., 1.)].into_iter().enumerate().map(|(ix, (x, y))| strip(ix, x, y)).collect()
+    }
+
+    /// While an edge is dragged, a layer over the window keeps its cursor and follows the pointer
+    /// (as the sidebar's `render_resize_overlay`).
+    fn resize_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let drag = self.drag?;
+        Some(div().id("search-resize-overlay").absolute().inset_0().occlude().cursor(edge_cursor(drag.pull))
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                // The release can land before this layer exists.
+                if ev.pressed_button != Some(MouseButton::Left) { return this.end_resize(cx) }
+                this.size = drag.size_at(ev.position, window.viewport_size());
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_resize(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_resize(cx)))
+            .into_any_element())
+    }
+
+    fn end_resize(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_none() { return }
+        let mut s = self.store.settings();
+        if s.search_size != self.size {
+            s.search_size = self.size;
+            let _ = self.store.save_settings(&s);
+        }
+        cx.notify();
     }
 
     /// A phone's search (`theme::compact`), as iOS searches: a page over the
@@ -655,5 +745,45 @@ impl SearchDialog {
             .child(div().flex_none().px(px(16.)).py(px(8.)).flex().items_center().child(field).child(cancel))
             .child(list);
         deferred(anchored().position(point(px(0.), px(0.))).child(page)).with_priority(crate::design::layer::DIALOG).into_any_element()
+    }
+}
+
+fn edge_cursor(pull: [f32; 2]) -> CursorStyle {
+    match pull {
+        [_, 0.] => CursorStyle::ResizeLeftRight,
+        [0., _] => CursorStyle::ResizeUpDown,
+        [x, y] if x == y => CursorStyle::ResizeUpLeftDownRight,
+        _ => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EdgeDrag, dialog_size};
+    use gpui::{Pixels, Size, point, px, size};
+
+    fn view(w: f32, h: f32) -> Size<Pixels> { size(px(w), px(h)) }
+
+    #[test]
+    fn the_dialog_opens_as_dragged_and_fits_the_window() {
+        assert_eq!(dialog_size(None, view(1600., 1000.)), (540., 630.));
+        assert_eq!(dialog_size(None, view(480., 480.)), (540., 360.), "as before it could be dragged");
+        assert_eq!(dialog_size(Some([900., 800.]), view(1600., 1000.)), (900., 800.));
+        assert_eq!(dialog_size(Some([900., 800.]), view(800., 600.)), (680., 480.));
+        assert_eq!(dialog_size(Some([10., 10.]), view(1600., 1000.)), (420., 320.));
+    }
+
+    #[test]
+    fn a_dragged_edge_follows_the_pointer() {
+        let drag = |pull, kept| EdgeDrag { pull, from: point(px(100.), px(100.)), size: [540., 480.], kept };
+        let at = |d: EdgeDrag, x, y| d.size_at(point(px(x), px(y)), view(1600., 1000.));
+        assert_eq!(at(drag([1., 1.], None), 150., 130.), Some([640., 540.]));
+        assert_eq!(at(drag([-1., -1.], None), 50., 70.), Some([640., 540.]));
+        assert_eq!(at(drag([1., 0.], None), 5000., 100.), Some([1480., 630.]));
+        // The height a small window cut to 480 stays the 800 asked for.
+        assert_eq!(at(drag([1., 0.], Some([540., 800.])), 150., 300.), Some([640., 800.]));
+        // A press let go where it was leaves the size as it was.
+        assert_eq!(at(drag([1., 1.], None), 100., 100.), None);
+        assert_eq!(at(drag([1., 1.], Some([900., 800.])), 100., 100.), Some([900., 800.]));
     }
 }
