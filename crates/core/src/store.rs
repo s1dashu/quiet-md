@@ -870,7 +870,34 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn arrives_when_asked(path: &Path) { ARRIVING.with(|a| a.borrow_mut().push(path.to_path_buf())); }
 
-/// Ask iCloud to download `path` (dataless, or with a placeholder for it).
+/// Whether `path` is kept by a File Provider other than iCloud (Google Drive,
+/// OneDrive, Dropbox…), by where it really is: `~/Google Drive` is a link.
+#[cfg(any(target_os = "macos", test))]
+fn provided(path: &Path) -> bool {
+    let by = |p: &Path| matches!(sync_of(p), SyncService::Provider(_));
+    by(path) || path.fs_canonicalize().is_ok_and(|p| by(&p))
+}
+
+/// Read `path` on a thread of its own, for the system to have its File Provider
+/// bring it down. A read waits as long as the network does, so a file still
+/// being read is not read again; whether a read was started.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn read_down(path: &Path) -> bool {
+    static READING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut reading = READING.lock().unwrap();
+    if reading.iter().any(|p| p == path) { return false }
+    let p = path.to_path_buf();
+    let started = std::thread::Builder::new().name("cloud-read".into()).spawn(move || {
+        let _ = crate::vfs::read(&p);
+        READING.lock().unwrap().retain(|r| *r != p);
+    }).is_ok();
+    if started { reading.push(path.to_path_buf()); }
+    started
+}
+
+/// Ask for `path` (dataless, or with a placeholder for it) to be downloaded:
+/// iCloud through `brctl`, which refuses files of any other File Provider;
+/// those come down by being read.
 fn ask_download(path: &Path) {
     #[cfg(test)]
     if ARRIVING.with(|a| a.borrow().iter().any(|p| p == path)) {
@@ -880,6 +907,7 @@ fn ask_download(path: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
+        if provided(path) { read_down(path); return; }
         let ask = crate::disk::placeholder(path).filter(|ph| !path.fs_exists() && ph.fs_exists()).unwrap_or_else(|| path.to_path_buf());
         let _ = std::process::Command::new("/usr/bin/brctl").arg("download").arg(ask).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
     }
@@ -887,8 +915,9 @@ fn ask_download(path: &Path) {
     let _ = path;
 }
 
-/// Ask iCloud for `paths` and wait up to `FETCH_WAIT` for them (not again
-/// within `FETCH_RESPITE` of giving up: offline, every change would wait);
+/// Ask iCloud (or another File Provider) for `paths` and wait up to
+/// `FETCH_WAIT` for them (not again within `FETCH_RESPITE` of giving up:
+/// offline, every change would wait);
 /// whether every one is here now. Those that came are no longer held: the
 /// caller reads them again before writing.
 pub(crate) fn fetch(paths: &[PathBuf]) -> bool {
@@ -11360,6 +11389,35 @@ mod tests {
             assert!(list.iter().any(|e| e.id == id && e.meta.pinned && e.title == "改"), "{placeholder}");
             assert!(list.iter().any(|e| e.id == two), "{placeholder}");
         }
+    }
+
+    /// `brctl` downloads only what is in iCloud: a file of Google Drive, OneDrive
+    /// or Dropbox is told apart.
+    #[test]
+    fn files_of_other_providers_are_told_from_icloud() {
+        let home = dirs::home_dir().unwrap();
+        for p in ["GoogleDrive-me@example.com/My Drive/Quiet", "OneDrive-Personal/Quiet", "Dropbox/Quiet"] {
+            assert!(provided(&home.join("Library/CloudStorage").join(p).join(".quiet/meta/a/03.json")), "{p}");
+        }
+        assert!(!provided(&home.join("Library/Mobile Documents/com~apple~CloudDocs/Quiet/.quiet/meta/a/03.json")));
+        let lib = Lib::new("provided");
+        assert!(!provided(&lib.0.join("03.json")));
+    }
+
+    /// A file being read down is not read a second time meanwhile, and can be asked for again after.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_read_down_once_at_a_time() {
+        let lib = Lib::new("read-down");
+        // A pipe: its reader waits, as one of a dataless file does, until something is written.
+        let p = lib.0.join("03.json");
+        assert!(std::process::Command::new("mkfifo").arg(&p).status().unwrap().success());
+        assert!(read_down(&p));
+        assert!(!read_down(&p));
+        std::fs::write(&p, b"{}").unwrap();
+        let start = web_time::Instant::now();
+        while !read_down(&p) { assert!(start.elapsed().as_secs() < 10, "still being read"); std::thread::sleep(std::time::Duration::from_millis(5)); }
+        std::fs::write(&p, b"{}").unwrap();
     }
 
     /// #406: 回收站 lists a page still only in iCloud without reading it.
