@@ -228,6 +228,8 @@ fn text_of<'a>(me: &'a BoardView, e: &'a Element) -> Option<&'a Element> {
 pub(crate) fn selection_bar(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> Option<AnyElement> {
     if me.app.view_mode_enabled || me.app.zen_mode_enabled || me.text.is_some() || me.gesture.is_some() { return None; }
     if me.app.active_tool.ty != super::super::app_state::ToolType::Selection { return None; }
+    // 插入图形 open: it is the one menu up, as in 飞书
+    if pop(cx) == Some(Pop::FsPick) { return None; }
     let sel = me.selected_elements();
     if sel.is_empty() { return None; }
     let k = kind_of(&sel);
