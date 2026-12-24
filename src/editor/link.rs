@@ -78,6 +78,10 @@ pub fn link_at(t: &RichText, offset: usize) -> Option<(Range<usize>, String)> {
 
 type LinkRef = (BlockId, Range<usize>);
 
+fn opens_link(m: &Modifiers, cx: &App) -> bool {
+    !m.shift && (!crate::prefs::link_requires_modifier() || m.secondary(cx))
+}
+
 /// What `link_ui.click` holds for a pressed `#标签` (no URL starts so).
 const TAG_CLICK: &str = "\u{0}tag:";
 
@@ -96,6 +100,8 @@ pub struct LinkUi {
     held: Option<LinkRef>,
     /// The link under the pointer.
     pub(super) target: Option<LinkRef>,
+    /// Whether a click on the hovered link would open it with the current keys.
+    pointing: bool,
     /// The `#标签` under the pointer (a pointer cursor, no card).
     pub(super) tag: Option<LinkRef>,
     /// The link the hover card is showing.
@@ -391,21 +397,30 @@ impl Editor {
     }
 
     /// Pointer moved over the page (no button pressed).
-    pub(super) fn link_hover(&mut self, p: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let target = p.and_then(|p| self.link_under(p)).filter(|(b, _)| *b != TITLE);
-        let tag = if target.is_some() { None } else { p.and_then(|p| self.tag_under(p)).map(|(r, _)| r) };
+    pub(super) fn link_hover(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let target = self.link_under(ev.position).filter(|(b, _)| *b != TITLE);
+        let tag = if target.is_some() { None } else { self.tag_under(ev.position).map(|(r, _)| r) };
         if target != self.link_ui.target || tag != self.link_ui.tag {
             self.link_ui.target = target;
             self.link_ui.tag = tag;
             cx.notify();
         }
+        self.link_modifiers(&ev.modifiers, cx);
         self.sync_card(cx);
+    }
+
+    pub(super) fn link_modifiers(&mut self, modifiers: &Modifiers, cx: &mut Context<Self>) {
+        let pointing = self.link_ui.target.is_some() && opens_link(modifiers, cx);
+        if self.link_ui.pointing != pointing {
+            self.link_ui.pointing = pointing;
+            cx.notify();
+        }
     }
 
     /// Move the card towards what the pointer is over, after the delay.
     fn sync_card(&mut self, cx: &mut Context<Self>) {
         let u = &mut self.link_ui;
-        let busy = matches!(self.menu, Some(Menu::Link { .. })) || self.dragging;
+        let busy = self.read_only || matches!(self.menu, Some(Menu::Link { .. })) || self.dragging;
         let want = if busy {
             None
         } else if u.over[0] || u.over[2] {
@@ -629,13 +644,14 @@ impl Editor {
 
     // ---- click
 
-    /// A plain press on a link remembers it; the release opens it.
-    pub(super) fn link_press(&mut self, p: Pos) {
-        self.link_ui.click = self.core.text_of(p.block).and_then(|t| link_at(t, p.offset)).map(|(_, l)| l);
+    pub(super) fn link_press(&mut self, ev: &MouseDownEvent, cx: &App) {
+        // The caret can land just past the last glyph of the link.
+        if let Some(link) = self.link_under(ev.position) {
+            if opens_link(&ev.modifiers, cx) { self.link_ui.click = self.link_url(&link); }
+        } else if let Some((_, tag)) = self.tag_under(ev.position) {
+            self.link_ui.click = Some(format!("{TAG_CLICK}{tag}"));
+        }
     }
-
-    /// A plain press on a `#标签`: the release searches for it, as a tag chip in 属性 does.
-    pub(super) fn tag_press(&mut self, tag: String) { self.link_ui.click = Some(format!("{TAG_CLICK}{tag}")); }
 
     pub(super) fn link_release(&mut self, cx: &mut Context<Self>) {
         if let Some(url) = self.link_ui.click.take()
@@ -674,7 +690,9 @@ impl Editor {
 
     /// Window rects of the link under the pointer (pointer cursor).
     pub(super) fn pointer_rects(&self) -> Vec<Bounds<Pixels>> {
-        let Some((b, r)) = self.link_ui.target.as_ref().or(self.link_ui.tag.as_ref()) else { return vec![] };
+        if self.dragging { return vec![] }
+        let target = if self.link_ui.pointing { &self.link_ui.target } else { &self.link_ui.tag };
+        let Some((b, r)) = target else { return vec![] };
         self.cache.borrow().get(b).map(|l| l.rects_for(r.clone())).unwrap_or_default()
     }
 
@@ -766,8 +784,26 @@ use crate::input::TextField;
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_url, is_link_input, link_at, normalize, openable};
+    use super::{Editor, contains_url, is_link_input, link_at, normalize, openable};
     use crate::model::{Marks, RichText};
+
+    #[gpui::test]
+    fn link_cursor_tracks_modifiers_without_mouse_motion(cx: &mut gpui::TestAppContext) {
+        use gpui::{CursorStyle, Modifiers};
+        let doc = crate::docxml::parse(r#"<title>T</title><p><a href="https://example.org">name</a></p>"#).unwrap();
+        let id = doc.blocks[0].id;
+        let (editor, cx) = cx.add_window_view(|window, cx| Editor::new(doc, 0, None, window, cx));
+        cx.update(|window, cx| window.focus(&editor.read(cx).focus.clone(), cx));
+        cx.run_until_parked();
+        let p = cx.update(|_, cx| editor.read(cx).cache.borrow()[&id].rects_for(0..4)[0].center());
+        let key = cx.update(|_, cx| if cx.platform_info().is_mac() { Modifiers::command() } else { Modifiers::control() });
+        cx.simulate_mouse_move(p, None, key);
+        for (mods, expected) in [(key, CursorStyle::PointingHand), (Modifiers::shift(), CursorStyle::IBeam), (key, CursorStyle::PointingHand)] {
+            cx.simulate_modifiers_change(mods);
+            cx.run_until_parked();
+            assert_eq!(cx.update(|window, _| window.cursor_style_at(p)), Some(expected));
+        }
+    }
 
     #[test]
     fn input_rule() {

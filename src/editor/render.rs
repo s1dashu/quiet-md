@@ -2453,6 +2453,7 @@ impl Editor {
             .font_family(theme::ui_family())
             .text_color(Theme::text())
             .on_mouse_move(cx.listener(Self::on_hover_move))
+            .on_modifiers_changed(cx.listener(|ed, ev: &ModifiersChangedEvent, _, cx| ed.link_modifiers(&ev.modifiers, cx)))
             .on_scroll(cx.listener(|ed, _: &ScrollEvent, _, _| ed.wheel_stops_glide()))
             .on_mouse_up(
                 MouseButton::Left,

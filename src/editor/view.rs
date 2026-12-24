@@ -1078,6 +1078,7 @@ impl Editor {
             // an edit (typing over the words, 粘贴) closes the touch edit menu, as the system's text does
             self.touch.menu = false;
             self.hide_link_card(cx);
+            self.link_ui.target = None;
             cx.emit(EditorEvent::Changed);
             self.refresh_find(false, cx);
         }
@@ -3492,7 +3493,6 @@ impl Editor {
         self.marked = None;
         self.tables.danger = false;
         self.hide_link_card(cx);
-        self.link_ui.target = None;
         self.link_ui.click = None;
         self.link_ui.click_in = crate::shell::OpenIn::click(&ev.modifiers, cx);
         self.btn_press_reset();
@@ -3533,11 +3533,8 @@ impl Editor {
             window.prevent_default();
             return self.open_equation_editor(Pos::new(pos.block, ix), window, cx);
         }
-        // A plain click opens a link (the caret still lands).
-        if ev.click_count == 1 && !ev.modifiers.shift && self.link_under(ev.position).is_some() {
-            self.link_press(pos);
-        } else if ev.click_count == 1 && !ev.modifiers.shift && let Some((_, tag)) = self.tag_under(ev.position) {
-            self.tag_press(tag);
+        if ev.click_count == 1 && !ev.modifiers.shift {
+            self.link_press(ev, cx);
         }
         self.core.clear_block_sel();
         self.goal_x = None;
@@ -3912,7 +3909,7 @@ impl Editor {
         }
         if ev.pressed_button.is_none() {
             self.comment_peek_hover(Some(p), cx);
-            self.link_hover(Some(p), cx);
+            self.link_hover(ev, cx);
         }
         if self.read_only {
             return;
