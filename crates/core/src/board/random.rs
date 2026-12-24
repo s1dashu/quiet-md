@@ -21,6 +21,9 @@ struct State {
     test_id: Option<u64>,
     /// Entropy for nanoid ids and for `Math.random()` (when seed is 0).
     entropy: u64,
+    /// `reseed_for_scripts`: nonces come from the entropy word, so how often a
+    /// drag mutates doesn't move the seeds new elements get.
+    split_nonces: bool,
 }
 
 fn entropy_seed() -> u64 {
@@ -33,7 +36,7 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new({
         let entropy = entropy_seed();
         let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(1);
-        State { seed: now as i32, test_id: None, entropy }
+        State { seed: now as i32, test_id: None, entropy, split_nonces: false }
     });
 }
 
@@ -59,6 +62,12 @@ fn next(s: &mut State) -> f64 {
 /// `randomInteger`: in [0, 2^31).
 pub fn random_integer() -> i64 { STATE.with(|s| (next(&mut s.borrow_mut()) * 2f64.powi(31)).floor() as i64) }
 
+/// A version or scene nonce: `random_integer`, but off the seeds' sequence after
+/// `reseed_for_scripts`.
+pub fn random_nonce() -> i64 {
+    if STATE.with(|s| s.borrow().split_nonces) { STATE.with(|s| (next_entropy(&mut s.borrow_mut()) >> 33) as i64) } else { random_integer() }
+}
+
 /// `reseed`: deterministic seeds from `seed`, and `id0`, `id1`… ids from
 /// here on (upstream's test mode), on this thread.
 pub fn reseed(seed: i64) {
@@ -68,6 +77,14 @@ pub fn reseed(seed: i64) {
         s.test_id = Some(0);
         s.entropy = seed as u64 | 1;
     })
+}
+
+/// `reseed` for UI scripts comparing two builds: also takes nonces off the seeds'
+/// sequence, so the same steps give elements the same seeds however many
+/// pointer moves a drag reports.
+pub fn reseed_for_scripts(seed: i64) {
+    reseed(seed);
+    STATE.with(|s| s.borrow_mut().split_nonces = true);
 }
 
 /// Leaves test mode on this thread: nanoid ids and a time-seeded generator.

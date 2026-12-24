@@ -37,7 +37,7 @@ use super::fractional_index::{order_by_fractional_index, sync_invalid_indices_im
 use super::json::element_to_value;
 use super::mutate::{get_updated_timestamp, mutate_element};
 use super::new_element::{ElementOpts, new_element};
-use super::random::{random_id, random_integer};
+use super::random::{random_id, random_nonce};
 use super::types::*;
 use super::utils::{ElementsMap, hash_elements_version, hash_string};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -276,7 +276,7 @@ pub fn apply_updates(el: &Element, updates: &Partial, force: bool, mutate: bool)
     let mut n = el.clone();
     apply_partial(&mut n, updates);
     n.version = updates.get("version").and_then(Value::as_i64).unwrap_or(el.version + 1);
-    n.version_nonce = updates.get("versionNonce").and_then(Value::as_i64).unwrap_or_else(random_integer);
+    n.version_nonce = updates.get("versionNonce").and_then(Value::as_i64).unwrap_or_else(random_nonce);
     n.updated = get_updated_timestamp();
     Some(n)
 }
@@ -701,7 +701,7 @@ impl ElementsDelta {
             let mut inserted = Partial::new();
             inserted.insert("isDeleted".into(), Value::Bool(true));
             inserted.insert("version".into(), json!(p.version + 1));
-            inserted.insert("versionNonce".into(), json!(random_integer()));
+            inserted.insert("versionNonce".into(), json!(random_nonce()));
             let d = Delta::new(element_partial(p), inserted);
             if !p.is_deleted { removed.insert(p.id.clone(), d); } else { updated.insert(p.id.clone(), d); }
         }
@@ -710,7 +710,7 @@ impl ElementsDelta {
                 let mut deleted = Partial::new();
                 deleted.insert("isDeleted".into(), Value::Bool(true));
                 deleted.insert("version".into(), json!(n.version - 1));
-                deleted.insert("versionNonce".into(), json!(random_integer()));
+                deleted.insert("versionNonce".into(), json!(random_nonce()));
                 let d = Delta::new(deleted, element_partial(n));
                 if !n.is_deleted { added.insert(n.id.clone(), d); } else { updated.insert(n.id.clone(), d); }
                 continue;

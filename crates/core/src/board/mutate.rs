@@ -18,7 +18,7 @@
 //!
 //! Shape caches key on `version`, so there's no `ShapeCache.delete`.
 
-use super::random::random_integer;
+use super::random::random_nonce;
 use super::types::Element;
 use super::utils::get_size_from_points;
 use std::cell::Cell;
@@ -70,7 +70,7 @@ fn apply(el: &mut Element, before: &Element, f: impl FnOnce(&mut Element)) -> bo
     }
     if !differs(el, before) { return false; }
     if el.version == before.version { el.version = before.version + 1; }
-    if el.version_nonce == before.version_nonce { el.version_nonce = random_integer(); }
+    if el.version_nonce == before.version_nonce { el.version_nonce = random_nonce(); }
     el.updated = get_updated_timestamp();
     true
 }
@@ -94,6 +94,6 @@ pub fn new_element_with(el: &Element, f: impl FnOnce(&mut Element), force: bool)
 /// a new nonce and timestamp.
 pub fn bump_version(el: &mut Element, version: Option<i64>) {
     el.version = version.unwrap_or(el.version) + 1;
-    el.version_nonce = random_integer();
+    el.version_nonce = random_nonce();
     el.updated = get_updated_timestamp();
 }

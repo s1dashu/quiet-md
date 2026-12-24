@@ -6,7 +6,7 @@
 
 use super::fractional_index::{sync_invalid_indices, sync_moved_indices};
 use super::mutate::{bump_version, mutate_element};
-use super::random::random_integer;
+use super::random::random_nonce;
 use super::types::{BoundType, Element};
 use super::utils::ElementsMap;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -78,8 +78,8 @@ impl Scene {
         sync_invalid_indices(&mut elements);
         self.elements = elements;
         self.rebuild();
-        self.content_nonce = random_integer();
-        self.change_nonce = random_integer();
+        self.content_nonce = random_nonce();
+        self.change_nonce = random_nonce();
         self.trigger_update();
     }
 
@@ -95,7 +95,7 @@ impl Scene {
     }
 
     /// `triggerUpdate`: a new nonce.
-    pub fn trigger_update(&mut self) { self.scene_nonce = Some(random_integer()); }
+    pub fn trigger_update(&mut self) { self.scene_nonce = Some(random_nonce()); }
 
     /// `insertElementsAtIndex`: inserts at `index` (None: on top) and gives
     /// the new elements indices between their neighbours.
@@ -133,7 +133,7 @@ impl Scene {
         let e = &self.elements[i];
         debug_assert_eq!(e.id, id, "ids are not updatable");
         if e.is_deleted != was_deleted || e.is_frame_like() != was_frame { self.rebuild(); }
-        if changed { (self.content_nonce, self.change_nonce) = (random_integer(), random_integer()); }
+        if changed { (self.content_nonce, self.change_nonce) = (random_nonce(), random_nonce()); }
         if changed && inform { self.trigger_update(); }
         changed
     }
@@ -147,7 +147,7 @@ impl Scene {
         let (from, at) = ((e.version, e.version_nonce), [e.x, e.y]);
         (e.x, e.y) = (x, y);
         bump_version(e, None);
-        self.change_nonce = random_integer();
+        self.change_nonce = random_nonce();
         let to = (e.version, e.version_nonce);
         match self.moves.get_mut(id) {
             Some(t) if t.to == from => t.to = to,
