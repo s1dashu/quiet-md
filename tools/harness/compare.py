@@ -14,7 +14,7 @@ script, bins = sys.argv[1], sys.argv[2:4]
 work = os.path.abspath(sys.argv[4]) if len(sys.argv) > 4 else '/tmp/fdl-compare'
 lib = sys.argv[5] if len(sys.argv) > 5 else os.path.join(here, 'lib_clean')
 for side, binary in zip('ab', bins):
-    env = dict(os.environ, FDL_BIN=os.path.abspath(binary), FDL_NOBLINK='1', FDL_CLOCK='1')
+    env = dict(os.environ, FDL_BIN=os.path.abspath(binary), FDL_NOBLINK='1', FDL_CLOCK='1', FDL_BOARD_SEED=os.environ.get('FDL_BOARD_SEED', '1'))
     subprocess.run([sys.executable, os.path.join(here, 'run.py'), script, lib, os.path.join(work, side)], env=env, check=True)
 shots = sorted(f for f in os.listdir(os.path.join(work, 'a')) if f.endswith('.png'))
 bad = 0

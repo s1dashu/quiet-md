@@ -178,6 +178,7 @@ Write one command per line. Lines beginning with `#` are comments. See the top o
 - `FDL_KEEP_OPEN` keeps the app running when the script ends. Without it a script that ends without `quit` quits anyway.
 - `FDL_WINDOW_CAPTURE` uses the window server to capture system-drawn window controls.
 - `FDL_NOBLINK` disables caret blinking (set by `compare.py`).
+- `FDL_BOARD_SEED` fixes a board's random ids and hand-drawn jitter from the first board opened on (set to 1 by `compare.py`): nonces then leave the seeds' sequence, so however many pointer moves a drag reports, the same steps draw the same strokes. Builds before it ignore it, and their boards differ run to run.
 - `FDL_TOUCH` starts the editor in touch mode and keeps it there when the mouse moves (`src/editor/touch.rs`): selection handles, the edit menu after a double click or a second click on the caret, and a click's block handle instead of hover.
 - `FDL_RECORD_FPS` sets the recording frame rate (default 30).
 - `FDL_RECORD_START=<file.mp4>` records from the window's first frame, before the script starts (it waits about a second for the window to settle): launch and first-open loading. `record stop` ends it.
