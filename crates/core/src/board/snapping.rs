@@ -27,7 +27,10 @@ pub const SNAP_DISTANCE: f64 = 8.;
 const VISIBLE_GAPS_LIMIT_PER_AXIS: usize = 99999;
 
 /// `getSnapDistance`: the snap distance in scene units.
-pub fn get_snap_distance(zoom: f64) -> f64 { SNAP_DISTANCE / zoom }
+static SNAP_PX: std::sync::Mutex<f64> = std::sync::Mutex::new(SNAP_DISTANCE);
+/// The host's snap reach, screen px (upstream 8; 飞书 snaps at 4).
+pub fn set_snap_distance(px: f64) { *SNAP_PX.lock().unwrap() = px; }
+pub fn get_snap_distance(zoom: f64) -> f64 { *SNAP_PX.lock().unwrap() / zoom }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PointSnap { pub points: [Point; 2], pub offset: f64 }

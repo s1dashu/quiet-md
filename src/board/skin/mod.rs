@@ -49,6 +49,11 @@ impl Skin {
     /// A board opening with this skin, or switched to it: the current item's style for new
     /// elements (Excalidraw's are the app state's own defaults, put back).
     pub fn seed(self, a: &mut AppState) {
+        crate::board::handles::set_tight(self == Skin::Feishu);
+        let r = self.rules();
+        crate::board::snapping::set_snap_distance(r.snap.unwrap_or(crate::board::snapping::SNAP_DISTANCE));
+        crate::board::binding::set_magnet(r.magnet);
+        crate::board::bounds::set_arrow_look((self == Skin::Feishu).then_some(feishu::ARROW_LOOK));
         let d = AppState::default();
         let s = match self { Skin::Excalidraw => None, Skin::Feishu => Some(feishu::SEED) };
         a.current_item_stroke_color = s.map_or(d.current_item_stroke_color, |s| s.stroke.into());
@@ -56,7 +61,10 @@ impl Skin {
         a.current_item_fill_style = s.map_or(d.current_item_fill_style, |_| FillStyle::Solid);
         a.current_item_stroke_width_key = s.map_or(d.current_item_stroke_width_key, |_| StrokeWidthKey::Medium);
         a.current_item_roughness = s.map_or(d.current_item_roughness, |_| 0.);
-        a.current_item_font_family = s.map_or(d.current_item_font_family, |_| font_family::NUNITO);
+        // Helvetica, not Nunito: CoreText falls back from Nunito Medium to PingFang SC Medium,
+        // heavier than 飞书's Regular CJK; from Helvetica to PingFang SC Regular (checked with
+        // CTFontCreateForString, 12-25)
+        a.current_item_font_family = s.map_or(d.current_item_font_family, |_| font_family::HELVETICA);
         a.current_item_font_size = s.map_or(d.current_item_font_size, |s| s.font_size);
         a.current_item_text_align = s.map_or(d.current_item_text_align, |_| TextAlign::Center);
         a.current_item_roundness = s.map_or(d.current_item_roundness, |_| StrokeRoundness::Round);
@@ -67,6 +75,9 @@ impl Skin {
 
     /// A new element of type `ty` styled with the current item (`o`): the skin's own colors for
     /// a type while the current item still has the seeded ones (a color picked stays picked).
+    /// The selection's colour (box, handles, quick-create points), where the skin has its own.
+    pub fn selection(self) -> Option<gpui::Hsla> { (self == Skin::Feishu).then(feishu::selection) }
+
     pub fn style(self, ty: ElementType, a: &AppState, o: &mut ElementOpts) {
         if self == Skin::Feishu { feishu::style(ty, a, o) }
     }
@@ -87,6 +98,12 @@ pub struct Rules {
     pub dbl_empty_picker: bool,
     /// A rounded rectangle's corner radius (Excalidraw: its adaptive 32, `None`).
     pub corner: Option<f64>,
+    /// Screen px a press moves before it drags the selection (Excalidraw: 0).
+    pub drag_threshold: f64,
+    /// Object-snap reach, screen px (Excalidraw: core's 8).
+    pub snap: Option<f64>,
+    /// An arrow end's pull to a side's midpoint or a corner, screen px (Excalidraw: its zones).
+    pub magnet: Option<f64>,
 }
 
-static EXCALIDRAW: Rules = Rules { click_size: None, edit_on_create: false, quick_create: None, click_edits_selected: false, dbl_empty_picker: false, corner: None };
+static EXCALIDRAW: Rules = Rules { click_size: None, edit_on_create: false, quick_create: None, click_edits_selected: false, dbl_empty_picker: false, corner: None, drag_threshold: 0., snap: None, magnet: None };

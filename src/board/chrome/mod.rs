@@ -63,7 +63,7 @@ pub(crate) enum Pop { Stroke, Background, StartArrowhead, EndArrowhead, Font, Ex
     LibraryMenu, LibraryRemove,
     /// 飞书's skin (`skin::feishu`): the column's fold-outs, the selection bar's dropdowns, the
     /// new shape's picker where a link was dropped.
-    FsShapes, FsLinks, FsMore, FsShape, FsFill, FsBorder, FsEnds, FsRoute, FsSize, FsAlign, FsMoreActions, FsPick }
+    FsShapes, FsLinks, FsMore, FsShape, FsFill, FsBorder, FsEnds, FsRoute, FsSize, FsAlign, FsMoreActions, FsTextColor, FsPick }
 
 thread_local! {
     /// Chrome-only state, per board view: which popup is open.

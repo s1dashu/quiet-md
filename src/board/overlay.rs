@@ -129,7 +129,7 @@ impl Overlay {
 }
 
 /// `renderConfig.selectionColor` (`--color-selection`).
-fn accent() -> Hsla { crate::board::chrome::style::selection() }
+fn accent() -> Hsla { crate::board::skin::Skin::current().selection().unwrap_or_else(crate::board::chrome::style::selection) }
 /// `getThemedColor(c)`: an upstream UI color, dark-mode mapped as the canvas.
 fn themed(r: u8, g: u8, b: u8, a: f64) -> Hsla { super::render::color(super::color::Rgba { r, g, b, a: 255 }, a) }
 fn handle_fill() -> Hsla { themed(255, 255, 255, 1.) }
@@ -169,7 +169,15 @@ fn handles(o: &mut Overlay, v: &View, hs: &super::handles::TransformHandles) {
     for (t, h) in &hs.0 {
         let a = v.to_screen([h[0], h[1]]);
         let b = v.to_screen([h[0] + h[2], h[1] + h[3]]);
-        if *t == HandleType::Rotation {
+        if *t == HandleType::Rotation && super::handles::tight() {
+            // 飞书's: a quarter turn with a head at each end, off the bottom-left corner
+            let (c, r) = (point((a.x + b.x) / 2. + px(3.), (a.y + b.y) / 2. - px(3.)), 6.);
+            let at = |deg: f32| point(c.x + px(r * deg.to_radians().cos()), c.y + px(r * deg.to_radians().sin()));
+            o.line((0..=9).map(|i| at(90. + i as f32 * 10.)).collect(), false, accent(), 1.5, None);
+            let (s, e) = (at(90.), at(180.));
+            o.line(vec![s + point(px(3.), px(-2.5)), s, s + point(px(3.), px(2.5))], false, accent(), 1.5, None);
+            o.line(vec![e + point(px(-2.5), px(3.)), e, e + point(px(2.5), px(3.))], false, accent(), 1.5, None);
+        } else if *t == HandleType::Rotation {
             let c = point((a.x + b.x) / 2., (a.y + b.y) / 2.);
             o.circle(c, f32::from(b.x - a.x) / 2., Some(handle_fill()), Some((accent(), 1.)));
         } else {
@@ -301,7 +309,7 @@ pub fn build(me: &BoardView) -> Overlay {
                 if is_selected_via_group(&me.app.selected_group_ids, me.app.editing_group_id.as_deref(), e) { continue; }
                 if sel.len() == 1 && e.is_elbow_arrow() && e.is_arrow_bound() { continue; }
                 let [x1, y1, x2, y2, cx, cy] = get_element_absolute_coords(e, scene, true);
-                let pad = if e.is_image() || me.app.cropping_element_id.as_deref() == Some(e.id.as_str()) { 0. } else { (DEFAULT_TRANSFORM_HANDLE_SPACING * 2.) as f32 };
+                let pad = if me.app.cropping_element_id.as_deref() == Some(e.id.as_str()) { 0. } else { super::handles::box_padding(e.is_image()) as f32 };
                 let (col, dash) = if e.locked { (locked_col, dashed) } else { (accent(), None) };
                 o.rect(&v, [x1, y1, x2, y2], [cx, cy], e.angle, pad, col, dash);
             }
@@ -326,11 +334,12 @@ pub fn build(me: &BoardView) -> Overlay {
         } else if sel.len() > 1 && !rotating && !sel.iter().any(|e| e.locked) {
             // the common box dashed 2 / 2
             let [x1, y1, x2, y2] = get_common_bounds(sel.iter().copied(), scene);
-            let pad = (DEFAULT_TRANSFORM_HANDLE_SPACING * 2.) as f32;
-            o.rect(&v, [x1, y1, x2, y2], [(x1 + x2) / 2., (y1 + y2) / 2.], 0., pad, accent(), Some((2., 2.)));
+            let pad = super::handles::box_padding(false) as f32;
+            o.rect(&v, [x1, y1, x2, y2], [(x1 + x2) / 2., (y1 + y2) / 2.], 0., pad, accent(), if super::handles::tight() { None } else { Some((2., 2.)) });
             let frame = sel.iter().any(|e| e.is_frame_like());
             let omit = if frame { OMIT_SIDES_FOR_FRAME } else { get_omit_sides_for_editor(true) };
-            let hs = get_transform_handles_from_coords([x1, y1, x2, y2, (x1 + x2) / 2., (y1 + y2) / 2.], 0., z, PointerType::Mouse, omit, 4., DEFAULT_TRANSFORM_HANDLE_SPACING);
+            let (margin, spacing) = super::handles::multi_margin_spacing();
+            let hs = get_transform_handles_from_coords([x1, y1, x2, y2, (x1 + x2) / 2., (y1 + y2) / 2.], 0., z, PointerType::Mouse, omit, margin, spacing);
             handles(&mut o, &v, &hs);
         }
     }

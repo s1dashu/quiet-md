@@ -102,6 +102,9 @@ pub enum BoardAction {
     RemoveFromFrame,
     // properties of the selection, or the defaults for new elements
     StrokeColor(String),
+    /// A selected shape's border only (飞书 skin), or only the texts and labels (`TextColor`).
+    BorderColor(String),
+    TextColor(String),
     BackgroundColor(String),
     /// `actionChangeBucketFillBackgroundColor`: the bucket fill's color (the
     /// shared `currentItemBackgroundColor`, nothing selected changes).

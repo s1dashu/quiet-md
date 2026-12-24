@@ -108,7 +108,7 @@ pub fn hits_selection_box(me: &BoardView, p: [f64; 2]) -> bool {
     if sel.len() < 2 { return false; }
     let z = me.app.zoom;
     let t = (super::super::consts::DEFAULT_COLLISION_THRESHOLD / z).max(1.);
-    let pad = super::super::consts::DEFAULT_TRANSFORM_HANDLE_SPACING * 2. / z;
+    let pad = super::super::handles::box_padding(false) / z;
     let [x1, y1, x2, y2] = get_common_bounds(sel.iter().copied(), &me.scene);
     p[0] > x1 - pad - t && p[0] < x2 + pad + t && p[1] > y1 - pad - t && p[1] < y2 + pad + t
 }
@@ -358,6 +358,8 @@ pub fn drag(me: &mut BoardView, mut g: SelectGesture, p: [f64; 2], mods: Mods, _
         let sel = me.selected_elements();
         if !sel.is_empty() && sel.iter().all(|e| e.locked) { return Some(Gesture::Select(Box::new(g))); }
         if mods.alt && !g.dragged && point_distance(g.origin, p) * me.app.zoom < DRAGGING_THRESHOLD { return Some(Gesture::Select(Box::new(g))); }
+        // a skin's drag threshold (飞书: 3 px; less is a click)
+        if !g.dragged && point_distance(g.origin, p) * me.app.zoom < crate::board::skin::Skin::current().rules().drag_threshold { return Some(Gesture::Select(Box::new(g))); }
         let has_frame = sel.iter().any(|e| e.is_frame_like());
         let common_frame = super::super::frame::get_common_frame_id(&sel);
         let highlight = if has_frame { None } else { me.top_frame_at(p, &me.app.selected_element_ids).filter(|f| Some(f) != common_frame.as_ref()) };

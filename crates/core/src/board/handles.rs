@@ -55,6 +55,17 @@ pub const OMIT_SIDES_FOR_FRAME: OmitSides = OmitSides { rotation: true, ..DEFAUL
 const OMIT_SIDES_FOR_LINE_SLASH: OmitSides = OmitSides { nw: true, se: true, ..DEFAULT_OMIT_SIDES };
 const OMIT_SIDES_FOR_LINE_BACKSLASH: OmitSides = DEFAULT_OMIT_SIDES;
 
+static TIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The host's selection look: tight puts the handles on the element's own edge (centred on
+/// its corners, as an image's) and the rotation handle off the bottom-left corner, where 飞书
+/// has it; off is upstream's, a box spaced out from the element with the knob on top.
+pub fn set_tight(on: bool) { TIGHT.store(on, std::sync::atomic::Ordering::Relaxed) }
+pub fn tight() -> bool { TIGHT.load(std::sync::atomic::Ordering::Relaxed) }
+/// A several-element box's handle margin and spacing (upstream 4 and the default spacing).
+pub fn multi_margin_spacing() -> (f64, f64) { if tight() { (0., 0.) } else { (4., DEFAULT_TRANSFORM_HANDLE_SPACING) } }
+/// How far the selection box stands off an element (`DEFAULT_TRANSFORM_HANDLE_SPACING * 2` upstream).
+pub fn box_padding(e_is_image: bool) -> f64 { if e_is_image || tight() { 0. } else { DEFAULT_TRANSFORM_HANDLE_SPACING * 2. } }
+
 fn handle_size(p: PointerType) -> f64 { match p { PointerType::Mouse => 8., PointerType::Pen => 16., PointerType::Touch => 28. } }
 const ROTATION_RESIZE_HANDLE_GAP: f64 = 16.;
 
@@ -82,7 +93,12 @@ pub fn get_transform_handles_from_coords(c: [f64; 6], angle: f64, zoom: f64, poi
     put(HandleType::Ne, x2 + dm - co, y1 - dm - my + co);
     put(HandleType::Sw, x1 - dm - mx + co, y2 + dm - co);
     put(HandleType::Se, x2 + dm - co, y2 + dm - co);
-    put(HandleType::Rotation, x1 + width / 2. - hw / 2., y1 - dm - my + co - ROTATION_RESIZE_HANDLE_GAP / zoom);
+    if tight() {
+        let g = ROTATION_RESIZE_HANDLE_GAP * 0.75 / zoom;
+        put(HandleType::Rotation, x1 - dm - mx + co - g, y2 + dm - co + g);
+    } else {
+        put(HandleType::Rotation, x1 + width / 2. - hw / 2., y1 - dm - my + co - ROTATION_RESIZE_HANDLE_GAP / zoom);
+    }
     // all eight only above a size (measured with the mouse size, as drawn)
     let min_for_eight = 5. * handle_size(PointerType::Mouse) / zoom;
     if width.abs() > min_for_eight {
@@ -110,8 +126,9 @@ pub fn get_transform_handles(e: &Element, zoom: f64, map: &dyn ElementsMap, poin
     } else if e.is_frame_like() {
         omit.rotation = true;
     }
-    let margin = if e.is_linear() { DEFAULT_TRANSFORM_HANDLE_SPACING + 8. } else if e.is_image() { 0. } else { DEFAULT_TRANSFORM_HANDLE_SPACING };
-    let spacing = if e.is_image() { 0. } else { DEFAULT_TRANSFORM_HANDLE_SPACING };
+    let flush = e.is_image() || (tight() && !e.is_linear());
+    let margin = if e.is_linear() { DEFAULT_TRANSFORM_HANDLE_SPACING + 8. } else if flush { 0. } else { DEFAULT_TRANSFORM_HANDLE_SPACING };
+    let spacing = if flush { 0. } else { DEFAULT_TRANSFORM_HANDLE_SPACING };
     get_transform_handles_from_coords(get_element_absolute_coords(e, map, true), e.angle, zoom, pointer, omit, margin, spacing)
 }
 
@@ -149,7 +166,7 @@ pub fn resize_test(e: &Element, map: &dyn ElementsMap, is_selected: bool, croppi
         let [x1, y1, x2, y2, cx, cy] = get_element_absolute_coords(e, map, false);
         // not from the sides of two-point lines
         if !(e.is_linear() && e.points().map_or(0, |p| p.len()) <= 2) {
-            let spacing = if e.is_image() { 0. } else { SIDE_RESIZING_THRESHOLD / zoom };
+            let spacing = if e.is_image() || tight() { 0. } else { SIDE_RESIZING_THRESHOLD / zoom };
             let threshold = SIDE_RESIZING_THRESHOLD / zoom;
             for (dir, side) in selection_borders([x1 - spacing, y1 - spacing], [x2 + spacing, y2 + spacing], [cx, cy], e.angle) {
                 if point_on_line_segment([x, y], side, threshold) { return Some(dir); }
@@ -172,11 +189,12 @@ pub fn get_element_with_transform_handle_type<'a>(elements: &'a [Element], is_se
 pub fn get_transform_handle_type_from_coords(b: [f64; 4], x: f64, y: f64, zoom: f64, pointer: PointerType, can_resize_from_sides: bool) -> Option<HandleType> {
     let [x1, y1, x2, y2] = b;
     let handles = get_transform_handles_from_coords([x1, y1, x2, y2, (x1 + x2) / 2., (y1 + y2) / 2.], 0., zoom, pointer,
-        get_omit_sides_for_editor(can_resize_from_sides), 4., DEFAULT_TRANSFORM_HANDLE_SPACING);
+        get_omit_sides_for_editor(can_resize_from_sides), multi_margin_spacing().0, multi_margin_spacing().1);
     if let Some(t) = HandleType::ORDER.into_iter().find(|&t| handles.get(t).is_some_and(|h| inside(h, x, y))) { return Some(t); }
     if can_resize_from_sides {
         let spacing = SIDE_RESIZING_THRESHOLD / zoom;
-        for (dir, side) in selection_borders([x1 - spacing, y1 - spacing], [x2 + spacing, y2 + spacing], [(x1 + x2) / 2., (y1 + y2) / 2.], 0.) {
+        let off = if tight() { 0. } else { spacing };
+        for (dir, side) in selection_borders([x1 - off, y1 - off], [x2 + off, y2 + off], [(x1 + x2) / 2., (y1 + y2) / 2.], 0.) {
             if point_on_line_segment([x, y], side, spacing) { return Some(dir); }
         }
     }

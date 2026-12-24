@@ -133,6 +133,19 @@ pub fn action_change_stroke_color(elements: &[Element], a: &AppState, color: &st
     ActionResult::new(Some(next), Some(app), CaptureUpdateAction::Immediately)
 }
 
+/// `actionChangeStrokeColor` split in two, as 飞书 colours a shape's border and its words
+/// apart: `text` colours only texts (the selected ones and the selected shapes' labels, a
+/// note's ink following its label), otherwise only what isn't text, labels kept.
+pub fn action_change_stroke_color_of(elements: &[Element], a: &AppState, color: &str, text: bool) -> ActionResult {
+    let target = resolve_color_target(a, elements, ColorProperty::Stroke);
+    let map = array_to_map(elements);
+    let changed = change_property(elements, a, true, |e| if has_stroke_color(e.ty()) && e.is_text() == text { set_color(e, ColorProperty::Stroke, color, &map) } else { e.clone() });
+    let next = if text { sync_sticky_note_ink(&changed, &map).unwrap_or(changed) } else { changed };
+    let mut app = a.clone();
+    if !text { apply_color_target_defaults(&mut app, &target, color); }
+    ActionResult::new(Some(next), Some(app), CaptureUpdateAction::Immediately)
+}
+
 /// `actionChangeBackgroundColor`: lines that can close become polygons with
 /// a fill; a note's label passes the pick on to the note.
 pub fn action_change_background_color(elements: &[Element], a: &AppState, color: &str) -> ActionResult {

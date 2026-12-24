@@ -232,10 +232,23 @@ pub const CARDINALITY_ZERO_CIRCLE_OFFSET: f64 = 1.5;
 pub const CARDINALITY_ZERO_CIRCLE_SCALE: f64 = 0.8;
 
 /// `getArrowheadSize`, px.
+static ARROW_LOOK: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+/// The host's open arrowhead (`Arrowhead::Arrow`): its length and half-angle in degrees, the
+/// same at every length (飞书's short wide head); None is upstream's 25 long at 20°, widening
+/// on short segments. The file is the same either way; only how it is drawn changes.
+pub fn set_arrow_look(look: Option<(f64, f64)>) {
+    let mut l = ARROW_LOOK.lock().unwrap();
+    if *l != look { *l = look; ARROW_LOOK_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+}
+static ARROW_LOOK_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Bumped by each change of `set_arrow_look`: what a cache of drawn arrows keys on.
+pub fn arrow_look_generation() -> u64 { ARROW_LOOK_GEN.load(std::sync::atomic::Ordering::Relaxed) }
+fn arrow_look() -> Option<(f64, f64)> { *ARROW_LOOK.lock().unwrap() }
+
 pub fn get_arrowhead_size(a: Arrowhead) -> f64 {
     use Arrowhead::*;
     match a {
-        Arrow => 25.,
+        Arrow => arrow_look().map_or(25., |l| l.0),
         Diamond | DiamondOutline => 12.,
         CardinalityMany | CardinalityOneOrMany | CardinalityZeroOrMany => CROWFOOT_ARROWHEAD_SIZE,
         CardinalityOne | CardinalityExactlyOne | CardinalityZeroOrOne => CARDINALITY_MARKER_SIZE,
@@ -252,6 +265,7 @@ pub fn get_arrowhead_angle(a: Arrowhead, size: Option<f64>) -> f64 {
     match a {
         Arrowhead::Bar => 90.,
         Arrowhead::Arrow => {
+            if let Some((_, angle)) = arrow_look() { return angle; }
             let full = get_arrowhead_size(a);
             let shrinkage = clamp((full - size.unwrap_or(full)) / (full - ARROW_ARROWHEAD_WIDEST_SIZE), 0., 1.);
             ARROW_ARROWHEAD_ANGLE + (ARROW_ARROWHEAD_WIDEST_ANGLE - ARROW_ARROWHEAD_ANGLE) * shrinkage

@@ -73,7 +73,7 @@ pub fn run(me: &mut BoardView, a: BoardAction, window: &mut Window, cx: &mut Con
     let m = me.m.clone();
     let hooks = Hooks(&*m);
     // style changes reach the text being edited; others end it first
-    let style = matches!(a, BoardAction::StrokeColor(_) | BoardAction::BackgroundColor(_) | BoardAction::FontSize(_) | BoardAction::FontFamily(_) | BoardAction::TextAlign(_) | BoardAction::VerticalAlign(_) | BoardAction::Opacity(_));
+    let style = matches!(a, BoardAction::StrokeColor(_) | BoardAction::BorderColor(_) | BoardAction::TextColor(_) | BoardAction::BackgroundColor(_) | BoardAction::FontSize(_) | BoardAction::FontFamily(_) | BoardAction::TextAlign(_) | BoardAction::VerticalAlign(_) | BoardAction::Opacity(_));
     if !style { me.finish_pending(window, cx); }
     // a pick applies to the elements as they were, not the preview
     if matches!(a, BoardAction::FontFamily(_)) { font_restore(me, cx); }
@@ -117,6 +117,8 @@ pub fn run(me: &mut BoardView, a: BoardAction, window: &mut Window, cx: &mut Con
         BoardAction::FrameFromSelection => action_wrap_selection_in_frame(&els, &app),
         BoardAction::RemoveFromFrame => action_remove_all_elements_from_frame(&els, &app),
         BoardAction::StrokeColor(c) => action_change_stroke_color(&els, &app, &c),
+        BoardAction::BorderColor(c) => action_change_stroke_color_of(&els, &app, &c, false),
+        BoardAction::TextColor(c) => action_change_stroke_color_of(&els, &app, &c, true),
         BoardAction::BackgroundColor(c) => action_change_background_color(&els, &app, &c),
         BoardAction::ViewBackgroundColor(c) => action_change_view_background_color(&app, &c),
         BoardAction::BucketFillColor(c) => { let mut a = app.clone(); a.current_item_background_color = c; ActionResult::new(None, Some(a), CaptureUpdateAction::Eventually) }

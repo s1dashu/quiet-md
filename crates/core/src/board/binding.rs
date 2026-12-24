@@ -1076,8 +1076,26 @@ fn get_snapped_midpoint_index_for_simple_arrow(e: &Element, p: Point, map: &dyn 
     get_all_midpoints(e, map).iter().position(|&m| point_distance(m, p) <= threshold && !hit_inside(p, e, 0., map))
 }
 
+static MAGNET: std::sync::Mutex<Option<f64>> = std::sync::Mutex::new(None);
+/// The host's endpoint magnet, screen px: an arrow end this near a side's midpoint (and, for a
+/// straight or curved arrow on a rectangle, a corner) goes to it, as in 飞书; None is upstream's
+/// midpoint zones. The binding written is a fixed point either way.
+pub fn set_magnet(px: Option<f64>) { *MAGNET.lock().unwrap() = px; }
+fn magnet() -> Option<f64> { *MAGNET.lock().unwrap() }
+
+/// The magnet's pick for `p`: the nearest midpoint (or corner, with `corners`) within reach.
+fn magnet_point(p: Point, e: &Element, map: &dyn ElementsMap, reach: f64, corners: bool) -> Option<(Point, bool)> {
+    let c = element_center_point(e, map, 0., 0.);
+    let mut cands: Vec<(Point, bool)> = get_all_midpoints(e, map).into_iter().map(|m| (m, true)).collect();
+    if corners && e.is_rectanguloid() {
+        cands.extend([[0., 0.], [e.width, 0.], [e.width, e.height], [0., e.height]].map(|[x, y]| (point_rotate_rads([e.x + x, e.y + y], c, e.angle), false)));
+    }
+    cands.into_iter().filter(|(m, _)| point_distance(*m, p) <= reach).min_by(|a, b| point_distance(a.0, p).total_cmp(&point_distance(b.0, p)))
+}
+
 /// `getElbowArrowSnapMidPoint`: (point, on the axes).
 pub fn get_elbow_arrow_snap_mid_point(p: Point, e: &Element, map: &dyn ElementsMap, zoom: f64) -> Option<(Point, bool)> {
+    if let Some(m) = magnet() { return magnet_point(p, e, map, m / zoom, false); }
     const TOLERANCE: f64 = 0.05;
     let max = max_binding_distance_simple(zoom) + e.stroke_width / 2.;
     get_snapped_midpoint_for_elbow_arrow(e, p, map, element_center_point(e, map, 0., 0.), clamp(TOLERANCE * e.width, 5., max), clamp(TOLERANCE * e.height, 5., max))
@@ -1086,6 +1104,7 @@ pub fn get_elbow_arrow_snap_mid_point(p: Point, e: &Element, map: &dyn ElementsM
 /// `getSnapOutlineMidPoint`.
 pub fn get_snap_outline_mid_point(p: Point, e: &Element, map: &dyn ElementsMap, zoom: f64, elbowed: bool) -> Option<Point> {
     if elbowed { return get_elbow_arrow_snap_mid_point(p, e, map, zoom).map(|s| s.0); }
+    if let Some(m) = magnet() { return magnet_point(p, e, map, m / zoom, true).map(|s| s.0); }
     let max = max_binding_distance_simple(zoom) + e.stroke_width / 2.;
     get_snapped_midpoint_index_for_simple_arrow(e, p, map, max).map(|i| get_all_midpoints(e, map)[i])
 }
