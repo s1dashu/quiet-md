@@ -254,6 +254,10 @@ impl BoardView {
     /// `kept`: what this board left when it last closed; its history comes
     /// back when the board is still as it left it.
     pub fn new(board: Arc<Board>, kept: Option<Kept>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // scripts comparing two builds: `FDL_BOARD_SEED` fixes the hand-drawn jitter and ids
+        // (once, at the first board), so the same steps draw the same pixels
+        #[cfg(feature = "devtools")]
+        { static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| if let Some(s) = std::env::var("FDL_BOARD_SEED").ok().and_then(|s| s.parse().ok()) { random::reseed(s) }); }
         let mut app = AppState::default();
         app.apply_exported(&board.app);
         prefs::load(&mut app);
