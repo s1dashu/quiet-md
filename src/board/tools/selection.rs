@@ -627,7 +627,8 @@ pub fn up(me: &mut BoardView, g: SelectGesture, p: [f64; 2], mods: Mods, window:
         let container = if lone && !h.is_text() && super::super::text::is_valid_text_container(h.ty()) {
             let t = h.bound_text_id().and_then(|id| me.scene.get_non_deleted_element(id)).map(|t| t.id.clone());
             let hit_text = me.element_at(p, true, false).filter(|e| e.is_text()).map(|e| e.id.clone());
-            (t.is_some() && t == hit_text).then(|| h.id.clone())
+            // 飞书-style skins: anywhere on the selected shape
+            ((t.is_some() && t == hit_text) || crate::board::skin::Skin::current().rules().click_edits_selected).then(|| h.id.clone())
         } else { None };
         if (h.is_text() && lone) || container.is_some() {
             super::text::start_editing(me, p, container, true, Some(p), window, cx);
@@ -750,6 +751,11 @@ pub fn double_click(me: &mut BoardView, p: [f64; 2], mods: Mods, window: &mut Wi
         if c.has_bound_text() || !super::super::utils::is_transparent(&c.background_color) || itself {
             at = super::super::text::get_container_center(&c, &me.scene);
         }
+    }
+    // empty canvas in a skin that offers its shape picker there
+    if container.is_none() && crate::board::skin::Skin::current().rules().dbl_empty_picker && me.element_at(p, false, false).is_none() {
+        crate::board::skin::feishu::open_picker(me, p, cx);
+        return;
     }
     super::text::start_editing(me, at, container, true, None, window, cx);
 }

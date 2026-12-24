@@ -35,7 +35,7 @@ pub(crate) mod convert;
 pub(crate) mod export;
 mod help;
 pub(crate) mod hints;
-mod menu;
+pub(crate) mod menu;
 pub(crate) mod mermaid;
 pub(crate) mod palette;
 mod properties;
@@ -43,6 +43,7 @@ pub(crate) mod stats;
 pub mod style;
 pub(crate) mod tip;
 mod toolbar;
+pub(crate) use toolbar::{tool_icon_name as toolbar_icon, tool_label as toolbar_label};
 pub(crate) mod unlock;
 mod welcome;
 
@@ -59,7 +60,10 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Pop { Stroke, Background, StartArrowhead, EndArrowhead, Font, ExtraTools, MainMenu, CanvasBackground, ClearCanvas, Preferences,
     /// The library's … menu and its 移除 / 重置库 confirmation (`board::library`).
-    LibraryMenu, LibraryRemove }
+    LibraryMenu, LibraryRemove,
+    /// 飞书's skin (`skin::feishu`): the column's fold-outs, the selection bar's dropdowns, the
+    /// new shape's picker where a link was dropped.
+    FsShapes, FsLinks, FsMore, FsShape, FsFill, FsBorder, FsEnds, FsRoute, FsSize, FsAlign, FsMoreActions, FsPick }
 
 thread_local! {
     /// Chrome-only state, per board view: which popup is open.
@@ -121,12 +125,15 @@ impl Render for ChromeView {
 }
 
 pub(crate) fn render(me: &BoardView, dialog: &design::DialogFocus, window: &mut Window, cx: &mut Context<BoardView>) -> impl IntoElement {
-    let panel = properties::render(me, window, cx);
+    // the one place the skin (`board::skin`) picks the chrome: 飞书's has its own tools, styles bar and footer
+    let feishu = crate::board::skin::Skin::current() == crate::board::skin::Skin::Feishu;
+    use crate::board::skin::feishu as fs;
+    let panel = if feishu { fs::selection_bar(me, window, cx) } else { properties::render(me, window, cx) };
     // The workspace already clears the status bar and keyboard. Only the
     // navigation bar can still overlap the bottom controls.
     let insets = window.insets();
     let bottom = if cfg!(mobile) { (insets.safe_area.bottom - insets.ime.bottom).max(px(0.)) } else { px(0.) };
-    if panel.is_none() && matches!(pop(cx), Some(Pop::Stroke | Pop::Background | Pop::StartArrowhead | Pop::EndArrowhead | Pop::Font)) { set_pop(None, cx); }
+    if panel.is_none() && (matches!(pop(cx), Some(Pop::Stroke | Pop::Background | Pop::StartArrowhead | Pop::EndArrowhead | Pop::Font)) || fs::is_bar_pop(pop(cx))) { set_pop(None, cx); }
     div().absolute().top_0().left_0().size_full().font_family(crate::theme::ui_family()).text_size(px(design::geo().text)).text_color(design::color::foreground())
         // Esc on a control (the board's own Esc gives way to it): the open popup closes, else the keys go back to the board
         .on_key_down(cx.listener(|me, ev: &KeyDownEvent, window, cx| {
@@ -135,14 +142,14 @@ pub(crate) fn render(me: &BoardView, dialog: &design::DialogFocus, window: &mut 
             if pop(cx).is_some() { set_pop(None, cx); } else { me.focus(window, cx); }
         }))
         .child(menu::main_menu(me, window, cx))
-        .children(toolbar::render(me, window, cx))
+        .map(|d| if feishu { d.child(fs::tools(me, cx)).children(fs::quick_points(me, cx)).children(fs::pick_menu(me, cx)) } else { d.children(toolbar::render(me, window, cx)) })
         .when_some(panel, |d, p| d.child(p))
         // the sidebar's trigger, top right over the stats (`DefaultSidebarTriggerTunnel`)
         .children(crate::board::library::trigger(me, cx))
         .children(stats::render(me, window, cx))
         // after the top bar in the Tab order, as upstream's `WelcomeScreenCenterTunnel` in `LayerUI`
-        .when_some(welcome::render(me, cx), |d, w| d.child(w))
-        .child(controls::footer(me, bottom, cx))
+        .when_some(if feishu { None } else { welcome::render(me, cx) }, |d, w| d.child(w))
+        .map(|d| if feishu { d.child(fs::footer(me, bottom, cx)) } else { d.child(controls::footer(me, bottom, cx)) })
         .when(me.scrolled_outside && me.text.is_none(), |d| d.child(controls::scroll_back(bottom, cx)))
         .when_some(context_menu::render(me, window, cx), |d, m| d.child(m))
         .when(me.help_open(), |d| d.child(help::render(dialog, window, cx)))

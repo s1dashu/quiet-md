@@ -12,13 +12,18 @@ use crate::prefs::BoardPrefs;
 use super::app_state::AppState;
 
 /// A board opening: the app state it starts with.
-pub fn load(a: &mut AppState) { crate::prefs::prefs().board.apply(a); }
+pub fn load(a: &mut AppState) {
+    crate::prefs::prefs().board.apply(a);
+    // 飞书's skin: its style for new elements (Excalidraw's is the app state's own)
+    let s = super::skin::Skin::current();
+    if s != super::skin::Skin::Excalidraw { s.seed(a); }
+}
 
 /// After a change to `a`: its preferences written back when they differ
 /// from the saved ones (an error comes back for a toast).
 pub fn store(a: &AppState) -> anyhow::Result<()> {
     let mut p = crate::prefs::prefs();
-    let next = BoardPrefs::of(a);
+    let next = BoardPrefs { skin: p.board.skin.clone(), ..BoardPrefs::of(a) };
     if p.board == next { return Ok(()); }
     p.board = next;
     crate::prefs::save(&p)

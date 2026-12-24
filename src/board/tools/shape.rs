@@ -32,12 +32,14 @@ impl BoardView {
     pub(crate) fn current_opts(&self, ty: ElementType, x: f64, y: f64) -> ElementOpts {
         let a = &self.app;
         let sticky = ty == ElementType::StickyNote;
-        ElementOpts {
+        let mut o = ElementOpts {
             stroke_color: if sticky { a.current_item_stickynote_stroke_color.clone() } else { a.current_item_stroke_color.clone() },
             background_color: if sticky { a.current_item_stickynote_background_color.clone() } else { a.current_item_background_color.clone() },
             fill_style: a.current_item_fill_style, stroke_width: a.current_item_stroke_width(ty == ElementType::FreeDraw), stroke_style: a.current_item_stroke_style,
             roughness: a.current_item_roughness, opacity: a.current_item_opacity, roundness: None, ..ElementOpts::at(x, y)
-        }
+        };
+        super::super::skin::Skin::current().style(ty, a, &mut o);
+        o
     }
 }
 
@@ -116,6 +118,17 @@ pub fn up(me: &mut BoardView, g: ShapeGesture, p: [f64; 2], mods: Mods, window: 
         super::text::start_editing(me, [x + w / 2., y + h / 2.], Some(g.id.clone()), true, None, window, cx);
         return;
     }
+    // a skin's click size (飞书's: the click is the top left)
+    let rules = super::super::skin::Skin::current().rules();
+    let plain = matches!(e.ty(), ElementType::Rectangle | ElementType::Diamond | ElementType::Ellipse);
+    let e = match rules.click_size {
+        Some([w, h]) if plain && e.width * me.app.zoom < DRAGGING_THRESHOLD && e.height * me.app.zoom < DRAGGING_THRESHOLD => {
+            let [x, y] = g.origin_in_grid;
+            me.scene.mutate_element(&g.id, true, |e| (e.x, e.y, e.width, e.height) = (x, y, w, h));
+            me.scene.get_element(&g.id).cloned().unwrap_or(e)
+        }
+        _ => e,
+    };
     if is_invisibly_small_element(&e) {
         // nothing drawn: not a step
         me.scene.mutate_element(&g.id, true, |e| e.is_deleted = true);
@@ -139,6 +152,8 @@ pub fn up(me: &mut BoardView, g: ShapeGesture, p: [f64; 2], mods: Mods, window: 
     }
     super::tool_done(me);
     me.commit(Some(CaptureUpdateAction::Immediately), cx);
+    // a skin's new shape opens its text
+    if rules.edit_on_create && plain && !locked { super::text::start_editing(me, [x + w / 2., y + h / 2.], Some(g.id.clone()), true, None, window, cx); return; }
     // `showHyperlinkPopup: "editor"` for a new embed without a link
     if !locked && e.is_embeddable() && e.link.is_none() { super::super::links::edit(me, window, cx); }
 }

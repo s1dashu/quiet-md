@@ -30,6 +30,7 @@ pub mod overlay;
 pub mod prefs;
 pub mod render;
 pub mod run;
+pub mod skin;
 pub mod text_editor;
 pub mod tools;
 

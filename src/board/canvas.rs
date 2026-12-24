@@ -50,6 +50,8 @@ pub enum Gesture {
     Laser,
     /// A bucket fill armed at its press (`AppBucketFill.pending`).
     Bucket([f64; 2]),
+    /// A link dragged from a quick-create point (飞书's skin, `skin::feishu::Connect`).
+    Connect(super::skin::feishu::Connect),
 }
 
 /// CSS `move` (`CURSOR_TYPE.MOVE`, vendor patch 0094). The eraser's round
@@ -497,6 +499,7 @@ fn moved(me: &mut BoardView, ev: &MouseMoveEvent, window: &mut Window, cx: &mut 
         Gesture::Stats(mut d) => { super::chrome::stats::drag(me, &mut d, ev.position, mods.shift, cx); Some(Gesture::Stats(d)) }
         Gesture::Laser => tools::laser::drag(me, p, cx),
         Gesture::Bucket(at) => Some(Gesture::Bucket(at)),
+        Gesture::Connect(c) => super::skin::feishu::connect_drag(me, c, p),
         Gesture::ScrollBar { horizontal, last } => {
             // `handlePointerMoveOverScrollbars`
             let d = if horizontal { f32::from(ev.position.x - last.x) } else { f32::from(ev.position.y - last.y) } as f64;
@@ -555,6 +558,7 @@ fn finish(me: &mut BoardView, pos: Point<Pixels>, mods: Mods, window: &mut Windo
         Gesture::Stats(d) => super::chrome::stats::drag_end(me, &d, cx),
         Gesture::Laser => tools::laser::up(me, pos, window, cx),
         Gesture::Bucket(at) => tools::bucket::up(me, at, cx),
+        Gesture::Connect(c) => super::skin::feishu::connect_up(me, c, p, pos, window, cx),
     }
     hover(me, pos, mods, window, cx);
     cx.notify();

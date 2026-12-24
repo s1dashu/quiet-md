@@ -195,6 +195,8 @@ pub enum BoardAction {
     SaveToDisk,
     /// 打开… (`actionLoadScene`): a `.excalidraw` in place of the board.
     LoadScene,
+    /// 偏好设置 › 界面风格: the board's skin (`board::skin`), every board's.
+    Skin(super::skin::Skin),
 }
 
 impl BoardAction {
@@ -206,6 +208,6 @@ impl BoardAction {
         use BoardAction::*;
         matches!(self, ZoomIn | ZoomOut | ResetZoom | ZoomToFit | ZoomToSelection | ZoomToFitSelection | ToggleGrid | ToggleSnap | ToggleArrowBinding
             | ToggleMidpointSnapping | ToggleToolLock | ToggleShowHints | ToggleZenMode | ToggleViewMode | ToggleStats | ToggleStatsPanel(_) | BoxSelection(_)
-            | InputDevice(_) | ToggleAppearance | ShowHelp | Copy | CopyAsPng | CopyAsSvg | CopyText | Deselect | ExportImage | SaveToDisk)
+            | InputDevice(_) | Skin(_) | ToggleAppearance | ShowHelp | Copy | CopyAsPng | CopyAsSvg | CopyText | Deselect | ExportImage | SaveToDisk)
     }
 }

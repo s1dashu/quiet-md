@@ -135,6 +135,9 @@ fn preferences(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement 
     let device = a.input_device.resolve();
     Popover::new("board-mm-prefs-menu").menu().submenu().keyboard(back).w(px(crate::design::menu_w::LG))
         .child(recorder(|b| SUB.with(|s| s.set(Some(b)))))
+        // the board's skin (`board::skin`)
+        .child({ let s = crate::board::skin::Skin::current(); use crate::board::skin::Skin;
+            radio("board-pref-skin", tr("界面风格", "Interface"), [("Excalidraw", BoardAction::Skin(Skin::Excalidraw), s == Skin::Excalidraw), (tr("飞书", "Feishu"), BoardAction::Skin(Skin::Feishu), s == Skin::Feishu)]) })
         .child(radio("board-pref-box", tr("框选", "Select on"), [(tr("包围", "Wrap"), BoardAction::BoxSelection(BoxSelectionMode::Contain), a.box_selection_mode == BoxSelectionMode::Contain),
             (tr("相交", "Overlap"), BoardAction::BoxSelection(BoxSelectionMode::Overlap), a.box_selection_mode == BoxSelectionMode::Overlap)]))
         .child(radio("board-pref-input", tr("输入设备", "Input"), [(tr("触控板", "Trackpad"), BoardAction::InputDevice(InputDevice::Trackpad), device == InputDevice::Trackpad),

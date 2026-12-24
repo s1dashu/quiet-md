@@ -21,6 +21,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 pub enum LinkDirection { Up, Right, Down, Left }
 
 const VERTICAL_OFFSET: f64 = 100.;
+/// The gap between a node and the next (upstream's, both ways).
+pub const DEFAULT_GAP: f64 = 100.;
 const HORIZONTAL_OFFSET: f64 = 100.;
 
 #[derive(Clone, Copy, Debug)]
@@ -88,12 +90,12 @@ fn get_connected_flowchart_nodes<'a>(node: &Element, scene: &'a Scene) -> Vec<&'
 /// slid across into the free slot nearest centered on the parent;
 /// `sticky_cross_start` keeps an already shown cluster put as it grows.
 /// Returns the positions and the cluster's cross-axis start.
-fn place_cluster(parent: &Element, direction: LinkDirection, count: usize, obstacles: &[Bounds], sticky_cross_start: Option<f64>) -> (Vec<(f64, f64)>, f64) {
+fn place_cluster(parent: &Element, direction: LinkDirection, count: usize, obstacles: &[Bounds], sticky_cross_start: Option<f64>, gap: f64) -> (Vec<(f64, f64)>, f64) {
     let horizontal = matches!(direction, LinkDirection::Left | LinkDirection::Right);
     let positive = matches!(direction, LinkDirection::Right | LinkDirection::Down);
     // new nodes copy the parent's size
     let (primary_size, cross_size) = if horizontal { (parent.width, parent.height) } else { (parent.height, parent.width) };
-    let (primary_gap, cross_gap) = if horizontal { (HORIZONTAL_OFFSET, VERTICAL_OFFSET) } else { (VERTICAL_OFFSET, HORIZONTAL_OFFSET) };
+    let (primary_gap, cross_gap) = if gap != HORIZONTAL_OFFSET { (gap, gap) } else if horizontal { (HORIZONTAL_OFFSET, VERTICAL_OFFSET) } else { (VERTICAL_OFFSET, HORIZONTAL_OFFSET) };
     let parent_primary_start = if horizontal { parent.x } else { parent.y };
     let parent_cross_center = if horizontal { parent.y + parent.height / 2. } else { parent.x + parent.width / 2. };
     let primary_start = if positive { parent_primary_start + primary_size + primary_gap } else { parent_primary_start - primary_gap - primary_size };
@@ -131,12 +133,12 @@ fn clone_flowchart_node(t: &Element, x: f64, y: f64) -> Element {
 
 /// `addNewNodes`: `count` successor nodes of `start_id` in `direction`,
 /// each with its arrow (pending: node, arrow, node, arrow…), and the
-/// cluster's cross-axis start.
+/// cluster's cross-axis start. `gap`: between the nodes (upstream's 100, `DEFAULT_GAP`).
 pub fn add_new_nodes(start_id: &str, end_arrowhead: Option<Arrowhead>, zoom: f64, direction: LinkDirection, scene: &mut Scene, count: usize,
-    sticky_cross_start: Option<f64>, hooks: &dyn BindingHooks) -> (Vec<Element>, f64) {
+    sticky_cross_start: Option<f64>, gap: f64, hooks: &dyn BindingHooks) -> (Vec<Element>, f64) {
     let Some(start) = scene.get_non_deleted_element(start_id).cloned() else { return (vec![], 0.) };
     let obstacles: Vec<Bounds> = get_connected_flowchart_nodes(&start, scene).iter().map(|n| aabb_for_element(n, scene, None)).collect();
-    let (positions, cross_start) = place_cluster(&start, direction, count, &obstacles, sticky_cross_start);
+    let (positions, cross_start) = place_cluster(&start, direction, count, &obstacles, sticky_cross_start, gap);
     let mut nodes = vec![];
     for (x, y) in positions {
         let next = clone_flowchart_node(&start, x, y);
@@ -171,13 +173,15 @@ fn create_binding_arrow(start_id: &str, end: Element, direction: LinkDirection, 
     let arrow = new_arrow_element(o, vec![[0., 0.], [ex, ey]], None, end_arrowhead, true, None);
     let (aid, eid) = (arrow.id.clone(), end.id.clone());
     // the scene with the pending node and arrow
-    let mut all: Vec<Element> = scene.elements_including_deleted().to_vec();
+    let existing = scene.get_element(&eid).is_some();
+    let mut all: Vec<Element> = scene.elements_including_deleted().iter().filter(|e| e.id != eid).cloned().collect();
     all.push(end);
     all.push(arrow);
     bind_binding_element(&aid, start_id, BindMode::Orbit, StartOrEnd::Start, &mut all, zoom, None, true, true);
     bind_binding_element(&aid, &eid, BindMode::Orbit, StartOrEnd::End, &mut all, zoom, None, true, true);
     // the start node is in the scene: so is its new arrow
     if let Some(sb) = all.iter().find(|e| e.id == start_id).map(|e| e.bound_elements.clone()) { scene.mutate_element(start_id, true, |e| e.bound_elements = sb.clone()); }
+    if existing && let Some(eb) = all.iter().find(|e| e.id == eid).map(|e| e.bound_elements.clone()) { scene.mutate_element(&eid, true, |e| e.bound_elements = eb.clone()); }
     // `movePoints` on the scene, which doesn't have the pending node yet
     let mut without_end: Vec<Element> = all.iter().filter(|e| e.id != eid).cloned().collect();
     let p1 = without_end.iter().find(|e| e.id == aid).unwrap().points().unwrap()[1];
@@ -273,6 +277,8 @@ pub struct FlowChartCreator {
     /// pending nodes already shown in place.
     cluster_cross_start: Option<f64>,
     pub pending_nodes: Option<Vec<Element>>,
+    /// The gap the next nodes get (None: `DEFAULT_GAP`); a skin's own (飞书's 120), kept by `clear`.
+    pub gap: Option<f64>,
 }
 
 impl FlowChartCreator {
@@ -280,7 +286,7 @@ impl FlowChartCreator {
     /// when the direction changed).
     pub fn create_nodes(&mut self, start_id: &str, end_arrowhead: Option<Arrowhead>, zoom: f64, direction: LinkDirection, scene: &mut Scene, hooks: &dyn BindingHooks) {
         if Some(direction) != self.direction { self.number_of_nodes = 1; self.cluster_cross_start = None; } else { self.number_of_nodes += 1; }
-        let (mut nodes, cross_start) = add_new_nodes(start_id, end_arrowhead, zoom, direction, scene, self.number_of_nodes, self.cluster_cross_start, hooks);
+        let (mut nodes, cross_start) = add_new_nodes(start_id, end_arrowhead, zoom, direction, scene, self.number_of_nodes, self.cluster_cross_start, self.gap.unwrap_or(DEFAULT_GAP), hooks);
         self.is_creating_chart = true;
         self.direction = Some(direction);
         self.cluster_cross_start = Some(cross_start);
@@ -295,7 +301,15 @@ impl FlowChartCreator {
         self.pending_nodes = Some(nodes);
     }
 
-    pub fn clear(&mut self) { *self = FlowChartCreator::default(); }
+    pub fn clear(&mut self) { *self = FlowChartCreator { gap: self.gap, ..FlowChartCreator::default() }; }
+}
+
+/// A node linked from `start_id` by a new elbow arrow bound at both ends, leaving it `direction`:
+/// `end` new (not in the scene yet: it comes back with the arrow listed, for the caller to insert
+/// after the arrow's start node) or already there (the scene's copy updated). Returns the node
+/// and the arrow, routed. A drag from a quick-create point (飞书's skin) ends here.
+pub fn link_node(start_id: &str, end: Element, direction: LinkDirection, end_arrowhead: Option<Arrowhead>, zoom: f64, scene: &mut Scene, hooks: &dyn BindingHooks) -> (Element, Element) {
+    create_binding_arrow(start_id, end, direction, end_arrowhead, zoom, scene, hooks)
 }
 
 /// `isNodeInFlowchart`: an arrow is bound to it. `elements`: the scene's.

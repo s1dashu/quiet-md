@@ -19,6 +19,7 @@ pub fn create(me: &mut BoardView, dir: LinkDirection, cx: &mut Context<BoardView
     let m = me.m.clone();
     let hooks = Hooks(&*m);
     let head = me.app.current_item_end_arrowhead;
+    me.flowchart.gap = super::super::skin::Skin::current().rules().quick_create;
     me.flowchart.create_nodes(&id, head, me.app.zoom, dir, &mut me.scene, &hooks);
     cx.notify();
 }
@@ -43,7 +44,7 @@ pub fn cancel(me: &mut BoardView, cx: &mut Context<BoardView>) -> bool {
     true
 }
 
-fn commit_pending(me: &mut BoardView, cx: &mut Context<BoardView>) {
+pub(crate) fn commit_pending(me: &mut BoardView, cx: &mut Context<BoardView>) {
     let nodes = me.flowchart.pending_nodes.take().unwrap_or_default();
     me.flowchart.clear();
     if let Some(first) = nodes.first().map(|n| n.id.clone()) {

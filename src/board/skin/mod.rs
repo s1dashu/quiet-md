@@ -1,0 +1,90 @@
+//! The board's two faces over one engine and one file: Excalidraw's (the default, upstream's
+//! chrome and rules as they are) and a 飞书-style one. A skin is data, three parts read where
+//! they apply instead of "if 飞书" checks spread about: the chrome (`chrome::render` hands over to
+//! `feishu::render`, the one place that branches), the interaction rules (`Rules`: what a click
+//! with a shape tool leaves, whether a new shape opens its text, quick create), and the style of
+//! new elements (`seed` on the app state's current item, `style` per element type in
+//! `current_opts`). Excalidraw's parts are all "nothing", so that face stays as it was, pixel for
+//! pixel. Switching only changes the preference (`BoardPrefs::skin`, every board): the file never
+//! changes. The rows this follows are in local-docs T64's table (measured on 飞书 2026-12-25).
+
+pub mod feishu;
+
+use super::app_state::{AppState, ArrowType, StrokeRoundness, StrokeWidthKey};
+use super::new_element::ElementOpts;
+use super::types::{Arrowhead, ElementType, FillStyle, TextAlign};
+use crate::board::consts::font_family;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Skin { #[default] Excalidraw, Feishu }
+
+/// 0 not read yet, else the skin + 1.
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+impl Skin {
+    pub fn parse(s: &str) -> Skin { if s == "feishu" { Skin::Feishu } else { Skin::Excalidraw } }
+    pub fn as_str(self) -> &'static str { match self { Skin::Excalidraw => "", Skin::Feishu => "feishu" } }
+
+    /// The skin every board shows (the preference, read once).
+    pub fn current() -> Skin {
+        match CURRENT.load(Ordering::Relaxed) {
+            0 => { let s = Skin::parse(&crate::prefs::prefs().board.skin); CURRENT.store(s as u8 + 1, Ordering::Relaxed); s }
+            n => if n == 2 { Skin::Feishu } else { Skin::Excalidraw },
+        }
+    }
+
+    /// Switched to `s`: kept in the preferences.
+    pub fn set_current(self) -> anyhow::Result<()> {
+        let s = self;
+        CURRENT.store(s as u8 + 1, Ordering::Relaxed);
+        let mut p = crate::prefs::prefs();
+        if p.board.skin == s.as_str() { return Ok(()); }
+        p.board.skin = s.as_str().into();
+        crate::prefs::save(&p)
+    }
+
+    pub fn rules(self) -> &'static Rules { match self { Skin::Excalidraw => &EXCALIDRAW, Skin::Feishu => &feishu::RULES } }
+
+    /// A board opening with this skin, or switched to it: the current item's style for new
+    /// elements (Excalidraw's are the app state's own defaults, put back).
+    pub fn seed(self, a: &mut AppState) {
+        let d = AppState::default();
+        let s = match self { Skin::Excalidraw => None, Skin::Feishu => Some(feishu::SEED) };
+        a.current_item_stroke_color = s.map_or(d.current_item_stroke_color, |s| s.stroke.into());
+        a.current_item_background_color = s.map_or(d.current_item_background_color, |s| s.background.into());
+        a.current_item_fill_style = s.map_or(d.current_item_fill_style, |_| FillStyle::Solid);
+        a.current_item_stroke_width_key = s.map_or(d.current_item_stroke_width_key, |_| StrokeWidthKey::Medium);
+        a.current_item_roughness = s.map_or(d.current_item_roughness, |_| 0.);
+        a.current_item_font_family = s.map_or(d.current_item_font_family, |_| font_family::NUNITO);
+        a.current_item_font_size = s.map_or(d.current_item_font_size, |s| s.font_size);
+        a.current_item_text_align = s.map_or(d.current_item_text_align, |_| TextAlign::Center);
+        a.current_item_roundness = s.map_or(d.current_item_roundness, |_| StrokeRoundness::Round);
+        a.current_item_arrow_type = s.map_or(d.current_item_arrow_type, |_| ArrowType::Elbow);
+        a.current_item_end_arrowhead = s.map_or(d.current_item_end_arrowhead, |_| Some(Arrowhead::Arrow));
+        a.objects_snap_mode_enabled = !a.grid_mode_enabled && (s.is_some() || crate::prefs::prefs().board.snap_to_objects);
+    }
+
+    /// A new element of type `ty` styled with the current item (`o`): the skin's own colors for
+    /// a type while the current item still has the seeded ones (a color picked stays picked).
+    pub fn style(self, ty: ElementType, a: &AppState, o: &mut ElementOpts) {
+        if self == Skin::Feishu { feishu::style(ty, a, o) }
+    }
+}
+
+/// How a skin's tools behave where the two differ.
+pub struct Rules {
+    /// A click (no drag) with the rectangle, diamond or ellipse tool leaves one this size
+    /// (Excalidraw: nothing; a sticky note always gets its own).
+    pub click_size: Option<[f64; 2]>,
+    /// A new shape opens its text for typing.
+    pub edit_on_create: bool,
+    /// The selected shape shows quick-create points: the next node this far away.
+    pub quick_create: Option<f64>,
+    /// A click on the lone selected shape, anywhere on it, opens its text (Excalidraw: only on the label).
+    pub click_edits_selected: bool,
+    /// A double click on empty canvas offers the skin's shape picker (Excalidraw: new text).
+    pub dbl_empty_picker: bool,
+}
+
+static EXCALIDRAW: Rules = Rules { click_size: None, edit_on_create: false, quick_create: None, click_edits_selected: false, dbl_empty_picker: false };

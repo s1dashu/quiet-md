@@ -1,0 +1,532 @@
+//! 飞书's skin (`skin`): its rules, its style for new elements, and its chrome, after the
+//! 飞书 board as measured on 2026-12-25 (local-docs T64, `t64-feishu/`): the tools in a column on
+//! the left (shapes and links fold out beside it), undo / redo, the hand and the zoom bottom
+//! right, a bar under the selection with its style (shape, fill, border, text size and
+//! alignment; a link's line, ends, colour and route), and on the one selected shape four points
+//! a little off its sides: over one, the next node shows where it would go (the engine's pending
+//! flowchart nodes); a click makes it and opens its text; a drag draws a link, to a shape it's
+//! dropped on or, dropped on nothing, to a new one picked there. The looks are the design
+//! system's (`crate::design`), the icons Nucleo's and upstream's style pictures, none of 飞书's.
+//! The main menu stays top left (偏好设置 switches back).
+
+use super::super::BoardView;
+use super::super::action::{BoardAction, End, Layer, Tool};
+use super::super::app_state::{AppState, ArrowType};
+use super::super::chrome::{self, Pop, bar, eat, panel, picture, pop, set_pop, shortcut, style as cstyle};
+use super::super::chrome::tip::ExTip;
+use super::super::flowchart::{LinkDirection, link_node};
+use super::super::history::CaptureUpdateAction;
+use super::super::new_element::{ElementOpts, new_element};
+use super::super::types::{Arrowhead, Element, ElementType, StrokeStyle, TextAlign, VerticalAlign};
+use super::super::actions::ConvertibleType;
+use super::super::bounds::get_common_bounds;
+use super::super::Hooks;
+use super::Rules;
+use crate::design::toolbar::{TOOLBAR_GAP, TOOLBAR_H, TOOLBAR_PAD};
+use crate::design::{self, Button, ButtonSize, MenuItem, Toggle};
+use crate::l10n::tr;
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
+
+pub static RULES: Rules = Rules { click_size: Some([120., 80.]), edit_on_create: true, quick_create: Some(120.), click_edits_selected: true, dbl_empty_picker: true };
+
+/// The current item 飞书's tools start with (measured: a rectangle's fill, border, text size).
+#[derive(Clone, Copy)]
+pub struct Seed { pub stroke: &'static str, pub background: &'static str, pub font_size: f64 }
+pub const SEED: Seed = Seed { stroke: "#4578fd", background: "#dde7ff", font_size: 14. };
+/// A diamond's border and fill, a link's line, text (measured on 飞书's own).
+const DIAMOND: (&str, &str) = ("#ff9b35", "#fee7cc");
+const LINK: &str = "#b3b7bc";
+const TEXT: &str = "#1f2329";
+
+/// A new element of type `ty`: the colours 飞书 gives that type, while the current item still has
+/// the seeded ones.
+pub fn style(ty: ElementType, a: &AppState, o: &mut ElementOpts) {
+    let (stroke, bg) = (a.current_item_stroke_color == SEED.stroke, a.current_item_background_color == SEED.background);
+    match ty {
+        ElementType::Diamond => {
+            if stroke { o.stroke_color = DIAMOND.0.into() }
+            if bg { o.background_color = DIAMOND.1.into() }
+        }
+        ElementType::Arrow | ElementType::Line if stroke => { o.stroke_color = LINK.into(); o.stroke_width = 1.5; }
+        ElementType::Text | ElementType::FreeDraw if stroke => o.stroke_color = TEXT.into(),
+        _ => {}
+    }
+}
+
+thread_local! {
+    /// Per board: where a link dropped on nothing asks for its new shape (`Pop::FsPick`).
+    static PICK: RefCell<HashMap<EntityId, Pick>> = RefCell::default();
+    /// Per board: the quick-create point under the pointer.
+    static OVER: RefCell<HashMap<EntityId, LinkDirection>> = RefCell::default();
+}
+
+fn arrow_type(e: &Element) -> ArrowType { if e.is_elbow_arrow() { ArrowType::Elbow } else if e.roundness.is_some() { ArrowType::Round } else { ArrowType::Sharp } }
+fn heads(e: &Element) -> (Option<Arrowhead>, Option<Arrowhead>) { e.linear().map_or((None, None), |l| (l.start_arrowhead, l.end_arrowhead)) }
+
+#[derive(Clone)]
+/// `start`: the shape the new one links from (a connector dropped on empty canvas); none for a
+/// double click on empty canvas, where the new shape is centred on `at`.
+struct Pick { start: Option<String>, dir: LinkDirection, at: [f64; 2], screen: Point<Pixels> }
+
+// ---------------------------------------------------------------------------
+// the tool column
+// ---------------------------------------------------------------------------
+
+/// Its left edge and top: under the main menu.
+fn column_top() -> f32 { cstyle::TOP_PADDING + TOOLBAR_H + design::geo().popover_gap }
+const ITEM: f32 = 32.;
+/// The column's width (a toolbar's height on its side).
+const COL_W: f32 = TOOLBAR_H;
+
+fn item_top(i: usize) -> f32 { column_top() + TOOLBAR_PAD + i as f32 * (ITEM + TOOLBAR_GAP) }
+
+/// The column's rows: a tool, or a fold-out.
+#[derive(Clone, Copy, PartialEq)]
+enum Row { Tool(Tool), Shapes, Links, More }
+
+const ROWS: [Row; 8] = [Row::Shapes, Row::Tool(Tool::Text), Row::Tool(Tool::StickyNote), Row::Links, Row::Tool(Tool::Frame), Row::Tool(Tool::FreeDraw), Row::Tool(Tool::Image), Row::More];
+const SHAPES: [Tool; 3] = [Tool::Rectangle, Tool::Ellipse, Tool::Diamond];
+const MORE: [Tool; 5] = [Tool::Selection, Tool::Hand, Tool::Eraser, Tool::Lasso, Tool::Laser];
+
+fn shape_key(t: Tool) -> Option<&'static str> { match t { Tool::Rectangle => Some("R"), Tool::Ellipse => Some("O"), Tool::Diamond => Some("D"), Tool::Text => Some("T"), Tool::StickyNote => Some("N"), Tool::FreeDraw => Some("P"), Tool::Arrow => Some("A"), Tool::Line => Some("L"), _ => None } }
+
+pub(crate) fn tools(me: &BoardView, cx: &mut Context<BoardView>) -> AnyElement {
+    let tool = me.tool();
+    let p = pop(cx);
+    let mut col = div().flex().flex_col().gap(px(TOOLBAR_GAP));
+    for (i, r) in ROWS.iter().enumerate() {
+        let t = match r {
+            Row::Tool(t) => {
+                let t = *t;
+                Toggle::tool(("board-fs-tool", i)).icon(chrome::toolbar_icon(t)).pressed(tool == t)
+                    .ex_tip(chrome::toolbar_label(t), shape_key(t))
+                    .on_click(cx.listener(move |me, _, window, cx| me.set_tool(t, window, cx)))
+            }
+            Row::Shapes => fold(i, if SHAPES.contains(&tool) { chrome::toolbar_icon(tool) } else { "shape-square" }, SHAPES.contains(&tool), p == Some(Pop::FsShapes), tr("图形", "Shapes"), Pop::FsShapes, cx),
+            Row::Links => fold(i, "excalidraw/arrow-elbow", matches!(tool, Tool::Arrow | Tool::Line), p == Some(Pop::FsLinks), tr("连接线", "Connectors"), Pop::FsLinks, cx),
+            Row::More => fold(i, "ellipsis", MORE.contains(&tool), p == Some(Pop::FsMore), tr("更多", "More"), Pop::FsMore, cx),
+        };
+        col = col.child(t);
+    }
+    let column = panel("board-fs-tools").p(px(TOOLBAR_PAD)).child(col);
+    let row = |r: Row| ROWS.iter().position(|x| *x == r).unwrap_or(0);
+    let out = match p {
+        Some(Pop::FsShapes) => Some(flyout("board-fs-shapes", row(Row::Shapes), SHAPES.iter().map(|&t| (t, chrome::toolbar_icon(t), chrome::toolbar_label(t), None)).collect(), tool, me.app.current_item_arrow_type, cx)),
+        Some(Pop::FsLinks) => Some(flyout("board-fs-links", row(Row::Links), vec![
+            (Tool::Arrow, "excalidraw/arrow-elbow", tr("折线连接线", "Elbow connector"), Some(ArrowType::Elbow)),
+            (Tool::Arrow, "excalidraw/arrow-sharp", tr("箭头", "Arrow"), Some(ArrowType::Sharp)),
+            (Tool::Arrow, "excalidraw/arrow-round", tr("曲线", "Curve"), Some(ArrowType::Round)),
+            (Tool::Line, chrome::toolbar_icon(Tool::Line), chrome::toolbar_label(Tool::Line), None)], tool, me.app.current_item_arrow_type, cx)),
+        Some(Pop::FsMore) => Some(flyout("board-fs-more", row(Row::More), MORE.iter().map(|&t| (t, chrome::toolbar_icon(t), chrome::toolbar_label(t), None)).collect(), tool, me.app.current_item_arrow_type, cx)),
+        _ => None,
+    };
+    div().absolute().left(px(cstyle::PADDING)).top(px(column_top())).child(column).children(out).into_any_element()
+}
+
+fn fold(i: usize, icon: &str, on: bool, open: bool, label: &str, p: Pop, cx: &mut Context<BoardView>) -> Toggle {
+    Toggle::tool(("board-fs-tool", i)).icon(icon.to_string()).pressed(on || open).when(!open, |d| d.ex_tip(label, None))
+        .on_click(cx.listener(move |_, _, _, cx| set_pop(if pop(cx) == Some(p) { None } else { Some(p) }, cx)))
+}
+
+/// A fold-out beside the column, level with its row: one toggle per choice (an arrow's choice
+/// also sets the arrow type first).
+fn flyout(id: &'static str, row: usize, items: Vec<(Tool, &'static str, &'static str, Option<ArrowType>)>, tool: Tool, arrow: ArrowType, cx: &mut Context<BoardView>) -> AnyElement {
+    let mut r = div().flex().gap(px(TOOLBAR_GAP));
+    for (i, (t, icon, label, at)) in items.into_iter().enumerate() {
+        let on = tool == t && at.is_none_or(|x| x == arrow);
+        r = r.child(Toggle::tool((id, i)).icon(icon).pressed(on).ex_tip(label, if at.is_some_and(|a| a != ArrowType::Elbow) { None } else { shape_key(t) })
+            .on_click(cx.listener(move |me, _, window, cx| {
+                if let Some(a) = at { me.run(BoardAction::ArrowType(a), window, cx); }
+                set_pop(None, cx);
+                me.set_tool(t, window, cx);
+            })));
+    }
+    let top = item_top(row) - column_top() - TOOLBAR_PAD;
+    div().absolute().left(px(COL_W + design::menu::SIDE_OFFSET)).top(px(top))
+        .child(panel(id).p(px(TOOLBAR_PAD)).child(r).on_mouse_down_out(cx.listener(|_, _, _, cx| if matches!(pop(cx), Some(Pop::FsShapes | Pop::FsLinks | Pop::FsMore)) { set_pop(None, cx) })))
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// the footer: bottom right
+// ---------------------------------------------------------------------------
+
+pub(crate) fn footer(me: &BoardView, bottom: Pixels, cx: &mut Context<BoardView>) -> AnyElement {
+    let pct = format!("{}%", (me.viewport().zoom * 100.).round() as i64);
+    let run = |a: BoardAction| cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| me.run(a.clone(), window, cx));
+    let btn = |id: &'static str| Button::ghost(id).sized(ButtonSize::Sm);
+    let (u, r) = (me.can_undo(), me.can_redo());
+    let view = me.app.view_mode_enabled;
+    let history = bar("board-fs-history")
+        .child(btn("board-undo").icon("arrow-undo").disabled(!u).when(u, |d| d.ex_tip_up(tr("撤销", "Undo"), Some(&shortcut("CtrlOrCmd+Z"))).on_click(run(BoardAction::Undo))))
+        .child(btn("board-redo").icon("arrow-redo").disabled(!r).when(r, |d| d.ex_tip_up(tr("重做", "Redo"), Some(&shortcut("CtrlOrCmd+Shift+Z"))).on_click(run(BoardAction::Redo))));
+    let hand = me.tool() == Tool::Hand;
+    let zoom = bar("board-fs-zoom")
+        .child(Toggle::tool("board-fs-hand").icon("hand").pressed(hand).ex_tip_up(chrome::toolbar_label(Tool::Hand), Some("H"))
+            .on_click(cx.listener(move |me, _, window, cx| me.set_tool(if hand { Tool::Selection } else { Tool::Hand }, window, cx))))
+        .child(design::ButtonGroupSeparator::new().h(px(16.)).self_center())
+        .child(btn("board-zoom-out").icon("minus").ex_tip_up(tr("缩小", "Zoom out"), Some(&shortcut("CtrlOrCmd+-"))).on_click(run(BoardAction::ZoomOut)))
+        .child(btn("board-zoom-reset").label(pct).w(px(56.)).ex_tip_up(tr("重置缩放", "Reset zoom"), Some(&shortcut("CtrlOrCmd+0"))).on_click(run(BoardAction::ResetZoom)))
+        .child(btn("board-zoom-in").icon("plus").ex_tip_up(tr("放大", "Zoom in"), Some(&shortcut("CtrlOrCmd++"))).on_click(run(BoardAction::ZoomIn)));
+    let open = me.help_open();
+    let help = bar("board-help-bar").child(btn("board-help").icon("circle-question").has_popup().selected(open)
+        .when(!open, |d| d.ex_tip_up(tr("帮助", "Help"), Some("?")))
+        .on_click(cx.listener(|me, _, _, cx| { let open = !me.help_open(); me.set_help_open(open, cx) })));
+    div().absolute().right(px(cstyle::PADDING)).bottom(px(cstyle::PADDING) + bottom).flex().items_center().gap(px(8.))
+        .when(!view, |d| d.child(history)).child(zoom).child(help).into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// the bar under the selection
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind { Shape, Link, Text, Other }
+
+fn kind_of(els: &[&Element]) -> Kind {
+    if els.iter().all(|e| e.is_flowchart_node()) { Kind::Shape }
+    else if els.iter().all(|e| e.is_arrow() || e.is_linear()) { Kind::Link }
+    else if els.iter().all(|e| e.is_text()) { Kind::Text }
+    else { Kind::Other }
+}
+
+/// The text a shape holds (its bound text), else the element itself if it is one.
+fn text_of<'a>(me: &'a BoardView, e: &'a Element) -> Option<&'a Element> {
+    if e.is_text() { return Some(e); }
+    e.bound_elements.iter().flatten().filter_map(|b| me.scene.get_element(&b.id)).find(|x| !x.is_deleted && x.is_text())
+}
+
+pub(crate) fn selection_bar(me: &BoardView, window: &mut Window, cx: &mut Context<BoardView>) -> Option<AnyElement> {
+    if me.app.view_mode_enabled || me.app.zen_mode_enabled || me.text.is_some() || me.gesture.is_some() { return None; }
+    if me.app.active_tool.ty != super::super::app_state::ToolType::Selection { return None; }
+    let sel = me.selected_elements();
+    if sel.is_empty() { return None; }
+    let k = kind_of(&sel);
+    let first = sel[0];
+    let [x1, y1, x2, y2] = get_common_bounds(sel.iter().copied(), &me.scene);
+    let (v, o) = (me.view(), me.bounds.get());
+    let (a, b) = (v.to_screen([x1, y1]), v.to_screen([x2, y2]));
+    let p = pop(cx);
+    let trig = |id: &'static str, open: bool| Button::ghost(id).sized(ButtonSize::Sm).icon_end("chevron-down").selected(open).has_popup();
+    let fg = design::color::foreground();
+    let mut items: Vec<AnyElement> = vec![];
+    let mut drop: Option<AnyElement> = None;
+    let sep = |items: &mut Vec<AnyElement>| if !items.is_empty() { items.push(design::ButtonGroupSeparator::new().h(px(16.)).self_center().into_any_element()) };
+    let swatch = |c: &str, ring: bool| {
+        let col = crate::board::render::color(crate::board::color::color_or_black(c), 1.);
+        div().size(px(16.)).rounded_full().flex_none().map(|d| if ring { d.border_3().border_color(col) } else { d.bg(col).border_1().border_color(design::color::border()) })
+    };
+    // the shape's type
+    if k == Kind::Shape && sel.iter().all(|e| !e.is_sticky_note()) {
+        let open = p == Some(Pop::FsShape);
+        let icon = match first.ty() { ElementType::Diamond => "diamond", ElementType::Ellipse => "shape-circle", _ => "shape-square" };
+        items.push(trig("board-fs-shape", open).icon(icon).ex_tip(tr("切换图形", "Change shape"), None).on_click(toggle(Pop::FsShape, cx)).into_any_element());
+        if open {
+            drop = Some(menu("board-fs-shape-menu", cx).children([(ConvertibleType::Rectangle, "shape-square", tr("矩形", "Rectangle")), (ConvertibleType::Ellipse, "shape-circle", tr("椭圆", "Ellipse")), (ConvertibleType::Diamond, "diamond", tr("菱形", "Diamond"))]
+                .into_iter().enumerate().map(|(i, (t, ic, l))| MenuItem::new(("board-fs-shape-it", i)).icon(ic).label(l).on_click(close_then(BoardAction::SwitchShape(Some(t), false), cx)))).into_any_element());
+        }
+    }
+    // fill
+    if k == Kind::Shape {
+        let open = matches!(p, Some(Pop::FsFill | Pop::Background));
+        items.push(trig("board-fs-fill", open).child(swatch(&first.background_color, false)).ex_tip(tr("填充", "Fill"), None).on_click(toggle(Pop::FsFill, cx)).into_any_element());
+        if open {
+            let picks = if first.is_sticky_note() { chrome::colors::STICKY_BACKGROUND_PICKS } else { chrome::colors::BACKGROUND_PICKS };
+            drop = Some(card("board-fs-fill-card", cx).child(chrome::color_picker::color_picker("board-bg", Some(tr("填充", "Fill")), Pop::Background, Some(first.background_color.clone()), picks, BoardAction::BackgroundColor, me.elements(), window, cx)).into_any_element());
+        }
+    }
+    // border, or a link's colour, or a text's
+    {
+        let open = matches!(p, Some(Pop::FsBorder | Pop::Stroke));
+        let (label, c) = match k { Kind::Shape => (tr("边框", "Border"), first.stroke_color.clone()), Kind::Text => (tr("文字颜色", "Text color"), first.stroke_color.clone()), _ => (tr("颜色", "Color"), first.stroke_color.clone()) };
+        items.push(trig("board-fs-border", open).child(swatch(&c, k == Kind::Shape)).ex_tip(label, None).on_click(toggle(Pop::FsBorder, cx)).into_any_element());
+        if open {
+            let mut card_ = card("board-fs-border-card", cx).child(chrome::color_picker::color_picker("board-stroke", Some(label), Pop::Stroke, Some(c), chrome::colors::STROKE_PICKS, BoardAction::StrokeColor, me.elements(), window, cx));
+            if k != Kind::Text {
+                let w = first.stroke_width;
+                card_ = card_.child(row_of("board-fs-width", tr("粗细", "Width"), [(1., "stroke-width-base", tr("细", "Thin")), (2., "stroke-width-bold", tr("粗", "Bold")), (4., "stroke-width-extra-bold", tr("特粗", "Extra bold"))]
+                    .into_iter().enumerate().map(|(i, (n, ic, l))| opt(("board-fs-width", i), ic, (w - n).abs() < 0.6, l, BoardAction::StrokeWidth(n), cx)).collect()))
+                    .child(row_of("board-fs-dash", tr("线型", "Style"), [(StrokeStyle::Solid, "stroke-width-base", tr("实线", "Solid")), (StrokeStyle::Dashed, "stroke-style-dashed", tr("虚线", "Dashed")), (StrokeStyle::Dotted, "stroke-style-dotted", tr("点虚线", "Dotted"))]
+                    .into_iter().enumerate().map(|(i, (s, ic, l))| opt(("board-fs-dash", i), ic, first.stroke_style == s, l, BoardAction::StrokeStyle(s), cx)).collect()));
+            }
+            drop = Some(card_.into_any_element());
+        }
+    }
+    // a link's ends and route
+    if k == Kind::Link && first.is_arrow() {
+        sep(&mut items);
+        let open = p == Some(Pop::FsEnds);
+        items.push(trig("board-fs-ends", open).child(picture("arrowhead-arrow", 16., fg)).ex_tip(tr("端点", "Arrowheads"), None).on_click(toggle(Pop::FsEnds, cx)).into_any_element());
+        let open_r = p == Some(Pop::FsRoute);
+        let route = match arrow_type(first) { ArrowType::Elbow => "excalidraw/arrow-elbow", ArrowType::Round => "excalidraw/arrow-round", ArrowType::Sharp => "excalidraw/arrow-sharp" };
+        items.push(trig("board-fs-route", open_r).icon(route).ex_tip(tr("连线方式", "Route"), None).on_click(toggle(Pop::FsRoute, cx)).into_any_element());
+        if open {
+            let choices: [(Option<Arrowhead>, &str); 4] = [(None, "arrowhead-none"), (Some(Arrowhead::Arrow), "arrowhead-arrow"), (Some(Arrowhead::Triangle), "arrowhead-triangle"), (Some(Arrowhead::Circle), "arrowhead-circle")];
+            let (s, e) = heads(first);
+            drop = Some(card("board-fs-ends-card", cx)
+                .child(row_of("board-fs-start", tr("起点", "Start"), choices.iter().enumerate().map(|(i, (h, ic))| opt(("board-fs-start", i), ic, s == *h, ic, BoardAction::Arrowhead(End::Start, *h), cx)).collect()))
+                .child(row_of("board-fs-end", tr("终点", "End"), choices.iter().enumerate().map(|(i, (h, ic))| opt(("board-fs-end", i), ic, e == *h, ic, BoardAction::Arrowhead(End::End, *h), cx)).collect()))
+                .into_any_element());
+        }
+        if open_r {
+            drop = Some(menu("board-fs-route-menu", cx).children([(ArrowType::Elbow, "excalidraw/arrow-elbow", tr("折线", "Elbow")), (ArrowType::Sharp, "excalidraw/arrow-sharp", tr("直线", "Straight")), (ArrowType::Round, "excalidraw/arrow-round", tr("曲线", "Curve"))]
+                .into_iter().enumerate().map(|(i, (t, ic, l))| MenuItem::new(("board-fs-route-it", i)).icon(ic).label(l).checked(arrow_type(first) == t).on_click(close_then(BoardAction::ArrowType(t), cx)))).into_any_element());
+        }
+    }
+    // text: size and alignment
+    if let Some(t) = text_of(me, first).filter(|_| matches!(k, Kind::Shape | Kind::Text)) {
+        sep(&mut items);
+        let size = t.text().map(|x| x.font_size).unwrap_or(SEED.font_size);
+        let open = p == Some(Pop::FsSize);
+        items.push(trig("board-fs-size", open).label(format!("{}", size.round() as i64)).ex_tip(tr("字号", "Font size"), None).on_click(toggle(Pop::FsSize, cx)).into_any_element());
+        if open {
+            drop = Some(menu("board-fs-size-menu", cx).children([12., 14., 16., 20., 24., 28., 36., 48.].into_iter().enumerate()
+                .map(|(i, n)| MenuItem::new(("board-fs-size-it", i)).label(format!("{n}")).checked((size - n).abs() < 0.5).on_click(close_then(BoardAction::FontSize(n), cx)))).into_any_element());
+        }
+        let al = t.text().map(|x| x.text_align).unwrap_or(TextAlign::Center);
+        let open = p == Some(Pop::FsAlign);
+        let ic = match al { TextAlign::Left => "text-align-left", TextAlign::Right => "text-align-right", _ => "text-align-center" };
+        items.push(trig("board-fs-align", open).child(picture(ic, 16., fg)).ex_tip(tr("对齐", "Align"), None).on_click(toggle(Pop::FsAlign, cx)).into_any_element());
+        if open {
+            let va = t.text().map(|x| x.vertical_align).unwrap_or(VerticalAlign::Middle);
+            drop = Some(card("board-fs-align-card", cx)
+                .child(row_of("board-fs-h", tr("水平", "Horizontal"), [(TextAlign::Left, "text-align-left"), (TextAlign::Center, "text-align-center"), (TextAlign::Right, "text-align-right")]
+                    .into_iter().enumerate().map(|(i, (x, ic))| opt(("board-fs-h", i), ic, al == x, ic, BoardAction::TextAlign(x), cx)).collect()))
+                .when(k == Kind::Shape, |d| d.child(row_of("board-fs-v", tr("垂直", "Vertical"), [(VerticalAlign::Top, "text-align-top"), (VerticalAlign::Middle, "text-align-middle"), (VerticalAlign::Bottom, "text-align-bottom")]
+                    .into_iter().enumerate().map(|(i, (x, ic))| opt(("board-fs-v", i), ic, va == x, ic, BoardAction::VerticalAlign(x), cx)).collect())))
+                .into_any_element());
+        }
+    }
+    // more
+    sep(&mut items);
+    let open = p == Some(Pop::FsMoreActions);
+    items.push(Button::ghost("board-fs-more-actions").sized(ButtonSize::Sm).icon("ellipsis").selected(open).has_popup().when(!open, |d| d.ex_tip(tr("更多", "More"), None)).on_click(toggle(Pop::FsMoreActions, cx)).into_any_element());
+    if open {
+        drop = Some(menu("board-fs-more-menu", cx)
+            .child(MenuItem::new("board-fs-dup").icon("copy").label(tr("创建副本", "Duplicate")).shortcut(shortcut("CtrlOrCmd+D")).on_click(close_then(BoardAction::Duplicate, cx)))
+            .child(MenuItem::new("board-fs-front").icon("move-top").label(tr("置于顶层", "Bring to front")).shortcut(shortcut("CtrlOrCmd+Shift+]")).on_click(close_then(BoardAction::Layer(Layer::Front), cx)))
+            .child(MenuItem::new("board-fs-back").icon("move-bottom").label(tr("置于底层", "Send to back")).shortcut(shortcut("CtrlOrCmd+Shift+[")).on_click(close_then(BoardAction::Layer(Layer::Back), cx)))
+            .child(MenuItem::new("board-fs-lock").icon("lock").label(tr("锁定", "Lock")).shortcut(shortcut("CtrlOrCmd+Shift+L")).on_click(close_then(BoardAction::ToggleLock, cx)))
+            .child(design::MenuSeparator::new())
+            .child(MenuItem::new("board-fs-del").icon("bin").label(tr("删除", "Delete")).destructive(true).on_click(close_then(BoardAction::Delete, cx)))
+            .into_any_element());
+    }
+    // under the selection (its points 20 off it), else over it; centered on it
+    let below = b.y + px(if k == Kind::Shape && sel.len() == 1 { 36. } else { 14. });
+    let room = o.bottom() - below > px(TOOLBAR_H + 8.);
+    let top = if room { below } else { a.y - px(14. + TOOLBAR_H) };
+    let bar_ = bar("board-fs-selbar").children(items).overlays(drop.map(|d| div().absolute().top(px(TOOLBAR_H + design::menu::SIDE_OFFSET)).left_0().child(d)));
+    Some(div().absolute().left(((a.x + b.x) / 2.) - o.origin.x).top(top - o.origin.y)
+        .child(div().relative().left(px(-200.)).w(px(400.)).flex().justify_center().child(bar_)).into_any_element())
+}
+
+/// A dropdown hung from the bar (`DropdownMenuContent`).
+fn menu(id: &'static str, cx: &Context<BoardView>) -> design::Popover {
+    eat(design::Popover::new(id).menu().w(px(design::menu_w::SM))).on_mouse_down_out(cx.listener(|_, _, _, cx| shut_bar_pop(cx)))
+}
+
+/// A panel hung from the bar (a picker's card).
+fn card(id: &'static str, cx: &Context<BoardView>) -> design::Popover {
+    panel(id).padded().w(px(240.)).flex().flex_col().gap(px(12.)).on_mouse_down_out(cx.listener(|_, ev: &MouseDownEvent, _, cx| { let _ = ev; if !matches!(pop(cx), Some(Pop::Stroke | Pop::Background)) { shut_bar_pop(cx) } }))
+}
+
+fn toggle(q: Pop, cx: &Context<BoardView>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |_: &mut BoardView, _: &ClickEvent, _, cx| set_pop(if pop(cx) == Some(q) { None } else { Some(q) }, cx))
+}
+
+fn shut_bar_pop(cx: &mut Context<BoardView>) {
+    if matches!(pop(cx), Some(Pop::FsShape | Pop::FsFill | Pop::FsBorder | Pop::FsEnds | Pop::FsRoute | Pop::FsSize | Pop::FsAlign | Pop::FsMoreActions)) { set_pop(None, cx) }
+}
+
+fn close_then(a: BoardAction, cx: &Context<BoardView>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| { set_pop(None, cx); me.run(a.clone(), window, cx) })
+}
+
+fn row_of(id: &'static str, label: &'static str, opts: Vec<Toggle>) -> Stateful<Div> {
+    div().id(id).flex().flex_col().child(chrome::legend(label)).child(div().flex().gap(px(4.)).children(opts))
+}
+
+fn opt(id: impl Into<ElementId>, pic: &str, on: bool, tip: &str, a: BoardAction, cx: &Context<BoardView>) -> Toggle {
+    Toggle::tool(id).outline().pressed(on).child(picture(pic, 16., design::color::foreground())).ex_tip(tip, None)
+        .on_click(cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| me.run(a.clone(), window, cx)))
+}
+
+// ---------------------------------------------------------------------------
+// quick create
+// ---------------------------------------------------------------------------
+
+/// How far off a side the point sits (measured: 20).
+const POINT_OFF: f32 = 20.;
+
+fn sides() -> [(LinkDirection, &'static str); 4] { [(LinkDirection::Up, "up"), (LinkDirection::Right, "right"), (LinkDirection::Down, "down"), (LinkDirection::Left, "left")] }
+
+/// The four points round the one selected shape (none while anything else goes on).
+pub(crate) fn quick_points(me: &BoardView, cx: &mut Context<BoardView>) -> Option<AnyElement> {
+    RULES.quick_create?;
+    if me.app.view_mode_enabled || me.text.is_some() || me.gesture.is_some() || me.app.active_tool.ty != super::super::app_state::ToolType::Selection { return None; }
+    let sel = me.selected_elements();
+    if sel.len() != 1 || !sel[0].is_flowchart_node() || sel[0].locked || sel[0].angle != 0. { return None; }
+    let e = sel[0];
+    let (v, o) = (me.view(), me.bounds.get().origin);
+    let (a, b) = (v.to_screen([e.x, e.y]), v.to_screen([e.x + e.width, e.y + e.height]));
+    let (cxp, cyp) = ((a.x + b.x) / 2. - o.x, (a.y + b.y) / 2. - o.y);
+    let (a, b) = (a - o, b - o);
+    let mut layer = div().absolute().inset_0();
+    for (dir, name) in sides() {
+        let c = match dir {
+            LinkDirection::Up => point(cxp, a.y - px(POINT_OFF)),
+            LinkDirection::Down => point(cxp, b.y + px(POINT_OFF)),
+            LinkDirection::Left => point(a.x - px(POINT_OFF), cyp),
+            LinkDirection::Right => point(b.x + px(POINT_OFF), cyp),
+        };
+        let id = e.id.clone();
+        let hit = 20.;
+        let accent = chrome::style::selection();
+        let arrow = svg().path("icons/arrow-right.svg").size(px(12.)).text_color(gpui::white()).with_transformation(Transformation::rotate(gpui::radians(match dir {
+            LinkDirection::Right => 0., LinkDirection::Down => std::f32::consts::FRAC_PI_2, LinkDirection::Left => std::f32::consts::PI, LinkDirection::Up => -std::f32::consts::FRAC_PI_2 })));
+        let over = OVER.with(|m| m.borrow().get(&cx.entity_id()).copied()) == Some(dir);
+        let dot = div().id(SharedString::from(format!("board-fs-quick-{name}"))).absolute().left(c.x - px(hit / 2.)).top(c.y - px(hit / 2.)).size(px(hit))
+            .flex().items_center().justify_center().cursor_pointer()
+            .map(|d| if over { d.child(div().size(px(hit)).rounded_full().bg(accent).flex().items_center().justify_center().child(arrow)) } else { d.child(div().size(px(8.)).rounded_full().bg(accent.opacity(0.4))) })
+            .on_hover(cx.listener(move |me, on: &bool, _, cx| hover_point(me, dir, *on, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |me, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                let from = me.scene_point(ev.position);
+                me.gesture = Some(super::super::canvas::Gesture::Connect(Connect { start: id.clone(), dir, from, to: from, down: ev.position, target: None, moved: false }));
+                cx.notify();
+            }));
+        layer = layer.child(dot);
+    }
+    Some(layer.into_any_element())
+}
+
+/// Over a point: the next node shows (pending); off it, it goes.
+fn hover_point(me: &mut BoardView, dir: LinkDirection, on: bool, cx: &mut Context<BoardView>) {
+    if me.gesture.is_some() { return; }
+    let id = cx.entity_id();
+    OVER.with(|m| { let mut m = m.borrow_mut(); if on { m.insert(id, dir); } else if m.get(&id) == Some(&dir) { m.remove(&id); } });
+    me.flowchart.clear();
+    if on {
+        me.flowchart.gap = RULES.quick_create;
+        let sel = me.selected_elements();
+        if sel.len() != 1 { return; }
+        let id = sel[0].id.clone();
+        let m = me.m.clone();
+        let head = me.app.current_item_end_arrowhead;
+        me.flowchart.create_nodes(&id, head, me.app.zoom, dir, &mut me.scene, &Hooks(&*m));
+    }
+    cx.notify();
+}
+
+/// A drag from a quick-create point.
+pub struct Connect { pub start: String, pub dir: LinkDirection, pub from: [f64; 2], pub to: [f64; 2], down: Point<Pixels>, pub target: Option<String>, moved: bool }
+
+pub fn connect_drag(me: &mut BoardView, mut c: Connect, p: [f64; 2]) -> Option<super::super::canvas::Gesture> {
+    if !c.moved {
+        // the hover's pending node goes once the pointer drags
+        me.flowchart.clear();
+        c.moved = true;
+    }
+    c.to = p;
+    c.target = me.element_at(p, false, false).filter(|e| e.id != c.start && e.is_bindable(true)).map(|e| e.id.clone());
+    Some(super::super::canvas::Gesture::Connect(c))
+}
+
+pub fn connect_up(me: &mut BoardView, c: Connect, p: [f64; 2], pos: Point<Pixels>, window: &mut Window, cx: &mut Context<BoardView>) {
+    let far = { let d = pos - c.down; f32::from(d.x).hypot(f32::from(d.y)) > 4. };
+    if !far {
+        // a click: the pending next node is made and its text opens
+        if !me.flowchart.is_creating_chart { hover_point(me, c.dir, true, cx); }
+        super::super::tools::flowchart::commit_pending(me, cx);
+        open_text(me, window, cx);
+        return;
+    }
+    me.flowchart.clear();
+    match c.target.clone() {
+        Some(t) => {
+            let Some(end) = me.scene.get_element(&t).cloned() else { return };
+            let m = me.m.clone();
+            let head = me.app.current_item_end_arrowhead;
+            let (_, arrow) = link_node(&c.start, end, c.dir, head, me.app.zoom, &mut me.scene, &Hooks(&*m));
+            let aid = arrow.id.clone();
+            me.scene.insert_element(arrow);
+            me.app.selected_element_ids = BTreeSet::from([aid]);
+            me.app.selected_group_ids.clear();
+            me.sync_linear();
+            me.commit(Some(CaptureUpdateAction::Immediately), cx);
+        }
+        None => {
+            PICK.with(|m| { m.borrow_mut().insert(cx.entity_id(), Pick { start: Some(c.start), dir: c.dir, at: p, screen: pos }); });
+            set_pop(Some(Pop::FsPick), cx);
+        }
+    }
+}
+
+/// The new node's text opens (the first selected).
+fn open_text(me: &mut BoardView, window: &mut Window, cx: &mut Context<BoardView>) {
+    let Some(e) = me.selected_elements().first().map(|e| (e.id.clone(), e.x + e.width / 2., e.y + e.height / 2.)) else { return };
+    super::super::tools::text::start_editing(me, [e.1, e.2], Some(e.0), true, None, window, cx);
+}
+
+/// The picker where a link was dropped on nothing: the new node's type.
+pub(crate) fn pick_menu(_: &BoardView, cx: &mut Context<BoardView>) -> Option<AnyElement> {
+    if pop(cx) != Some(Pop::FsPick) { return None; }
+    let pk = PICK.with(|m| m.borrow().get(&cx.entity_id()).cloned())?;
+    let types = [(ElementType::Rectangle, "shape-square", tr("矩形", "Rectangle")), (ElementType::Ellipse, "shape-circle", tr("椭圆", "Ellipse")), (ElementType::Diamond, "diamond", tr("菱形", "Diamond")), (ElementType::StickyNote, "sticky-note", tr("便签", "Sticky note"))];
+    let mut r = div().flex().gap(px(TOOLBAR_GAP));
+    for (i, (t, ic, l)) in types.into_iter().enumerate() {
+        r = r.child(Toggle::tool(("board-fs-pick", i)).icon(ic).ex_tip(l, None).on_click(cx.listener(move |me, _, window, cx| { set_pop(None, cx); place(me, t, window, cx) })));
+    }
+    let card = panel("board-fs-pick").p(px(TOOLBAR_PAD)).child(div().px(px(4.)).pb(px(4.)).text_size(px(design::geo().text_xs)).text_color(design::color::muted_foreground()).child(tr("插入图形", "Insert shape"))).child(r)
+        .on_mouse_down_out(cx.listener(|_, _, _, cx| if pop(cx) == Some(Pop::FsPick) { set_pop(None, cx) }));
+    Some(deferred(anchored().position(pk.screen + point(px(0.), px(8.))).snap_to_window_with_margin(design::menu::margin()).child(card)).with_priority(design::layer::DIALOG).into_any_element())
+}
+
+/// A node of type `t` where the link was dropped (its near side there, centered on it), linked
+/// from the start; its text opens.
+fn place(me: &mut BoardView, t: ElementType, window: &mut Window, cx: &mut Context<BoardView>) {
+    let Some(pk) = PICK.with(|m| m.borrow_mut().remove(&cx.entity_id())) else { return };
+    let Some(sid) = pk.start.clone() else { return place_free(me, t, pk.at, window, cx) };
+    let Some(start) = me.scene.get_element(&sid).cloned() else { return };
+    let (w, h) = if t == ElementType::StickyNote { (super::super::consts::DEFAULT_STICKY_NOTE_SIZE, super::super::consts::DEFAULT_STICKY_NOTE_SIZE) } else { (start.width, start.height) };
+    let [px_, py] = pk.at;
+    let (x, y) = match pk.dir { LinkDirection::Right => (px_, py - h / 2.), LinkDirection::Left => (px_ - w, py - h / 2.), LinkDirection::Down => (px_ - w / 2., py), LinkDirection::Up => (px_ - w / 2., py - h) };
+    let opts = ElementOpts { width: w, height: h, roundness: me.current_roundness(t), frame_id: start.frame_id.clone(), ..me.current_opts(t, x, y) };
+    let node = match t { ElementType::StickyNote => super::super::new_element::new_sticky_note_element(opts, None), _ => new_element(t, opts) };
+    let m = me.m.clone();
+    let head = me.app.current_item_end_arrowhead;
+    let (node, arrow) = link_node(&sid, node, pk.dir, head, me.app.zoom, &mut me.scene, &Hooks(&*m));
+    let nid = node.id.clone();
+    me.scene.insert_elements_at_index(vec![node, arrow], None);
+    me.app.selected_element_ids = BTreeSet::from([nid]);
+    me.app.selected_group_ids.clear();
+    me.sync_linear();
+    me.commit(Some(CaptureUpdateAction::Immediately), cx);
+    open_text(me, window, cx);
+}
+
+/// A double click on empty canvas: the shape picker there.
+pub(crate) fn open_picker(me: &BoardView, p: [f64; 2], cx: &mut Context<BoardView>) {
+    PICK.with(|m| { m.borrow_mut().insert(cx.entity_id(), Pick { start: None, dir: LinkDirection::Right, at: p, screen: me.pointer }); });
+    set_pop(Some(Pop::FsPick), cx);
+}
+
+/// A picked shape with nothing to link from: centred on `at`, its text open.
+fn place_free(me: &mut BoardView, t: ElementType, at: [f64; 2], window: &mut Window, cx: &mut Context<BoardView>) {
+    let [w, h] = if t == ElementType::StickyNote { [super::super::consts::DEFAULT_STICKY_NOTE_SIZE; 2] } else { RULES.click_size.unwrap_or([120., 80.]) };
+    let opts = ElementOpts { width: w, height: h, roundness: me.current_roundness(t), ..me.current_opts(t, at[0] - w / 2., at[1] - h / 2.) };
+    let node = match t { ElementType::StickyNote => super::super::new_element::new_sticky_note_element(opts, None), _ => new_element(t, opts) };
+    let nid = node.id.clone();
+    me.scene.insert_elements_at_index(vec![node], None);
+    me.app.selected_element_ids = BTreeSet::from([nid]);
+    me.app.selected_group_ids.clear();
+    me.sync_linear();
+    me.commit(Some(CaptureUpdateAction::Immediately), cx);
+    open_text(me, window, cx);
+}
+
+/// The skin's own popups shut with the selection gone (`chrome::render`).
+pub(crate) fn is_bar_pop(p: Option<Pop>) -> bool { matches!(p, Some(Pop::FsShape | Pop::FsFill | Pop::FsBorder | Pop::FsEnds | Pop::FsRoute | Pop::FsSize | Pop::FsAlign | Pop::FsMoreActions)) }

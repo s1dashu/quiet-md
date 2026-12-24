@@ -110,6 +110,8 @@ pub struct BoardPrefs {
     /// `bindingPreference == "enabled"`.
     pub arrow_binding: bool,
     pub midpoint_snapping: bool,
+    /// The board's face (`board::skin`): "" Excalidraw's, "feishu" 飞书's.
+    pub skin: String,
 }
 
 impl Default for BoardPrefs {
@@ -122,7 +124,7 @@ impl BoardPrefs {
         BoardPrefs {
             show_hints: a.show_hints, box_selection: a.box_selection_mode.as_str().into(), input_device: a.input_device.as_str().into(),
             zen_mode: a.zen_mode_enabled, stats: a.stats.open, stats_panels: a.stats.panels, snap_to_objects: a.objects_snap_mode_enabled,
-            arrow_binding: a.binding_preference, midpoint_snapping: a.is_midpoint_snapping_enabled,
+            arrow_binding: a.binding_preference, midpoint_snapping: a.is_midpoint_snapping_enabled, skin: String::new(),
         }
     }
 

@@ -363,6 +363,14 @@ pub fn build(me: &BoardView) -> Overlay {
         o.line(vec![point(c.x - s, c.y - s), point(c.x + s, c.y + s)], false, snap, 1., None);
         o.line(vec![point(c.x + s, c.y - s), point(c.x - s, c.y + s)], false, snap, 1., None);
     };
+    // a link dragged from a quick-create point (飞书's skin): dashed from the point to the pointer, the target outlined
+    if let Some(Gesture::Connect(c)) = &me.gesture {
+        let (from, to) = (v.to_screen(c.from), v.to_screen(c.to));
+        o.line(vec![from, to], false, accent(), 1., Some((4., 3.)));
+        o.circle(from, 4., Some(handle_fill()), Some((accent(), 1.5)));
+        o.circle(to, 4., Some(handle_fill()), Some((accent(), 1.5)));
+        if let Some(t) = c.target.as_ref().and_then(|id| me.scene.get_element(id)) { binding_outline(&mut o, &v, t, &me.scene, me.app.zoom); }
+    }
     for l in &me.snap_lines {
         match l {
             SnapLine::Points(ps) => {
