@@ -85,6 +85,8 @@ pub struct Rules {
     pub click_edits_selected: bool,
     /// A double click on empty canvas offers the skin's shape picker (Excalidraw: new text).
     pub dbl_empty_picker: bool,
+    /// A rounded rectangle's corner radius (Excalidraw: its adaptive 32, `None`).
+    pub corner: Option<f64>,
 }
 
-static EXCALIDRAW: Rules = Rules { click_size: None, edit_on_create: false, quick_create: None, click_edits_selected: false, dbl_empty_picker: false };
+static EXCALIDRAW: Rules = Rules { click_size: None, edit_on_create: false, quick_create: None, click_edits_selected: false, dbl_empty_picker: false, corner: None };

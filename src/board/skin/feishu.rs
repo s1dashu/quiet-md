@@ -30,7 +30,7 @@ use gpui::*;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-pub static RULES: Rules = Rules { click_size: Some([120., 80.]), edit_on_create: true, quick_create: Some(120.), click_edits_selected: true, dbl_empty_picker: true };
+pub static RULES: Rules = Rules { click_size: Some([120., 80.]), edit_on_create: true, quick_create: Some(120.), click_edits_selected: true, dbl_empty_picker: true, corner: Some(4.) };
 
 /// The current item 飞书's tools start with (measured: a rectangle's fill, border, text size).
 #[derive(Clone, Copy)]

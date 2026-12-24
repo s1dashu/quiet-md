@@ -25,7 +25,8 @@ impl BoardView {
     /// `getCurrentItemRoundness`.
     pub(crate) fn current_roundness(&self, ty: ElementType) -> Option<Roundness> {
         (self.app.current_item_roundness == StrokeRoundness::Round)
-            .then(|| Roundness { kind: if ty.uses_adaptive_radius() { roundness::ADAPTIVE_RADIUS } else { roundness::PROPORTIONAL_RADIUS }, value: None })
+            .then(|| if ty.uses_adaptive_radius() { Roundness { kind: roundness::ADAPTIVE_RADIUS, value: super::super::skin::Skin::current().rules().corner } }
+                else { Roundness { kind: roundness::PROPORTIONAL_RADIUS, value: None } })
     }
 
     /// The current item's style at `(x, y)`.
