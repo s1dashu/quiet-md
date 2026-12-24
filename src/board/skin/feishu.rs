@@ -35,23 +35,34 @@ pub static RULES: Rules = Rules { click_size: Some([120., 80.]), edit_on_create:
 /// The current item 飞书's tools start with (measured: a rectangle's fill, border, text size).
 #[derive(Clone, Copy)]
 pub struct Seed { pub stroke: &'static str, pub background: &'static str, pub font_size: f64 }
-pub const SEED: Seed = Seed { stroke: "#4578fd", background: "#dde7ff", font_size: 14. };
-/// A diamond's border and fill, a link's line, text (measured on 飞书's own).
-const DIAMOND: (&str, &str) = ("#ff9b35", "#fee7cc");
-const LINK: &str = "#b3b7bc";
-const TEXT: &str = "#1f2329";
+
+/// One 飞书 theme's colours: the seed, and what a type gets in place of it (`None`: the seed).
+/// All of the skin's colours live here, so another theme is one more constant.
+pub struct Palette { pub seed: Seed, diamond: Option<(&'static str, &'static str)>, link: &'static str, text: &'static str }
+
+/// 飞书's 默认 theme (theme 5, measured 2026-12-25 on a new board): fill #eef2fc, a black 2 px
+/// border, Noto Sans SC 14 #1f2329. A diamond takes the seed; links are drawn black (from the
+/// screenshots, local-docs/t64-feishu/shots/sheet-connectors.png).
+pub const DEFAULT: Palette = Palette { seed: Seed { stroke: "#000000", background: "#eef2fc", font_size: 14. }, diamond: None, link: "#000000", text: "#1f2329" };
+/// The blue one (theme 0, measured on the first flowchart): fill #dde7ff, border #4578fd, an
+/// orange diamond, grey links. Kept for the review's comparison; switch `PALETTE` to use it.
+#[allow(dead_code)]
+pub const BLUE: Palette = Palette { seed: Seed { stroke: "#4578fd", background: "#dde7ff", font_size: 14. }, diamond: Some(("#ff9b35", "#fee7cc")), link: "#b3b7bc", text: "#1f2329" };
+/// The theme the skin uses (总控 2026-12-25: 默认, the one a new board picks).
+pub const PALETTE: &Palette = &DEFAULT;
+pub const SEED: Seed = PALETTE.seed;
 
 /// A new element of type `ty`: the colours 飞书 gives that type, while the current item still has
 /// the seeded ones.
 pub fn style(ty: ElementType, a: &AppState, o: &mut ElementOpts) {
     let (stroke, bg) = (a.current_item_stroke_color == SEED.stroke, a.current_item_background_color == SEED.background);
     match ty {
-        ElementType::Diamond => {
-            if stroke { o.stroke_color = DIAMOND.0.into() }
-            if bg { o.background_color = DIAMOND.1.into() }
-        }
-        ElementType::Arrow | ElementType::Line if stroke => { o.stroke_color = LINK.into(); o.stroke_width = 1.5; }
-        ElementType::Text | ElementType::FreeDraw if stroke => o.stroke_color = TEXT.into(),
+        ElementType::Diamond => if let Some((d_stroke, d_bg)) = PALETTE.diamond {
+            if stroke { o.stroke_color = d_stroke.into() }
+            if bg { o.background_color = d_bg.into() }
+        },
+        ElementType::Arrow | ElementType::Line if stroke => { o.stroke_color = PALETTE.link.into(); o.stroke_width = 1.5; }
+        ElementType::Text | ElementType::FreeDraw if stroke => o.stroke_color = PALETTE.text.into(),
         _ => {}
     }
 }
