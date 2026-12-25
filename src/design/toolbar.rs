@@ -121,7 +121,7 @@ impl RenderOnce for Toggle {
                 .rounded(px(g.button_r)).text_size(px(g.text)).text_color(fg).whitespace_nowrap()
                 // bg-transparent, but GPUI draws shadow-xs under the box: on `background` in the light
                 // (the dark has no shadow-xs), as the fields (DESIGN_SYSTEM.md, deviation C)
-                .when(outline, |d| d.border_1().border_color(color::input()).when(!joined, |d| d.shadow(shadow::xs())).when(!crate::theme::dark(), |d| d.bg(color::background())))
+                .when(outline, |d| d.border_1().border_color(color::input()).when(!joined, |d| d.shadow(shadow::xs())).when(!crate::theme::dark(), |d| d.bg(crate::theme::Theme::bg_body_opaque())))
                 .when(pressed, |d| d.bg(on))
                 .when(!disabled, |d| d.cursor_control().hover(move |s| s.bg(if pressed { on } else { hover })))
                 .when(disabled, |d| d.opacity(0.5))

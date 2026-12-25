@@ -144,7 +144,7 @@ fn glyph_tile(glyph: &str, size: f32) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(crate::ui::icon(glyph, size * 0.625, Theme::bg_body()))
+        .child(crate::ui::icon(glyph, size * 0.625, crate::theme::Theme::bg_body_opaque()))
 }
 
 /// A document's glyph in the @ panels, as the sidebar draws it: its emoji, else the grey
@@ -493,7 +493,7 @@ impl Editor {
                         .flex_none()
                         .size(px(16.))
                         .child(icon("doc-blue", 16., Theme::primary_500()).absolute())
-                        .child(icon("doc-blue-lines", 16., Theme::bg_body()).absolute())
+                        .child(icon("doc-blue-lines", 16., crate::theme::Theme::bg_body_opaque()).absolute())
                         .into_any_element(),
                 }
             };

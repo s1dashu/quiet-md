@@ -364,6 +364,7 @@ pub fn with_style<R>(st: &'static Style, f: impl FnOnce() -> R) -> R {
     r
 }
 pub fn color(i: usize) -> Option<Hsla> {
+    if TOKENS[i] == "bg_body" && crate::theme::transparent_window() { return Some(gpui::transparent_black()) }
     let c = active().tokens.get(i).copied().flatten().map(crate::theme::adapt)?;
     // a link is coloured text on the page: lifted until it reads in the dark, like `a.color`
     Some(if TOKENS[i].starts_with("link") { crate::theme::lift(c, 4.5) } else { c })

@@ -168,7 +168,7 @@ impl RenderOnce for Button {
                 });
         }
         // a ghost's fills: `muted` (`muted/50` under the pointer in the dark); on a raised surface in the dark, a step up
-        let (ghost_hover, ghost_on) = if self.on_wash { (color::background(), color::background()) } else { super::toolbar::ghost_fills(false) };
+        let (ghost_hover, ghost_on) = if self.on_wash { let b = crate::theme::Theme::bg_body_opaque(); (b, b) } else { super::toolbar::ghost_fills(false) };
         let id = self.base.interactivity().element_id.clone();
         let out = under(self.base, |d| {
             // every variant has a clear 1px border (`.cn-button`), which the focus ring and `aria-invalid` colour
@@ -180,7 +180,7 @@ impl RenderOnce for Button {
             let d = match v {
                 ButtonVariant::Primary => d.bg(color::primary()).when(!disabled, |d| d.hover(|s| s.bg(color::primary_hover()))),
                 ButtonVariant::Outline => d.border_color(if dark { color::input() } else { color::border() })
-                    .bg(if selected { color::muted() } else if dark { color::field() } else { color::background() }).shadow(shadow::xs())
+                    .bg(if selected { color::muted() } else if dark { color::field() } else { crate::theme::Theme::bg_body_opaque() }).shadow(shadow::xs())
                     .when(!disabled && !still, |d| d.hover(|s| s.bg(if dark { color::field_hover() } else { color::muted() }))),
                 ButtonVariant::Secondary => d.bg(color::secondary()).when(!disabled, |d| d.hover(|s| s.bg(color::secondary_hover()))),
                 ButtonVariant::Ghost => d.when(selected, |d| d.bg(ghost_on))

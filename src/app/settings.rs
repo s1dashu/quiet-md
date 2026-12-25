@@ -95,10 +95,12 @@ pub(crate) fn prefs_changed(cx: &mut App) {
     if p.fallback_family != old.fallback_family { crate::fonts::probe(&p.fallback_family, cx); }
     let spelling_changed = (p.spell_check, p.grammar_check, &p.spell_lang) != (old.spell_check, old.grammar_check, &old.spell_lang);
     if spelling_changed { crate::spelling::bump(); }
-    let redraw = p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.line_height != old.line_height || p.para_gap != old.para_gap || p.first_line_indent != old.first_line_indent || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.fallback_family != old.fallback_family || p.ui_family != old.ui_family || spelling_changed || sync_dark(cx);
+    let bg_changed = p.transparent_window != old.transparent_window;
+    let redraw = p.theme_id() != old.theme_id() || p.lang() != old.lang() || p.doc_family != old.doc_family || p.doc_size != old.doc_size || p.line_height != old.line_height || p.para_gap != old.para_gap || p.first_line_indent != old.first_line_indent || p.title_size != old.title_size || p.page_width != old.page_width || p.code_family != old.code_family || p.fallback_family != old.fallback_family || p.ui_family != old.ui_family || spelling_changed || bg_changed || sync_dark(cx);
     for w in cx.windows() {
         let Some(h) = crate::app::Win::of(w, cx) else { continue };
-        let _ = h.update(cx, |ws, _, cx| {
+        let _ = h.update(cx, |ws, window, cx| {
+            if bg_changed { window.set_background_appearance(theme::window_background()); }
             if let Some(ed) = ws.editor.clone() {
                 if (p.vim, p.vim_ime) != (old.vim, old.vim_ime) { ed.update(cx, |e, cx| e.vim_pref_changed(cx)); }
                 if p.typewriter != old.typewriter { ed.update(cx, |e, cx| e.typewriter_changed(cx)); }

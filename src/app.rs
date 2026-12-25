@@ -3182,7 +3182,7 @@ impl Workspace {
             // a note from 三栏's column let go over the pages (`three_pane::drop_notes`)
             .on_drop(cx.listener(|w, d: &session::three_pane::NoteDrag, window, cx| w.drop_notes(d, window, cx))).relative().flex_1().min_w_0().h_full().pt(px(inset_top)).when(inset_note_l > 0., |d| d.pl(px(inset_note_l))).when(inset_note_r > 0., |d| d.pr(px(inset_note_r))).flex().bg(page)
             // 三栏: the note laid on the column as the column on the sidebar (`three_pane`); two columns as ever
-            .shadow(crate::design::shadow::plane())
+            .shadow(crate::design::shadow::plane()).when(crate::theme::transparent_window(), |d| d.border_l_1().border_color(Theme::line_divider()))
             .child(main)
             .when_some(swipe, |d, p| d.left(px(p * vw_now)))
             .when_some(slide, |d, x| d.left(px(x)))

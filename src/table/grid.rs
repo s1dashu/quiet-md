@@ -1005,7 +1005,7 @@ fn fill_handle(v: &TableView, cols: &Cols, fields: &[&Field], cx: &Context<Table
     let opts = shown.map(|_| {
         use crate::ui::TipExt;
         div().id("tb-fill-opts").absolute().left(px(x + 6.)).top(px(y + 4.)).size(px(22.)).rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center()
-            .bg(Theme::bg_body()).shadow(crate::design::shadow::popover()).cursor_control().hover(|s| s.bg(Theme::fill_hover()))
+            .bg(crate::theme::Theme::bg_body_opaque()).shadow(crate::design::shadow::popover()).cursor_control().hover(|s| s.bg(Theme::fill_hover()))
             .child(icon("copy", 13., Theme::icon())).tip(&crate::l10n::label("填充选项"), None)
             .child(v.anchor("tb-fill-opts"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

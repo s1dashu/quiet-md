@@ -544,7 +544,7 @@ fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -
             .on_click(cx.listener(move |e, _, window, cx| e.table_refill(mode, window, cx)));
         div().absolute().right(px(-30.)).bottom(px(-28.)).size(px(22.))
             .child(div().id(("table-fill-opts", table.0)).size_full().rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center()
-                .bg(Theme::bg_body()).shadow(crate::design::shadow::popover()).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+                .bg(crate::theme::Theme::bg_body_opaque()).shadow(crate::design::shadow::popover()).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
                 .child(crate::ui::icon("copy", 13., Theme::icon())).tip(&crate::l10n::label("填充选项"), None)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|e, _, _, cx| { if let Some(f) = &mut e.tables.filled { f.menu = !f.menu; } cx.notify(); })))

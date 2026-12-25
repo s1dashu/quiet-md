@@ -238,7 +238,7 @@ impl R<'_> {
                             .font_family(theme::ui_family())
                             .text_size(px(11.))
                             .line_height(px(18.))
-                            .text_color(Theme::bg_body())
+                            .text_color(crate::theme::Theme::bg_body_opaque())
                             .child(format!("{}%", (100. * ratios.get(i).copied().unwrap_or(0.)).round() as i32)),
                     ))
                 });

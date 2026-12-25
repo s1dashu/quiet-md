@@ -104,13 +104,18 @@ pub mod color {
     /// The page under everything: the note's own ground.
     pub fn background() -> Hsla { crate::theme::Theme::bg_body() }
     pub fn popover() -> Hsla { pick(N0, N800) }
-    pub fn card() -> Hsla { popover() }
+    /// Section cards and grouped panels: semi-transparent when the window uses external blur.
+    pub fn card() -> Hsla {
+        if crate::theme::transparent_window() { alpha(popover(), if dark() { 0.45 } else { 0.55 }) } else { popover() }
+    }
     pub fn primary() -> Hsla { pick(N900, N200) }
     pub fn primary_foreground() -> Hsla { pick(N50, N900) }
     pub fn secondary() -> Hsla { pick(N100, N800) }
     pub fn secondary_foreground() -> Hsla { pick(N900, N50) }
     /// What is selected.
-    pub fn muted() -> Hsla { pick(N100, N800) }
+    pub fn muted() -> Hsla {
+        if crate::theme::transparent_window() { alpha(pick(N950, N0), if dark() { 0.08 } else { 0.05 }) } else { pick(N100, N800) }
+    }
     /// Captions, icons, row numbers.
     pub fn muted_foreground() -> Hsla { pick(N500, N400) }
     /// Selected text in a field: Quiet's blue at 24%, as in the document (`Theme::selection`).
@@ -532,6 +537,7 @@ pub mod shadow {
     /// Level 0: the note plane's left edge over the sidebar, a faint shade cast leftward so the two
     /// read as layers (the plane meets the window's other edges, where nothing shows).
     pub fn plane() -> Vec<BoxShadow> {
+        if crate::theme::transparent_window() { return vec![] }
         let mut v = vec![drop(0.012, 0., 1., 0.), drop(0.014, 0., 6., 0.)];
         v[1].offset.x = px(-1.);
         v
@@ -544,6 +550,9 @@ pub mod shadow {
     /// `ring-foreground/10`, drawn like affectUI's) and a 1–2pt drop. GPUI paints the shadow under the
     /// card, so the card needs its own opaque ground.
     pub fn frame() -> Vec<BoxShadow> {
+        if crate::theme::transparent_window() {
+            return vec![ring(if dark() { rgbaf(255, 255, 255, 0.14) } else { rgbaf(0, 0, 0, 0.12) }, 0.5)];
+        }
         if dark() { return vec![ring(rgbaf(255, 255, 255, 0.12), 0.5), s(rgbaf(0, 0, 0, 0.4), 1., 2., 0.)]; }
         vec![ring(rgbaf(0, 0, 0, 0.10), 0.5), s(rgbaf(0, 0, 0, 0.1), 1., 1., -1.), s(rgbaf(0, 0, 0, 0.05), 1., 2., 0.)]
     }

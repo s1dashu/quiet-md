@@ -43,6 +43,7 @@ fn effects(p: &crate::prefs::Preferences, resorted: bool) {
     themes::set_fallback_font(&p.fallback_family);
     theme::set_ui_family(&p.ui_family);
     theme::set_window_prefs(p.opaque_window, &p.ui_font);
+    theme::set_transparent_window(p.transparent_window);
 }
 
 /// Before anything reads the preferences (`main`, `web::main`, the tests): what a change of them does in the window.

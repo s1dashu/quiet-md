@@ -1656,7 +1656,7 @@ impl RichTextElement {
             None => {
                 let c = if *deleted { Theme::text_disabled() } else { Theme::primary_500() };
                 let _ = window.paint_svg(ib, "editor-icons/doc-blue.svg".into(), None, TransformationMatrix::unit(), c, cx);
-                let _ = window.paint_svg(ib, "editor-icons/doc-blue-lines.svg".into(), None, TransformationMatrix::unit(), Theme::bg_body(), cx);
+                let _ = window.paint_svg(ib, "editor-icons/doc-blue-lines.svg".into(), None, TransformationMatrix::unit(), crate::theme::Theme::bg_body_opaque(), cx);
             }
         }
         let color = if *deleted { Theme::text_disabled() } else if hovered { Theme::link_hover() } else { Theme::link() };

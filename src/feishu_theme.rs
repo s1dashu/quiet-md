@@ -104,7 +104,7 @@ impl Theme {
     pub fn primary_500() -> Hsla { c(ud::B500) }
     /// `--primary-fill-solid-01`.
     pub fn primary_fill_1() -> Hsla { c(ud::B50) }
-    pub fn bg_body() -> Hsla { c(ud::N00) }
+    pub fn bg_body() -> Hsla { if crate::theme::transparent_window() { gpui::transparent_black() } else { c(ud::N00) } }
     pub fn bg_overlay() -> Hsla { c(ud::N50) }
     /// `--bg-content-base`: the gray behind search result cards.
     pub fn line_divider() -> Hsla { ta(31, 35, 41, 0.15) }

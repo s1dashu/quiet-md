@@ -205,7 +205,7 @@ impl RenderOnce for Segment {
                 .when_some(ic, |d, n| d.child(icon(&n, 16., fg))).when(!t.is_empty(), |d| d.child(label(t)));
             let d = if !on { d.when(!off, |d| d.hover(|s| s.text_color(color::foreground()))) }
                 else if line { d.relative().child(div().absolute().left_0().right_0().bottom(px(-5.)).h(px(2.)).bg(color::foreground())) }
-                else if dark { d.bg(super::alpha(color::input(), 0.3)).border_color(color::input()) } else { d.bg(color::background()).shadow(shadow::sm()) };
+                else if dark { d.bg(super::alpha(color::input(), 0.3)).border_color(color::input()) } else { d.bg(crate::theme::Theme::bg_body_opaque()).shadow(shadow::sm()) };
             // after the picked border, so the keyboard's `ring` border wins
             super::focus::member_kit(d, g.button_r, true, on, off, pick, kit, window, cx)
         })

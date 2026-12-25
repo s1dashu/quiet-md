@@ -521,7 +521,7 @@ impl Workspace {
         let Some(p) = self.tabs.pane_ix(pane).map(|i| &self.tabs.panes[i]) else { return div().into_any_element() };
         let focused = pane == self.tabs.focus;
         let page = if p.tabs.get(p.active).is_some_and(|t| t.state.is_none() && self.view == View::Doc) { crate::editor_theme::Theme::bg_body() } else { Theme::bg_body() };
-        let strip_bg = Theme::bg_overlay();
+        let strip_bg = if crate::theme::transparent_window() { gpui::transparent_black() } else { Theme::bg_overlay() };
         let sc = self.tabs.strip_of(pane);
         // a new tab, or another brought forward: scrolled fully into view
         let front = p.tabs.get(p.active).map_or(0, |t| t.id);
@@ -554,7 +554,7 @@ impl Workspace {
             let divider = prev.is_some_and(|(prev_active, prev_id)| !active && !prev_active && hovered != Some(id) && hovered != Some(prev_id));
             // the face of the tab in front, one surface with the page: rounded at the top, flaring out at
             // the foot by an inward arc either side; one path, so its feet cover nothing of a neighbour's
-            let face = active.then(|| canvas(|_, _, _| {}, move |b, _, window, _| if let Some(p) = tab_face(b) { window.paint_path(p, page) }).absolute().inset_0());
+            let face = active.then(|| canvas(|_, _, _| {}, move |b, _, window, _| if let Some(p) = tab_face(b) { window.paint_path(p, if crate::theme::transparent_window() { Theme::fill_hover_strong() } else { page }) }).absolute().inset_0());
             // under the pointer, a tab behind lights a rounded field inside its face, in the strip's middle
             let lit = (!active).then(|| div().absolute().top(px(LIT_INSET)).bottom(px(FOOT + LIT_INSET)).left(px(FLARE)).right(px(FLARE)).rounded(px(8.))
                 .group_hover("tab", |s| s.bg(Theme::fill_hover())));

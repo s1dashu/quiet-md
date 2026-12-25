@@ -1196,7 +1196,7 @@ impl Editor {
                             .flex().items_center().justify_center()
                             .bg(Theme::text_caption()).invisible().group_hover(group, |s| s.visible())
                             .cursor_control()
-                            .child(icon("x", 10., Theme::bg_body()))
+                            .child(icon("x", 10., crate::theme::Theme::bg_body_opaque()))
                             .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
                                 cx.stop_propagation();
                                 crate::prefs::remove_color_preset(i);

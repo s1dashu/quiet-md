@@ -103,7 +103,7 @@ pub(crate) fn rename_box(v: &TableView, cx: &Context<TableView>) -> Div {
 /// A press anywhere outside it keeps the name typed and ends renaming.
 fn rename_frame(d: Div, cx: &Context<TableView>) -> Div {
     let ring = |a: f32, spread: f32, blur: f32| { let mut c = Theme::primary(); c.a = a; BoxShadow { color: c, offset: point(px(0.), px(0.)), blur_radius: px(blur), spread_radius: px(spread), inset: false } };
-    d.flex().items_center().rounded(px(crate::design::geo().tool_r)).bg(Theme::bg_body()).shadow(vec![ring(0.9, 1., 0.5), ring(0.15, 3., 1.)])
+    d.flex().items_center().rounded(px(crate::design::geo().tool_r)).bg(crate::theme::Theme::bg_body_opaque()).shadow(vec![ring(0.9, 1., 0.5), ring(0.15, 3., 1.)])
         .on_mouse_down_out(cx.listener(|v, _, _, cx| v.finish_rename(true, cx)))
 }
 

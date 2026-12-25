@@ -828,7 +828,7 @@ impl Editor {
         } else { return None };
         Some(div().absolute().left_0().right_0().bottom_0().p(px(8.)).child(
             div().id("cm-sheet").max_h(px(self.pane_size().height.as_f32() * 0.7)).overflow_y_scroll()
-                .when(self.cm.sheet && self.cm.draft.is_none() && self.cm.active.is_none(), |d| d.p(px(8.)).rounded(px(crate::design::R + 4.)).bg(color::background()).shadow(crate::design::shadow::popover()))
+                .when(self.cm.sheet && self.cm.draft.is_none() && self.cm.active.is_none(), |d| d.p(px(8.)).rounded(px(crate::design::R + 4.)).bg(crate::theme::Theme::bg_body_opaque()).shadow(crate::design::shadow::popover()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(body),
         ).into_any_element())

@@ -35,7 +35,36 @@ pub(crate) fn windows_build() -> Option<u32> {
 }
 
 pub fn window_background() -> WindowBackgroundAppearance {
-    if glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
+    if transparent_window() { WindowBackgroundAppearance::Transparent }
+    else if glass() { WindowBackgroundAppearance::Blurred }
+    else { WindowBackgroundAppearance::Opaque }
+}
+
+/// Whether the window background is fully transparent so the compositor (e.g. Hyprland) can blur behind it.
+pub fn transparent_window() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let on = {
+            #[cfg(test)]
+            { TEST_TRANSPARENT.with(|t| t.get()).unwrap_or_else(|| TRANSPARENT.load(Ordering::Relaxed)) }
+            #[cfg(not(test))]
+            { TRANSPARENT.load(Ordering::Relaxed) }
+        };
+        on && !FORCE_LIGHT.with(|f| f.get())
+    }
+    #[cfg(not(target_os = "linux"))]
+    { false }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! { static TEST_TRANSPARENT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) }; }
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn with_transparent<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let was = TEST_TRANSPARENT.with(|t| t.replace(Some(on)));
+    let r = f();
+    TEST_TRANSPARENT.with(|t| t.set(was));
+    r
 }
 
 static DARK: AtomicBool = AtomicBool::new(false);
@@ -448,8 +477,10 @@ impl Theme {
     pub fn primary() -> Hsla { c(craft::B500) }
     pub fn primary_500() -> Hsla { c(craft::B500) }
     pub fn primary_fill_1() -> Hsla { c(craft::B50) }
-    /// The note: white page.
-    pub fn bg_body() -> Hsla { c(craft::N00) }
+    /// The note: white page, or transparent when the window delegates blur to the compositor.
+    pub fn bg_body() -> Hsla { if transparent_window() { gpui::transparent_black() } else { c(craft::N00) } }
+    /// The opaque page surface color (glyphs on colored badges, controls with shadows, floating chrome).
+    pub fn bg_body_opaque() -> Hsla { c(craft::N00) }
     /// Light fills inside the note (code blocks, quiet cards).
     pub fn bg_overlay() -> Hsla { c(craft::N100) }
     pub fn line_divider() -> Hsla { ca(craft::N1000, 0.06) }
@@ -504,6 +535,7 @@ impl Theme {
     /// A light gray tint separates the sidebar from the white page while keeping wallpaper colors quiet.
     /// The document pane paints its own opaque white surface.
     pub fn window() -> Hsla {
+        if transparent_window() { return ca(craft::WINDOW, 0.) }
         // 外观 › 窗口背景: an opaque window keeps a moving desktop from showing
         // through the sidebar (which some people find distracting).
         if OPAQUE.load(Ordering::Relaxed) || fullscreen() { return ca(craft::WINDOW, 1.) }
@@ -595,7 +627,10 @@ pub fn ui_font() -> f32 {
 }
 
 static OPAQUE: AtomicBool = AtomicBool::new(false);
+static TRANSPARENT: AtomicBool = AtomicBool::new(false);
 static UI_FONT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// 外观 › 透明窗口 (Linux): fully transparent window background for external compositor blur.
+pub fn set_transparent_window(on: bool) { TRANSPARENT.store(on, Ordering::Relaxed); }
 /// 外观 › 窗口背景 (`opaque`) and 界面字号 (`ui_font`: "small", "large" or the default), as the
 /// preferences say (`settings::effects`): read on every frame, so kept here.
 pub fn set_window_prefs(opaque: bool, ui_font: &str) {
@@ -779,6 +814,46 @@ pub const TITLE: BlockMetrics = BlockMetrics { size: 34.0, line_height: 55.25, m
 
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests {
+    #[test]
+    fn transparent_window_switches_background_and_surfaces() {
+        use super::*;
+        with_transparent(false, || {
+            assert_eq!(window_background(), WindowBackgroundAppearance::Opaque);
+            assert_eq!(Theme::bg_body().a, 1.);
+            assert_eq!(Theme::window().a, 1.);
+            assert_eq!(crate::themes::tokens::Theme::bg_body().a, 1.);
+            assert_eq!(crate::design::color::card().a, 1.);
+            assert_eq!(crate::design::color::muted().a, 1.);
+            assert!(crate::design::shadow::frame().len() >= 2);
+        });
+        with_transparent(true, || {
+            assert_eq!(window_background(), WindowBackgroundAppearance::Transparent);
+            assert_eq!(Theme::bg_body().a, 0.);
+            assert_eq!(Theme::window().a, 0.);
+            assert_eq!(crate::feishu_theme::Theme::bg_body().a, 0.);
+            assert_eq!(crate::themes::tokens::Theme::bg_body().a, 0.);
+            assert_eq!(Theme::bg_body_opaque().a, 1.);
+            assert_eq!(crate::design::color::popover().a, 1.);
+            assert!(crate::design::shadow::plane().is_empty());
+            for dark in [false, true] {
+                with_dark(dark, || {
+                    let card_a = crate::design::color::card().a;
+                    assert!(card_a > 0. && card_a < 1., "card alpha should be semi-transparent (dark={dark}): {card_a}");
+                    let muted_a = crate::design::color::muted().a;
+                    assert!(muted_a > 0. && muted_a < 1., "muted alpha should be semi-transparent (dark={dark}): {muted_a}");
+                    assert_eq!(crate::design::shadow::frame().len(), 1);
+                });
+            }
+            // Exports/printing keep opaque white.
+            light(|| assert_eq!(Theme::bg_body().a, 1.));
+        });
+        assert_eq!(crate::l10n::get(crate::l10n::Lang::Ar, "透明窗口"), Some("نافذة شفافة"));
+        assert_eq!(
+            crate::l10n::get(crate::l10n::Lang::Ar, "将窗口和页面背景设为完全透明，交由合成器（如 Hyprland）处理模糊效果。"),
+            Some("يجعل خلفيات النافذة والصفحة شفافة بالكامل ليتولى مدير النوافذ (مثل Hyprland) تأثير الضبابية.")
+        );
+    }
+
     /// `.SystemUIFont` loads, as the family fontconfig names for sans-serif.
     #[test]
     fn system_font_is_fontconfigs_sans() {

@@ -69,7 +69,7 @@ impl Render for Bubble {
         let keyed = lines.iter().any(|l| l.contains(TIP_KEYS));
         // `Kbd` in a tooltip: `bg-background/20 text-background` (`/10` in the dark), `rounded-sm`, px-1, text-xs medium
         let cap = |k: SharedString| div().flex_none().h(px(TIP_KBD_H)).min_w(px(TIP_KBD_H)).px(px(4.)).rounded(px(g.menu_row_r)).flex().items_center().justify_center()
-            .bg(crate::design::color::background().opacity(if theme::dark() { 0.1 } else { 0.2 })).font_weight(FontWeight::MEDIUM).child(k);
+            .bg(crate::theme::Theme::bg_body_opaque().opacity(if theme::dark() { 0.1 } else { 0.2 })).font_weight(FontWeight::MEDIUM).child(k);
         let row = |l: &SharedString| {
             let (t, keys) = split(l);
             if keys.is_empty() { return div().child(ui_text(t)) }
@@ -84,7 +84,7 @@ impl Render for Bubble {
             .py(px(g.tip_py))
             .rounded(px(g.tip_r))
             .bg(tip_bg())
-            .text_color(crate::design::color::background())
+            .text_color(crate::theme::Theme::bg_body_opaque())
             .text_size(px(g.text_xs))
             .line_height(px(TIP_LINE))
             .font_family(theme::ui_family())

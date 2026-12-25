@@ -1101,9 +1101,16 @@ impl SettingsView {
                     crate::emoji_style::available().then(|| row(tr("表情样式", "Emoji style"), Some(tr("Fluent：最常用的表情在 macOS、Windows 和 Linux 上画得一样，其余仍用系统的。", "Fluent: the most used emoji look the same on macOS, Windows and Linux; the rest stay the system's.").into()),
                         segmented("emoji-style", &["Fluent", tr("系统", "System")], usize::from(prefs().emoji_style == "system"),
                             |w, i, cx| { w.set_pref(|p| p.emoji_style = ["", "system"][i].into(), cx); crate::emoji_style::apply(cx); cx.refresh_windows(); }, cx)).into_any_element()),
+                    // Linux: fully transparent window background so external compositors (e.g. Hyprland) can handle blur.
+                    cfg!(target_os = "linux").then(|| row(tr("透明窗口", "Transparent window"), Some(tr("将窗口和页面背景设为完全透明，交由合成器（如 Hyprland）处理模糊效果。", "Make window and page backgrounds fully transparent so your compositor (e.g. Hyprland) handles blur.").into()),
+                        switch("pref-transparent", prefs().transparent_window).on_click(cx.listener(|w, _, window, cx| {
+                            w.set_pref(|p| { p.transparent_window = !p.transparent_window; if p.transparent_window { p.opaque_window = false; } }, cx);
+                            window.set_background_appearance(theme::window_background());
+                            window.refresh();
+                        }))).into_any_element()),
                     // 窗口背景: the sidebar sits on the desktop material by
                     // default; a busy wallpaper behind it can be distracting. (A browser has none; iOS neither.)
-                    (!cfg!(target_family = "wasm") && !cfg!(mobile)).then(|| row(tr("窗口背景", "Window background"), Some(tr("默认让侧栏透出桌面的毛玻璃。开启后整个窗口不透明，背景里动的东西不会透进来。", "By default the sidebar shows the desktop through a frosted surface. Turn this on for an opaque window.").into()),
+                    (!cfg!(target_family = "wasm") && !cfg!(mobile) && !cfg!(target_os = "linux")).then(|| row(tr("窗口背景", "Window background"), Some(tr("默认让侧栏透出桌面的毛玻璃。开启后整个窗口不透明，背景里动的东西不会透进来。", "By default the sidebar shows the desktop through a frosted surface. Turn this on for an opaque window.").into()),
                         switch("pref-opaque", prefs().opaque_window).on_click(cx.listener(|w, _, window, cx| {
                             w.set_pref(|p| p.opaque_window = !p.opaque_window, cx);
                             window.refresh();

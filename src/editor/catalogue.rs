@@ -728,7 +728,7 @@ impl Editor {
                         .child(canvas(move |b, _, _| rect.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
                 })
                 .when(!compact, |d| d.child(pin))
-                .when(compact, |d| d.pt(px(8.)).bg(Theme::bg_body()).shadow(crate::design::shadow::popover()))
+                .when(compact, |d| d.pt(px(8.)).bg(crate::theme::Theme::bg_body_opaque()).shadow(crate::design::shadow::popover()))
                 .children(body)
                 .into_any_element(),
         )
@@ -748,7 +748,7 @@ impl Editor {
                 .child(div().id("outline-scrim").absolute().inset_0().bg(crate::design::color::overlay()).occlude()
                     .on_mouse_down(MouseButton::Left, cx.listener(|ed, _, _, cx| { cx.stop_propagation(); ed.cat_float = false; cx.notify(); })))
                 .child(div().id("outline-panel").absolute().top_0().right_0().h_full().w(px(w)).pt(px(top + 12.)).pb(px(bottom)).pl(px(8.))
-                    .bg(Theme::bg_body()).shadow(crate::design::shadow::dialog()).occlude().cursor(CursorStyle::Arrow)
+                    .bg(crate::theme::Theme::bg_body_opaque()).shadow(crate::design::shadow::dialog()).occlude().cursor(CursorStyle::Arrow)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     // Named, as a panel is: 目录.
                     .child(div().h(px(44.)).pl(px(24.)).flex().items_center().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text())
