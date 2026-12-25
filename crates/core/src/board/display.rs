@@ -312,17 +312,40 @@ fn frame_items(e: &Element, m: &dyn Measure, o: &RenderOpts) -> Vec<DisplayItem>
     items
 }
 
+/// The soft shadow (`look::StickyLook::soft_shadow`): flat half-ellipses under the
+/// bottom edge, stacked so the middle is darkest and the ends fade, the paper drawn over
+/// their upper halves. Fainter and shallower than 飞书's (shots/sticky-3plain.png: about
+/// 16% fading over 30 px): at most about 5% deep, 6 px below the edge. Plain paths, no blur.
+const SOFT_SHADOW: [(f64, f64, f64); 3] = [(0.47, 6.5, 0.018), (0.44, 4.5, 0.02), (0.4, 2.5, 0.022)];
+
+/// A half-ellipse's lower half (local coordinates): centre `c`, radii `rx`, `ry`.
+fn lower_half_ellipse(c: [f64; 2], rx: f64, ry: f64) -> Vec<PathCmd> {
+    // the cubic quarter-circle constant
+    let k = 0.552_284_75;
+    vec![PathCmd::MoveTo([c[0] - rx, c[1]]), PathCmd::CubicTo([c[0] - rx, c[1] + ry * k], [c[0] - rx * k, c[1] + ry], [c[0], c[1] + ry]),
+        PathCmd::CubicTo([c[0] + rx * k, c[1] + ry], [c[0] + rx, c[1] + ry * k], [c[0] + rx, c[1]]), PathCmd::Close]
+}
+
 fn sticky_items(e: &Element) -> Vec<DisplayItem> {
     let close = |mut p: Vec<PathCmd>| { p.push(PathCmd::Close); p };
-    let shadow = close(super::sticky::get_sticky_note_path_commands(e, true));
-    let mut items = vec![DisplayItem::Path { cmds: shadow, fill: Some(Fill { paint: Paint::Color(Rgba::BLACK.with_alpha(STICKY_NOTE_SHADOW_OPACITY)), rule: FillRule::NonZero }), stroke: None }];
+    let soft = super::look::sticky_look().soft_shadow;
+    let mut items = if soft {
+        // half a pixel up so the paper's antialiased edge doesn't show a seam
+        let c = [e.width / 2., e.height - 0.5];
+        SOFT_SHADOW.iter().map(|&(rx, ry, a)| DisplayItem::Path { cmds: lower_half_ellipse(c, e.width * rx, ry), fill: Some(Fill { paint: Paint::Color(Rgba::BLACK.with_alpha(a)), rule: FillRule::NonZero }), stroke: None }).collect()
+    } else {
+        let shadow = close(super::sticky::get_sticky_note_path_commands(e, true));
+        vec![DisplayItem::Path { cmds: shadow, fill: Some(Fill { paint: Paint::Color(Rgba::BLACK.with_alpha(STICKY_NOTE_SHADOW_OPACITY)), rule: FillRule::NonZero }), stroke: None }]
+    };
     let body = close(super::sticky::get_sticky_note_path_commands(e, false));
     if let Some(paint) = parse_color(&e.background_color).map(Paint::Color) {
         items.push(DisplayItem::Path { cmds: body.clone(), fill: Some(Fill { paint, rule: FillRule::NonZero }), stroke: None });
     }
-    // the edge: a 1px stroke clipped to the paper upstream, i.e. its inner half
-    let edge = Paint::Color(Rgba::BLACK.with_alpha(super::sticky::STICKY_NOTE_EDGE_SHADOW_OPACITY));
-    items.push(DisplayItem::Path { cmds: body, fill: None, stroke: Some(Stroke { paint: edge, width: super::sticky::STICKY_NOTE_EDGE_SHADOW_WIDTH, dash: None, cap: LineCap::Butt, join: LineJoin::Miter }) });
+    // the edge: a 1px stroke clipped to the paper upstream, i.e. its inner half (none with the soft shadow)
+    if !soft {
+        let edge = Paint::Color(Rgba::BLACK.with_alpha(super::sticky::STICKY_NOTE_EDGE_SHADOW_OPACITY));
+        items.push(DisplayItem::Path { cmds: body, fill: None, stroke: Some(Stroke { paint: edge, width: super::sticky::STICKY_NOTE_EDGE_SHADOW_WIDTH, dash: None, cap: LineCap::Butt, join: LineJoin::Miter }) });
+    }
     // the creation-date footer (`getStickyNoteFooter`): 12px Helvetica in the
     // ink, right-aligned on its baseline; the label is absolute, so a cached
     // display only goes stale at a year boundary (as upstream's canvas)

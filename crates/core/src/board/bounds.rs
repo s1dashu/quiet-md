@@ -238,11 +238,8 @@ static ARROW_LOOK: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(
 /// on short segments. The file is the same either way; only how it is drawn changes.
 pub fn set_arrow_look(look: Option<(f64, f64)>) {
     let mut l = ARROW_LOOK.lock().unwrap();
-    if *l != look { *l = look; ARROW_LOOK_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+    if *l != look { *l = look; super::look::bump(); }
 }
-static ARROW_LOOK_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// Bumped by each change of `set_arrow_look`: what a cache of drawn arrows keys on.
-pub fn arrow_look_generation() -> u64 { ARROW_LOOK_GEN.load(std::sync::atomic::Ordering::Relaxed) }
 fn arrow_look() -> Option<(f64, f64)> { *ARROW_LOOK.lock().unwrap() }
 
 pub fn get_arrowhead_size(a: Arrowhead) -> f64 {

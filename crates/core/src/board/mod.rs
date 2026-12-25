@@ -48,6 +48,7 @@ pub mod lasso;
 pub mod laser;
 pub mod library;
 pub mod list_marker;
+pub mod look;
 pub mod mermaid;
 pub mod mutate;
 pub mod new_element;

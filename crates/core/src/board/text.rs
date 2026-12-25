@@ -109,8 +109,8 @@ pub fn get_bound_text_max_width(container: &Element, text: Option<&Element>) -> 
 pub fn get_bound_text_max_height(container: &Element, text: &Element) -> f64 {
     let h = container.height;
     match container.ty() {
-        // the label body ends above the creation-date footer
-        ElementType::StickyNote => (h - STICKY_NOTE_BODY_INSET_Y).max(0.),
+        // the label body ends above the creation-date footer (where the host draws one)
+        ElementType::StickyNote => (h - super::sticky::sticky_note_body_inset_y()).max(0.),
         ElementType::Arrow => if h - BOUND_TEXT_PADDING * 8. * 2. <= 0. { text.height } else { h },
         ElementType::Ellipse => js_round(h / 2. * SQRT_2) - BOUND_TEXT_PADDING * 2.,
         ElementType::Diamond => js_round(h / 2.) - BOUND_TEXT_PADDING * 2.,

@@ -324,9 +324,9 @@ pub fn drag(me: &mut BoardView, mut g: SelectGesture, p: [f64; 2], mods: Mods, _
         rx += snap.snap_offset[0];
         ry += snap.snap_offset[1];
         let snap_lines = snap.snap_lines;
-        let proportional = selected.iter().any(|e| e.is_image()) || (selected.len() == 1 && selected[0].is_sticky_note() && r.handle.as_str().len() == 2);
+        let free = super::super::skin::Skin::current().rules().sticky.is_some_and(|n| n.free_ratio);
         let ids = ids(&selected);
-        let o = TransformOpts { rotate_with_discrete_angle: mods.shift, resize_from_center: mods.alt, maintain_aspect_ratio: if proportional { !mods.shift } else { mods.shift } };
+        let o = TransformOpts { rotate_with_discrete_angle: mods.shift, resize_from_center: mods.alt, maintain_aspect_ratio: keeps_ratio(&selected, r.handle, mods.shift, free) };
         let (handle, center) = (r.handle, r.center);
         me.snap_lines = snap_lines;
         transform_elements(&g.ds.original_elements, handle, &ids, &mut me.scene, o, [rx, ry], center, &*m, &hooks);
@@ -808,4 +808,38 @@ pub fn hover(me: &mut BoardView, p: [f64; 2], mods: Mods, cx: &mut Context<Board
 /// 偏好设置 › 框选模式: what a box takes in (`appState.boxSelectionMode`).
 fn box_mode(m: super::super::app_state::BoxSelectionMode) -> super::super::bounds::BBoxMode {
     match m { super::super::app_state::BoxSelectionMode::Contain => super::super::bounds::BBoxMode::Contain, super::super::app_state::BoxSelectionMode::Overlap => super::super::bounds::BBoxMode::Overlap }
+}
+
+/// Whether a resize keeps the aspect ratio (`maybeHandleResize`): Shift does, inverted for
+/// images and a lone sticky note's corners, which keep it unless Shift; a skin with
+/// free-ratio notes (飞书) resizes those like shapes.
+pub(crate) fn keeps_ratio(selected: &[&Element], handle: HandleType, shift: bool, free_sticky: bool) -> bool {
+    let inverted = selected.iter().any(|e| e.is_image()) || (!free_sticky && selected.len() == 1 && selected[0].is_sticky_note() && handle.as_str().len() == 2);
+    inverted != shift
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::handles::HandleType;
+    use super::super::super::new_element::{ElementOpts, new_element, new_sticky_note_element};
+    use super::super::super::types::ElementType;
+    use super::keeps_ratio;
+
+    #[test]
+    fn a_sticky_corner_keeps_its_ratio_upstream_and_resizes_freely_in_a_free_skin() {
+        let n = new_sticky_note_element(ElementOpts { width: 160., height: 160., ..Default::default() }, Some(160.));
+        let r = new_element(ElementType::Rectangle, ElementOpts { width: 120., height: 80., ..Default::default() });
+        // upstream: corners keep it, Shift frees; sides never keep it
+        assert!(keeps_ratio(&[&n], HandleType::Se, false, false));
+        assert!(!keeps_ratio(&[&n], HandleType::Se, true, false));
+        assert!(!keeps_ratio(&[&n], HandleType::E, false, false));
+        // 飞书: like a shape, free unless Shift, sides too
+        for h in [HandleType::Se, HandleType::Nw, HandleType::E, HandleType::S] {
+            assert_eq!(keeps_ratio(&[&n], h, false, true), keeps_ratio(&[&r], h, false, true));
+            assert_eq!(keeps_ratio(&[&n], h, true, true), keeps_ratio(&[&r], h, true, true));
+        }
+        assert!(!keeps_ratio(&[&n], HandleType::Se, false, true) && keeps_ratio(&[&n], HandleType::Se, true, true));
+        // with a shape: as a shape, either skin
+        assert!(!keeps_ratio(&[&n, &r], HandleType::Se, false, false));
+    }
 }

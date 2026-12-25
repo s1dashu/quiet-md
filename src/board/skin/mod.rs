@@ -54,6 +54,7 @@ impl Skin {
         crate::board::snapping::set_snap_distance(r.snap.unwrap_or(crate::board::snapping::SNAP_DISTANCE));
         crate::board::binding::set_magnet(r.magnet);
         crate::board::bounds::set_arrow_look((self == Skin::Feishu).then_some(feishu::ARROW_LOOK));
+        crate::board::look::set_sticky_look(if self == Skin::Feishu { feishu::STICKY_LOOK } else { crate::board::look::StickyLook::UPSTREAM });
         let d = AppState::default();
         let s = match self { Skin::Excalidraw => None, Skin::Feishu => Some(feishu::SEED) };
         a.current_item_stroke_color = s.map_or(d.current_item_stroke_color, |s| s.stroke.into());
@@ -70,14 +71,16 @@ impl Skin {
         a.current_item_roundness = s.map_or(d.current_item_roundness, |_| StrokeRoundness::Round);
         a.current_item_arrow_type = s.map_or(d.current_item_arrow_type, |_| ArrowType::Elbow);
         a.current_item_end_arrowhead = s.map_or(d.current_item_end_arrowhead, |_| Some(Arrowhead::Arrow));
+        a.current_item_stickynote_background_color = r.sticky.map_or(d.current_item_stickynote_background_color, |n| n.fill.into());
+        a.current_item_stickynote_stroke_color = r.sticky.map_or(d.current_item_stickynote_stroke_color, |n| n.ink.into());
         a.objects_snap_mode_enabled = !a.grid_mode_enabled && (s.is_some() || crate::prefs::prefs().board.snap_to_objects);
     }
 
-    /// A new element of type `ty` styled with the current item (`o`): the skin's own colors for
-    /// a type while the current item still has the seeded ones (a color picked stays picked).
     /// The selection's colour (box, handles, quick-create points), where the skin has its own.
     pub fn selection(self) -> Option<gpui::Hsla> { (self == Skin::Feishu).then(feishu::selection) }
 
+    /// A new element of type `ty` styled with the current item (`o`): the skin's own colors for
+    /// a type while the current item still has the seeded ones (a color picked stays picked).
     pub fn style(self, ty: ElementType, a: &AppState, o: &mut ElementOpts) {
         if self == Skin::Feishu { feishu::style(ty, a, o) }
     }
@@ -104,6 +107,28 @@ pub struct Rules {
     pub snap: Option<f64>,
     /// An arrow end's pull to a side's midpoint or a corner, screen px (Excalidraw: its zones).
     pub magnet: Option<f64>,
+    /// The zoom a board opens at: everything shown at it when it fits, else zoomed out just
+    /// enough (Excalidraw: zoom to fit, never past 100%).
+    pub open_zoom: Option<f64>,
+    /// Sticky notes (Excalidraw: upstream's, `None`).
+    pub sticky: Option<StickyRules>,
 }
 
-static EXCALIDRAW: Rules = Rules { click_size: None, edit_on_create: false, quick_create: None, click_edits_selected: false, dbl_empty_picker: false, corner: None, drag_threshold: 0., snap: None, magnet: None };
+/// A skin's sticky notes.
+#[derive(Clone, Copy, Debug)]
+pub struct StickyRules {
+    /// A click leaves a square this big (Excalidraw: `DEFAULT_STICKY_NOTE_SIZE`, 250).
+    pub size: f64,
+    /// Sharp corners (Excalidraw: rounded with the current item).
+    pub square: bool,
+    /// A drag leaves the dragged box and the corner handles resize freely, Shift keeping the
+    /// ratio, like a shape's (Excalidraw: square unless Shift, corners keep the ratio).
+    pub free_ratio: bool,
+    /// The label's font-size ceiling: the fit shrinks long text from it (Excalidraw: the current item's size).
+    pub font: f64,
+    /// The new note's paper and ink.
+    pub fill: &'static str,
+    pub ink: &'static str,
+}
+
+static EXCALIDRAW: Rules = Rules { click_size: None, edit_on_create: false, quick_create: None, click_edits_selected: false, dbl_empty_picker: false, corner: None, drag_threshold: 0., snap: None, magnet: None, open_zoom: None, sticky: None };

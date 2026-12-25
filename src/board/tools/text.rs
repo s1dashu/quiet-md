@@ -277,8 +277,9 @@ pub fn start_editing_with(me: &mut BoardView, s: Start, window: &mut Window, cx:
     let existing_el = existing.as_ref().and_then(|id| me.scene.get_element(id)).cloned();
     let family = existing_el.as_ref().and_then(|e| e.text()).map_or(me.app.current_item_font_family, |t| t.font_family);
     let line_height = existing_el.as_ref().and_then(|e| e.text()).map_or_else(|| get_line_height(family), |t| t.line_height);
-    let font_size = me.app.current_item_font_size;
     let sticky = container_el.as_ref().is_some_and(|c| c.is_sticky_note());
+    // a note's label starts at the skin's ceiling (飞书: 24, shrinking for long text)
+    let font_size = super::super::skin::Skin::current().rules().sticky.filter(|_| sticky).map_or(me.app.current_item_font_size, |n| n.font);
     if existing.is_none() && should_bind && let Some(c) = &container_el && !c.is_arrow() && !sticky
         && let Some(ctr) = grow_container_for_new_label(&mut me.scene, &c.id, Font::new(font_size, family), line_height, &*m) {
         (x, y) = (ctr[0], ctr[1]);

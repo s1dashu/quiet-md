@@ -24,6 +24,8 @@ pub struct ShapeGesture { pub id: String, pub origin: [f64; 2], pub origin_in_gr
 impl BoardView {
     /// `getCurrentItemRoundness`.
     pub(crate) fn current_roundness(&self, ty: ElementType) -> Option<Roundness> {
+        let skin = super::super::skin::Skin::current();
+        if ty == ElementType::StickyNote && skin.rules().sticky.is_some_and(|n| n.square) { return None; }
         (self.app.current_item_roundness == StrokeRoundness::Round)
             .then(|| if ty.uses_adaptive_radius() { Roundness { kind: roundness::ADAPTIVE_RADIUS, value: super::super::skin::Skin::current().rules().corner } }
                 else { Roundness { kind: roundness::PROPORTIONAL_RADIUS, value: None } })
@@ -43,6 +45,13 @@ impl BoardView {
         o
     }
 }
+
+/// Whether a note dragged out is made square: Excalidraw's are unless Shift; a free-ratio
+/// skin's (飞书) keep the dragged box, Shift squaring it.
+pub(crate) fn squares_dragged_note(shift: bool, free_ratio: bool) -> bool { shift == free_ratio }
+
+/// A clicked sticky note's side: the skin's, else upstream's.
+pub(crate) fn sticky_size() -> f64 { super::super::skin::Skin::current().rules().sticky.map_or(DEFAULT_STICKY_NOTE_SIZE, |n| n.size) }
 
 pub fn down(me: &mut BoardView, p: [f64; 2], mods: Mods, cx: &mut Context<BoardView>) {
     let [gx, gy] = get_grid_point(p[0], p[1], me.grid(mods));
@@ -80,7 +89,7 @@ pub fn drag(me: &mut BoardView, mut g: ShapeGesture, p: [f64; 2], mods: Mods, cx
     me.snap_lines = snap.snap_lines;
     let sticky = e.is_sticky_note();
     let mut o = DragNewOpts::new(me.app.active_tool.ty, g.origin_in_grid, [gx, gy], me.app.zoom);
-    o.maintain_aspect_ratio = if sticky { !mods.shift } else { mods.shift };
+    o.maintain_aspect_ratio = if sticky { squares_dragged_note(mods.shift, super::super::skin::Skin::current().rules().sticky.is_some_and(|n| n.free_ratio)) } else { mods.shift };
     o.resize_from_center = mods.alt;
     o.origin_offset = me.origin_snap_offset;
     let m = me.m.clone();
@@ -97,14 +106,15 @@ pub fn up(me: &mut BoardView, g: ShapeGesture, p: [f64; 2], mods: Mods, window: 
     let locked = me.app.active_tool.locked;
     if let Kind::StickyNote { .. } = e.kind {
         let z = me.app.zoom;
+        let rules = super::super::skin::Skin::current().rules().sticky;
         let (x, y, w, h) = if e.width * z < DRAGGING_THRESHOLD && e.height * z < DRAGGING_THRESHOLD {
-            let s = DEFAULT_STICKY_NOTE_SIZE;
+            let s = sticky_size();
             let [x, y] = get_grid_point(g.origin[0] - s / 2., g.origin[1] - s / 2., me.grid(mods));
             (x, y, s, s)
         } else {
-            let (mw, mh) = super::super::sticky::get_sticky_note_min_size(me.app.current_item_font_size, me.app.current_item_font_family);
+            let (mw, mh) = super::super::sticky::get_sticky_note_min_size(rules.map_or(me.app.current_item_font_size, |n| n.font), me.app.current_item_font_family);
             let (mut w, mut h) = (e.width.max(mw), e.height.max(mh));
-            if !mods.shift { w = w.max(h); h = w; }
+            if squares_dragged_note(mods.shift, rules.is_some_and(|n| n.free_ratio)) { w = w.max(h); h = w; }
             let o = g.origin_in_grid;
             (if e.x < o[0] { o[0] - w } else { e.x }, if e.y < o[1] { o[1] - h } else { e.y }, w, h)
         };
@@ -184,7 +194,7 @@ pub fn tool_drag(me: &mut BoardView, mut t: ToolDrag, pos: gpui::Point<gpui::Pix
     let d = pos - t.from;
     if t.preview.is_none() && (f32::from(d.x).hypot(f32::from(d.y)) as f64) < DRAGGING_THRESHOLD { return Some(Gesture::ToolDrag(t)); }
     let c = me.scene_point(pos);
-    let s = DEFAULT_STICKY_NOTE_SIZE;
+    let s = sticky_size();
     let [x, y] = get_grid_point(c[0] - s / 2., c[1] - s / 2., if mods.ctrl_or_cmd() { None } else { me.grid(mods) });
     let frame = me.top_frame_at(c, &BTreeSet::new());
     match &mut t.preview {
@@ -213,4 +223,14 @@ pub fn tool_drop(me: &mut BoardView, t: ToolDrag, pos: gpui::Point<gpui::Pixels>
     me.app.active_tool = super::super::actions::update_active_tool(&me.app, me.app.preferred_selection_tool.ty);
     me.commit(None, cx);
     super::text::start_editing(me, center, Some(id), true, None, window, cx);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_dragged_note_is_square_upstream_and_the_box_in_a_free_skin() {
+        use super::squares_dragged_note as sq;
+        assert!(sq(false, false) && !sq(true, false));
+        assert!(!sq(false, true) && sq(true, true));
+    }
 }

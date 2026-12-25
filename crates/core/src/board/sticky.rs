@@ -209,17 +209,22 @@ pub fn get_sticky_note_date_label(created: Option<i64>, short: bool, now: i64, u
 /// anchor in note-local coordinates (font: `STICKY_NOTE_FOOTER_FONT_SIZE`).
 /// None for notes under the minimum size or without a timestamp.
 pub fn get_sticky_note_footer(e: &Element, now: i64, utc_offset_ms: i64) -> Option<(String, f64, f64)> {
+    if !super::look::sticky_look().footer { return None; }
     if e.width < STICKY_NOTE_MIN_SIZE || e.height < STICKY_NOTE_MIN_SIZE { return None; }
     let short = e.width - STICKY_NOTE_PADDING * 2. < STICKY_NOTE_FOOTER_MIN_BODY_WIDTH_FOR_YEAR;
     let text = get_sticky_note_date_label(e.created, short, now, utc_offset_ms)?;
     Some((text, e.width - STICKY_NOTE_PADDING, e.height - STICKY_NOTE_FOOTER_BASELINE_FROM_BOTTOM))
 }
 
+/// The label body's vertical inset: the padding above and below, and the footer's
+/// room when the host draws it (`look::StickyLook::footer`).
+pub fn sticky_note_body_inset_y() -> f64 { STICKY_NOTE_PADDING * 2. + if super::look::sticky_look().footer { STICKY_NOTE_FOOTER_HEIGHT } else { 0. } }
+
 /// `getStickyNoteMinSize`: one line at the label's ceiling plus padding
 /// (and the footer), never under `STICKY_NOTE_MIN_SIZE`. `(width, height)`.
 pub fn get_sticky_note_min_size(font_size: f64, font_family: u32) -> (f64, f64) {
     let lh = (normalize_sticky_note_font_size(font_size) * get_line_height(font_family)).ceil();
-    (STICKY_NOTE_MIN_SIZE.max(lh + STICKY_NOTE_PADDING * 2.), STICKY_NOTE_MIN_SIZE.max(lh + STICKY_NOTE_BODY_INSET_Y))
+    (STICKY_NOTE_MIN_SIZE.max(lh + STICKY_NOTE_PADDING * 2.), STICKY_NOTE_MIN_SIZE.max(lh + sticky_note_body_inset_y()))
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +320,7 @@ pub fn get_sticky_note_layout(container: &Element, text: Option<&Element>, opts:
     let base_font_size = normalize_sticky_note_font_size(opts.base_font_size.or(td.base_font_size).unwrap_or(td.font_size));
     let font_size_min = STICKY_NOTE_MIN_FONT_SIZE.min(base_font_size);
     let max_width = (base_width - STICKY_NOTE_PADDING * 2.).max(1.);
-    let max_height = (base_height - STICKY_NOTE_BODY_INSET_Y).max(0.);
+    let max_height = (base_height - sticky_note_body_inset_y()).max(0.);
     let (family, lh) = (td.font_family, td.line_height);
     let fit = |font_size: f64| {
         let font = Font::new(font_size, family);
@@ -328,7 +333,7 @@ pub fn get_sticky_note_layout(container: &Element, text: Option<&Element>, opts:
         let mt = measure_text(m, "", Font::new(base_font_size, family), lh);
         FontFit { text: String::new(), font_size: base_font_size, width: mt.width, height: mt.height }
     } else { fit_sticky_note_font(&fit, base_font_size, font_size_min, max_width, max_height, td.font_size) };
-    let height = if blank { base_height } else { base_height.max(fitted.height + STICKY_NOTE_BODY_INSET_Y) };
+    let height = if blank { base_height } else { base_height.max(fitted.height + sticky_note_body_inset_y()) };
     let next = container_at(height);
     let mut c = container.clone();
     next.apply(&mut c);

@@ -262,7 +262,7 @@ fn display(color: &str) -> Hsla { crate::board::render::color(crate::board::colo
 
 /// A `design::Swatch` of `color` as the canvas shows it; no color (transparent)
 /// as the checker pattern.
-fn swatch(id: impl Into<ElementId>, color: &str, size: f32, active: bool) -> Swatch {
+pub(crate) fn swatch(id: impl Into<ElementId>, color: &str, size: f32, active: bool) -> Swatch {
     if !is_transparent(color) { return Swatch::new(id, display(color)).sized(size).selected(active); }
     // 8pt squares at 8% of the text color, clipped to the corners
     let mut cells = div().absolute().inset_0().rounded(px(design::geo().menu_row_r)).overflow_hidden();

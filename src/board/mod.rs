@@ -604,7 +604,16 @@ impl BoardView {
         self.fitted = true;
         match self.links.pending.take() {
             Some(id) if links::go_to(self, &id, cx) => {}
-            _ => self.zoom_to_fit(cx),
+            _ => match skin::Skin::current().rules().open_zoom {
+                // the skin's opening zoom; a board doesn't keep its last view, so every opening is a first view
+                Some(z) => {
+                    let els: Vec<&Element> = self.scene.non_deleted_elements().collect();
+                    let b = (!els.is_empty()).then(|| bounds::get_common_bounds(els.iter().copied(), &self.scene));
+                    let v = viewport::open_viewport(b, self.canvas(), Some(FIT_OFFSETS), z);
+                    self.set_viewport(v, cx);
+                }
+                None => self.zoom_to_fit(cx),
+            },
         }
         if let Some(q) = self.search_pending.take() { find::find_on_open(self, &q, cx); }
     }

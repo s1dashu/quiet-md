@@ -255,6 +255,16 @@ pub fn zoom_to_fit(bounds: Bounds, fit: Fit, v: Viewport, c: Canvas, offsets: Op
     constrain_scroll_state(r, c, constraints, 0.)
 }
 
+/// A board's first view at a preferred `zoom` (a host's choice; upstream fits instead): the
+/// elements' `bounds` centred at `zoom` when they fit the canvas less `offsets` there, else
+/// zoomed out until they do; an empty board (`None`) has the origin at the canvas centre.
+pub fn open_viewport(bounds: Option<Bounds>, c: Canvas, offsets: Option<Offsets>, zoom: f64) -> Viewport {
+    match bounds {
+        None => { let z = get_normalized_zoom(zoom); Viewport { scroll_x: c.width / 2. / z, scroll_y: c.height / 2. / z, zoom: z } }
+        Some(b) => zoom_to_fit_bounds(b, Viewport { scroll_x: 0., scroll_y: 0., zoom }, c, FitOpts { fit: Fit::Contain, offsets, max_zoom: zoom, ..Default::default() }),
+    }
+}
+
 /// The box a lock constrains to (`getScrollConstraintsBounds`); zoom to fit
 /// targets it instead of the elements under a lock.
 pub fn scroll_constraints_bounds(sc: &ScrollConstraints) -> Bounds { [sc.x, sc.y, sc.x + sc.width, sc.y + sc.height] }

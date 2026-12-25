@@ -295,8 +295,8 @@ impl Painter {
         let ver = |id: Option<&str>| id.and_then(|c| scene.get_element(c)).map_or(0, |c| c.version ^ (c.version_nonce << 20));
         // bound text follows its container, clipped elements their frame
         // arrows their label (the hole follows it)
-        // an arrow also on how arrowheads are drawn (the skin's)
-        let look = if e.is_arrow() { super::bounds::arrow_look_generation() as i64 } else { 0 };
+        // an arrow or a note also on how the skin draws arrowheads and paper
+        let look = if e.is_arrow() || e.is_sticky_note() { super::look::generation() as i64 } else { 0 };
         let key = (e.version, e.version_nonce ^ look.rotate_left(40), ver(e.container_id()) ^ ver(e.frame_id.as_deref()).rotate_left(29) ^ ver(e.bound_text_id().filter(|_| e.is_arrow())).rotate_left(13));
         let fresh = cache.get_mut(&e.id).is_some_and(|c| c.key == key || moved_by(e, c.base, scene).is_some_and(|d| {
             let s = [d[0] - c.off[0], d[1] - c.off[1]];

@@ -21,7 +21,7 @@ use super::super::types::{Arrowhead, Element, ElementType, StrokeStyle, TextAlig
 use super::super::actions::ConvertibleType;
 use super::super::bounds::get_common_bounds;
 use super::super::Hooks;
-use super::Rules;
+use super::{Rules, StickyRules};
 use crate::design::toolbar::{TOOLBAR_GAP, TOOLBAR_H, TOOLBAR_PAD};
 use crate::design::{self, Button, ButtonSize, MenuItem, Toggle};
 use crate::l10n::tr;
@@ -30,9 +30,25 @@ use gpui::*;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
-pub static RULES: Rules = Rules { click_size: Some([120., 80.]), edit_on_create: true, quick_create: Some(120.), click_edits_selected: true, dbl_empty_picker: true, corner: Some(4.),
+pub static RULES: Rules = Rules { click_size: Some([120., 80.]), edit_on_create: true, quick_create: Some(120.), click_edits_selected: true, dbl_empty_picker: true,
+    // 飞书's corner is a radius-6 arc at every size (measured at 4× on 120×80, 300×200 and 40×28,
+    // tools/corner_diag.py); the engine's quadratic corner meets that arc on the diagonal at 7
+    corner: Some(7.),
     // measured: 3 px before a drag, snaps within 4 px, ends pulled 10 px (手感表.md)
-    drag_threshold: 3., snap: Some(4.), magnet: Some(10.) };
+    drag_threshold: 3., snap: Some(4.), magnet: Some(10.),
+    // the user's ask (12-25): a bigger first view than 飞书's 100%
+    open_zoom: Some(1.5),
+    // measured (覆盖表.md 便签, 12-25 resize round): 160×160, #feefc7, sharp, no edge line, label
+    // centred at 24 shrinking for long text, the dragged box, corners free and Shift keeping the ratio
+    sticky: Some(StickyRules { size: 160., square: true, free_ratio: true, font: 24., fill: "#feefc7", ink: "#1f2329" }) };
+
+/// 飞书's sticky paper: no date (it shows the author, optionally, which we don't have), a soft
+/// shadow under the bottom edge only.
+pub const STICKY_LOOK: crate::board::look::StickyLook = crate::board::look::StickyLook { footer: false, soft_shadow: true };
+
+/// 飞书's nine sticky fills, in its picker's order (shots/sticky-6bar1c.png): 米黄 (the default),
+/// 橙, 薄荷, 绿, 青, 浅紫, 紫, 粉, 浅红.
+pub const STICKY_FILLS: [&str; 9] = ["#feefc7", "#f3cb9d", "#daf3e1", "#c6f6c5", "#c2e5ed", "#d0d7f1", "#cdc5eb", "#efbde3", "#f5c1c1"];
 
 /// The current item 飞书's tools start with (measured: a rectangle's fill, border, text size).
 #[derive(Clone, Copy)]
@@ -261,7 +277,13 @@ pub(crate) fn selection_bar(me: &BoardView, window: &mut Window, cx: &mut Contex
     if k == Kind::Shape {
         let open = matches!(p, Some(Pop::FsFill | Pop::Background));
         items.push(trig("board-fs-fill", open).child(swatch(&first.background_color, false)).ex_tip(tr("填充", "Fill"), None).on_click(toggle(Pop::FsFill, cx)).into_any_element());
-        if open {
+        if open && sel.iter().all(|e| e.is_sticky_note()) {
+            // a note's paper: 飞书's nine, one row, no shades
+            let cur = first.background_color.clone();
+            drop = Some(card("board-fs-fill-card", cx).child(div().id("board-fs-sticky-fills").flex().flex_col().child(chrome::legend(tr("填充", "Fill")))
+                .child(div().flex().gap(px(6.)).children(STICKY_FILLS.iter().enumerate().map(|(i, &c)| chrome::color_picker::swatch(("board-fs-sticky-fill", i), c, 20., c.eq_ignore_ascii_case(&cur)).ex_tip(c, None)
+                    .on_click(cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| me.run(BoardAction::BackgroundColor(c.into()), window, cx))))))).into_any_element());
+        } else if open {
             let picks = if first.is_sticky_note() { chrome::colors::STICKY_BACKGROUND_PICKS } else { chrome::colors::BACKGROUND_PICKS };
             drop = Some(card("board-fs-fill-card", cx).child(chrome::color_picker::color_picker("board-bg", Some(tr("填充", "Fill")), Pop::Background, Some(first.background_color.clone()), picks, BoardAction::BackgroundColor, me.elements(), window, cx)).into_any_element());
         }
@@ -269,8 +291,8 @@ pub(crate) fn selection_bar(me: &BoardView, window: &mut Window, cx: &mut Contex
     // the expanded shades take `Pop::Stroke` from either colour card: remember whose it is
     if p == Some(Pop::FsTextColor) { TEXT_CARD.set(true) } else if p == Some(Pop::FsBorder) { TEXT_CARD.set(false) }
     let text_card = TEXT_CARD.get();
-    // border, or a link's colour, or a text's
-    {
+    // border, or a link's colour, or a text's (a note has no border: its ink is 文字颜色)
+    if !sel.iter().all(|e| e.is_sticky_note()) {
         let open = p == Some(Pop::FsBorder) || (p == Some(Pop::Stroke) && !(text_card && k == Kind::Shape));
         let (label, c) = match k { Kind::Shape => (tr("边框", "Border"), first.stroke_color.clone()), Kind::Text => (tr("文字颜色", "Text color"), first.stroke_color.clone()), _ => (tr("颜色", "Color"), first.stroke_color.clone()) };
         items.push(trig("board-fs-border", open).child(swatch(&c, k == Kind::Shape)).ex_tip(label, None).on_click(toggle(Pop::FsBorder, cx)).into_any_element());
@@ -461,12 +483,31 @@ fn hover_point(me: &mut BoardView, dir: LinkDirection, on: bool, cx: &mut Contex
         me.flowchart.gap = RULES.quick_create;
         let sel = me.selected_elements();
         if sel.len() != 1 { return; }
+        if sel[0].is_sticky_note() {
+            // 飞书: the next note beside it, its twin, no link
+            let node = sticky_twin(sel[0], dir);
+            me.flowchart.pending_nodes = Some(vec![node]);
+            me.flowchart.is_creating_chart = true;
+            cx.notify();
+            return;
+        }
         let id = sel[0].id.clone();
         let m = me.m.clone();
         let head = me.app.current_item_end_arrowhead;
         me.flowchart.create_nodes(&id, head, me.app.zoom, dir, &mut me.scene, &Hooks(&*m));
     }
     cx.notify();
+}
+
+/// How far a quick-created note sits from its neighbour (measured: about 20, no link).
+const STICKY_GAP: f64 = 20.;
+
+/// A new empty note like `e` (size, paper, ink, corners, frame), `STICKY_GAP` off its `dir` side.
+fn sticky_twin(e: &Element, dir: LinkDirection) -> Element {
+    let (dx, dy) = match dir { LinkDirection::Right => (e.width + STICKY_GAP, 0.), LinkDirection::Left => (-e.width - STICKY_GAP, 0.), LinkDirection::Down => (0., e.height + STICKY_GAP), LinkDirection::Up => (0., -e.height - STICKY_GAP) };
+    let o = ElementOpts { width: e.width, height: e.height, stroke_color: e.stroke_color.clone(), background_color: e.background_color.clone(), fill_style: e.fill_style, roughness: e.roughness,
+        opacity: e.opacity, roundness: e.roundness, frame_id: e.frame_id.clone(), ..ElementOpts::at(e.x + dx, e.y + dy) };
+    super::super::new_element::new_sticky_note_element(o, Some(e.height))
 }
 
 /// A drag from a quick-create point.
@@ -560,7 +601,7 @@ fn place(me: &mut BoardView, c: Choice, window: &mut Window, cx: &mut Context<Bo
     };
     let Some(sid) = pk.start.clone() else { return place_free(me, t, sharp, pk.at, window, cx) };
     let Some(start) = me.scene.get_element(&sid).cloned() else { return };
-    let (w, h) = if t == ElementType::StickyNote { (super::super::consts::DEFAULT_STICKY_NOTE_SIZE, super::super::consts::DEFAULT_STICKY_NOTE_SIZE) } else { (start.width, start.height) };
+    let (w, h) = if t == ElementType::StickyNote { (super::super::tools::shape::sticky_size(), super::super::tools::shape::sticky_size()) } else { (start.width, start.height) };
     let [px_, py] = pk.at;
     let (x, y) = match pk.dir { LinkDirection::Right => (px_, py - h / 2.), LinkDirection::Left => (px_ - w, py - h / 2.), LinkDirection::Down => (px_ - w / 2., py), LinkDirection::Up => (px_ - w / 2., py - h) };
     let opts = ElementOpts { width: w, height: h, roundness: if sharp { None } else { me.current_roundness(t) }, frame_id: start.frame_id.clone(), ..me.current_opts(t, x, y) };
@@ -585,7 +626,7 @@ pub(crate) fn open_picker(me: &BoardView, p: [f64; 2], cx: &mut Context<BoardVie
 
 /// A picked shape with nothing to link from: centred on `at`, its text open.
 fn place_free(me: &mut BoardView, t: ElementType, sharp: bool, at: [f64; 2], window: &mut Window, cx: &mut Context<BoardView>) {
-    let [w, h] = if t == ElementType::StickyNote { [super::super::consts::DEFAULT_STICKY_NOTE_SIZE; 2] } else { RULES.click_size.unwrap_or([120., 80.]) };
+    let [w, h] = if t == ElementType::StickyNote { [super::super::tools::shape::sticky_size(); 2] } else { RULES.click_size.unwrap_or([120., 80.]) };
     let opts = ElementOpts { width: w, height: h, roundness: if sharp { None } else { me.current_roundness(t) }, ..me.current_opts(t, at[0] - w / 2., at[1] - h / 2.) };
     let node = match t { ElementType::StickyNote => super::super::new_element::new_sticky_note_element(opts, None), _ => new_element(t, opts) };
     let nid = node.id.clone();
