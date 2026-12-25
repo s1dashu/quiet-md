@@ -482,34 +482,8 @@ impl Writer<'_> {
             // In a file that writes Obsidian's `![alt|300](…)`, that.
             // In an Obsidian vault, a picture without a caption is linked the way the vault links.
             // A picture set to one side: an `<img align>` line, below, whatever else the file writes (#763).
-            BlockKind::Image { src, caption, width, .. } if self.opts.in_place && b.align == Align::Center && self.opts.base.is_none() && caption.as_deref().is_none_or(str::is_empty)
-                && let (Some(a), Some(dir)) = (self.opts.attach, self.opts.dir)
-                && let rel = self.keep(src, true) && !rel.contains("://") && !Path::new(&rel).fs_is_absolute() && !rel.starts_with("data:") => {
-                a.picture(&rel, dir, *width)
-            }
-            BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place && b.align == Align::Center && self.opts.original.is_some_and(pipe_widths) => {
-                format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
-            }
-            BlockKind::Image { src, caption, width, share, .. } if self.opts.in_place && (width.is_some() || share.is_some() || matches!(b.align, Align::Left | Align::Right)) => {
-                let attr = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
-                // (`alt`'s spaces at its ends are the attribute's, not words: a reader trims them)
-                let alt = caption.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
-                // set to a share of the page (50%): so, as GitHub reads it too
-                let width = match (share, width) { (Some(r), _) => format!(" width=\"{}%\"", (r * 100.).round()), (None, Some(w)) => format!(" width=\"{}\"", w.round()), (None, None) => String::new() };
-                let side = match b.align { Align::Left => " align=\"left\"", Align::Right => " align=\"right\"", _ => "" };
-                format!("<img src=\"{}\"{alt}{width}{side}>", attr(&self.keep(src, true)))
-            }
-            BlockKind::Image { src, caption, .. } if self.opts.in_place => {
-                format!("![{}]({})", escape(caption.as_deref().unwrap_or_default()), link_target(&self.keep(src, true)))
-            }
-            BlockKind::Image { src, caption, .. } => match self.opts.assets {
-                Some(dir) => {
-                    let alt = caption.clone().unwrap_or_default();
-                    format!("![{}]({})", escape(&alt), link_target(&self.image(src, dir)))
-                }
-                None => String::new(),
-            },
-            BlockKind::Table(t) => table(t, self.opts.file, &mut |k| self.object_link(k)),
+            BlockKind::Image { .. } => self.image_block(b, false),
+            BlockKind::Table(t) => table(t, self),
             BlockKind::Grid | BlockKind::Column { .. } => self.blocks(&b.children),
             // An add-on block: Markdown has nothing for it.
             BlockKind::Html(HtmlBlock { source, .. }) => {
@@ -558,6 +532,42 @@ impl Writer<'_> {
                 (text, _) => escape(&text).replace('\n', "<br>"),
             },
         }
+    }
+
+    fn image_block(&mut self, b: &Block, cell: bool) -> String {
+        let BlockKind::Image { src, caption, width, share, .. } = &b.kind else { return String::new() };
+        if !cell && self.opts.in_place && b.align == Align::Center && self.opts.base.is_none() && caption.as_deref().is_none_or(str::is_empty)
+            && let (Some(a), Some(dir)) = (self.opts.attach, self.opts.dir)
+            && let rel = self.keep(src, true) && !rel.contains("://") && !Path::new(&rel).fs_is_absolute() && !rel.starts_with("data:") {
+            return a.picture(&rel, dir, *width)
+        }
+        if self.opts.in_place && b.align == Align::Center && self.opts.original.is_some_and(pipe_widths)
+            && let Some(w) = width {
+            return format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
+        }
+        if self.opts.in_place && (width.is_some() || share.is_some() || !cell && matches!(b.align, Align::Left | Align::Right)) {
+            let attr = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+            // (`alt`'s spaces at its ends are the attribute's, not words: a reader trims them)
+            let alt = caption.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
+            // set to a share of the page (50%): so, as GitHub reads it too
+            let width = match (share, width) { (Some(r), _) => format!(" width=\"{}%\"", (r * 100.).round()), (None, Some(w)) => format!(" width=\"{}\"", w.round()), (None, None) => String::new() };
+            let side = if cell { "" } else { match b.align { Align::Left => " align=\"left\"", Align::Right => " align=\"right\"", _ => "" } };
+            return format!("<img src=\"{}\"{alt}{width}{side}>", attr(&self.keep(src, true)))
+        }
+        if self.opts.in_place {
+            return format!("![{}]({})", escape(caption.as_deref().unwrap_or_default()), link_target(&self.keep(src, true)))
+        }
+        match self.opts.assets {
+            Some(dir) => {
+                let alt = caption.clone().unwrap_or_default();
+                format!("![{}]({})", escape(&alt), link_target(&self.image(src, dir)))
+            }
+            None => String::new(),
+        }
+    }
+
+    fn file_block(&mut self, f: &FileBlock) -> String {
+        self.file_link(f).map(|url| format!("[{}]({url})", escape(&f.name))).unwrap_or_else(|| escape(&f.name))
     }
 
     /// Where an inline object links to: a file card's file, a mention's page.
@@ -1509,7 +1519,7 @@ fn file_blocks(body: &str) -> (Vec<Block>, Vec<(usize, usize)>) {
     for i in gaps {
         // Obsidian saves an extra separator when adjacent text would
         // otherwise become a pipe table. It isn't an editable blank row.
-        if crate::paste::pipe_table(&[lines[spans[i - 1].0], lines[spans[i].0]]).is_some() { continue }
+        if crate::paste::pipe_table(&[lines[spans[i - 1].0], lines[spans[i].0]], crate::paste::Off { file: true, alt: true, ..Default::default() }).is_some() { continue }
         let gap = &lines[spans[i - 1].1..spans[i].0];
         // A huge whitespace run must not allocate one Block per byte. The
         // unrepresented part stays in the original gap on disk.
@@ -2050,7 +2060,7 @@ fn match_pieces(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     out
 }
 
-fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<String>) -> String {
+fn table(t: &Table, w: &mut Writer) -> String {
     let cols = t.rows.iter().map(|r| r.len()).max().unwrap_or(0).max(1);
     let mut cell = |c: &TableCell| {
         // Flatten containers before deciding how to escape a cell. Without a to-do the
@@ -2071,15 +2081,21 @@ fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<St
         }
         let plain = if nested { &[][..] } else { &c.blocks[..] };
         let blocks = || plain.iter().chain(flat.iter().copied());
-        let s = if blocks().any(|b| matches!(b.kind, BlockKind::Todo { .. })) {
-            // A cell with a to-do: a block a line, `<br>` between, a to-do's marked `[ ]` / `[x]`, an
-            // empty line an empty paragraph; each line written alone, as it is read back (a block's
-            // own line breaks start blocks then: Loss::LineBreaks).
+        let assets = blocks().any(|b| matches!(b.kind, BlockKind::Todo { .. } | BlockKind::Image { .. } | BlockKind::File(_)));
+        let s = if assets {
+            // A cell with a to-do or an attachment: a block a line, `<br>` between, a to-do's marked
+            // `[ ]` / `[x]`, a picture as a picture line, a file as its link, an empty line an empty
+            // paragraph; each line written alone, as it is read back.
             let mut lines = vec![];
             for b in blocks() {
+                match &b.kind {
+                    BlockKind::Image { .. } => { lines.push(w.image_block(b, true)); continue }
+                    BlockKind::File(f) => { lines.push(w.file_block(f)); continue }
+                    _ => {}
+                }
                 let mut at = 0;
                 for (n, line) in b.text.text.split('\n').enumerate() {
-                    let s = inline(&b.text.slice(at..at + line.len()), files);
+                    let s = inline(&b.text.slice(at..at + line.len()), &mut |k| w.object_link(k));
                     at += line.len() + 1;
                     lines.push(match b.kind {
                         BlockKind::Todo { done } if n == 0 => format!("{}{}{s}", if done { "[x]" } else { "[ ]" }, if s.is_empty() { "" } else { " " }),
@@ -2091,14 +2107,14 @@ fn table(t: &Table, file: bool, files: &mut impl FnMut(&InlineKind) -> Option<St
         } else {
             // Its paragraphs are lines of one (`<br>` between), as read back: written as one, escaped alike.
             let mut text = RichText::default();
-            for (i, b) in blocks().filter(|b| nested || !inline(&b.text, files).is_empty()).enumerate() {
+            for (i, b) in blocks().filter(|b| nested || !inline(&b.text, &mut |k| w.object_link(k)).is_empty()).enumerate() {
                 if i > 0 { text.push("\n", Marks::default()) }
                 text.append(&b.text);
             }
-            inline(&text, files).replace('|', "\\|")
+            inline(&text, &mut |k| w.object_link(k)).replace('|', "\\|")
         };
         // A reader drops the spaces around a cell's words: a file holds them (`&#32;`).
-        if file { hold_end(hold_lead(s, true)) } else { s }
+        if w.opts.file { hold_end(hold_lead(s, true)) } else { s }
     };
     let mut row = |r: &Vec<TableCell>| {
         let mut cells: Vec<String> = r.iter().map(&mut cell).collect();
@@ -2500,11 +2516,11 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
             BlockKind::Callout { .. } => add(Loss::Callout),
             BlockKind::Grid | BlockKind::Column { .. } => add(Loss::Grid),
             BlockKind::Table(t) => {
-                // (a cell with a to-do keeps its paragraphs and to-dos, a line each)
-                let todo = |c: &TableCell| c.blocks.iter().any(|b| matches!(b.kind, BlockKind::Todo { .. }));
+                // (a cell with a to-do or attachment keeps its lines, as blocks)
+                let split = |c: &TableCell| c.blocks.iter().any(|b| matches!(b.kind, BlockKind::Todo { .. } | BlockKind::Image { .. } | BlockKind::File(_)));
                 let rich = |c: &TableCell| c.colspan > 1 || c.rowspan > 1 || c.bg.is_some() || c.valign.is_some()
-                    || !todo(c) && c.blocks.iter().filter(|b| !b.text.text.trim().is_empty() || !matches!(b.kind, BlockKind::Text)).count() > 1
-                    || c.blocks.iter().any(|b| !matches!(b.kind, BlockKind::Text | BlockKind::Todo { .. }) || !b.children.is_empty());
+                    || !split(c) && c.blocks.iter().filter(|b| !b.text.text.trim().is_empty() || !matches!(b.kind, BlockKind::Text)).count() > 1
+                    || c.blocks.iter().any(|b| !matches!(b.kind, BlockKind::Text | BlockKind::Todo { .. } | BlockKind::Image { .. } | BlockKind::File(_)) || !b.children.is_empty());
                 if t.header_rows != 1 || t.header_col || t.rows.iter().flatten().any(rich) { add(Loss::Table); }
                 for c in t.rows.iter().flatten() { lost_in(&c.blocks, true, out); }
             }
@@ -3989,11 +4005,13 @@ mod tests {
     fn exports_tables() {
         let cell = |s: &str| TableCell { blocks: vec![Block::text(s)], ..TableCell::empty() };
         let t = Table { col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]], nowrap: vec![] };
-        assert_eq!(table(&t, false, &mut |_| None), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
+        let opts = Options::default();
+        let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
+        assert_eq!(table(&t, &mut w), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // 表注写在表格上一行,与表格隔一个空行;公式仍是 $…$ 源码。
         let mut captioned = t.clone();
         captioned.caption = Some("材料 $x^2$".into());
-        assert_eq!(table(&captioned, false, &mut |_| None), "材料 $x^2$\n\n| a | b\\|c |\n| --- | --- |\n| 1 |  |");
+        assert_eq!(table(&captioned, &mut w), "材料 $x^2$\n\n| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // Column alignment reads back from the delimiter row.
         let src = "| a | b | c |\n| :--- | :---: | ---: |\n| 1 | 2 | 3 |";
         let doc = parse_file(src, "t", None);

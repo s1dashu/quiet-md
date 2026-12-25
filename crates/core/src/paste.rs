@@ -2066,18 +2066,12 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             }
             continue;
         }
-        if let Some((t, n)) = pipe_table(&lines[i..]) {
+        if let Some((t, n)) = pipe_table(&lines[i..], off) {
             out.push(t);
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width, share, side)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None, None) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body).map(|(a, s, w)| (a, s, w, None, None))) {
-            let caption = (off.alt && !alt.is_empty()).then_some(alt);
-            let mut b = Block::new(
-                BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None, share },
-                RichText::default(),
-            );
-            b.align = side.unwrap_or(crate::model::Align::Center);
+        if let Some(b) = image_block(body, off) {
             out.push(b);
             i += 1;
             continue;
@@ -2269,6 +2263,20 @@ fn html_image_line(s: &str) -> Option<(String, String, Option<f32>, Option<f32>,
     (!src.is_empty()).then(|| (attr(img, "alt").unwrap_or_default().trim().to_string(), src, width_px(img), width_share(img), side))
 }
 
+/// A picture filling a whole line, when reading a Markdown file: its block.
+fn image_block(s: &str, off: Off) -> Option<Block> {
+    if !off.file { return None; }
+    let (alt, src, width, share, side) = image_line(s).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None, None) })
+        .or_else(|| html_image_line(s)).or_else(|| ref_image_line(s).map(|(a, s, w)| (a, s, w, None, None)))?;
+    let caption = (off.alt && !alt.is_empty()).then_some(alt);
+    let mut b = Block::new(
+        BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None, share },
+        RichText::default(),
+    );
+    b.align = side.unwrap_or(crate::model::Align::Center);
+    Some(b)
+}
+
 /// `width="50%"` (as our own Markdown writes a picture set to 50%): its share of the column.
 fn width_share(n: &Handle) -> Option<f32> {
     let v = attr(n, "width")?;
@@ -2375,7 +2383,7 @@ fn table_cells(line: &str, delim: char) -> Vec<String> {
 }
 
 /// GFM pipe table at the start of `lines`: (table, lines used).
-pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
+pub(crate) fn pipe_table(lines: &[&str], off: Off) -> Option<(Block, usize)> {
     let head = lines.first()?;
     let sep = lines.get(1)?;
     // The table splits on the pipe its separator row is drawn with: an ASCII table keeps a
@@ -2419,7 +2427,7 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
         .map(|r| {
             (0..ncols)
                 .map(|c| {
-                    let mut blocks = cell_blocks(r.get(c).map_or("", String::as_str));
+                    let mut blocks = cell_blocks(r.get(c).map_or("", String::as_str), off);
                     for b in &mut blocks { b.align = aligns[c]; }
                     TableCell { blocks, ..TableCell::empty() }
                 })
@@ -2434,7 +2442,7 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
 
 /// A pipe table's cell as blocks: one paragraph, its `<br>`s line breaks; but with a line that
 /// starts `[ ]` / `[x]`, a block a line, those to-dos (as the Markdown writer puts a cell's to-dos).
-fn cell_blocks(raw: &str) -> Vec<Block> {
+fn cell_blocks(raw: &str, off: Off) -> Vec<Block> {
     // Its lines: split at the `<br>`s md_inline reads as line breaks (not escaped, not in code).
     let mut lines = vec![];
     let (mut start, mut i) = (0, 0);
@@ -2459,10 +2467,13 @@ fn cell_blocks(raw: &str) -> Vec<Block> {
         let (done, rest) = match l.get(..3)? { "[ ]" => (false, &l[3..]), "[x]" | "[X]" => (true, &l[3..]), _ => return None };
         (rest.is_empty() || rest.starts_with(' ')).then(|| (done, rest.strip_prefix(' ').unwrap_or(rest)))
     }
-    if !lines.iter().any(|l| todo(l).is_some()) { return vec![Block::new(BlockKind::Text, md_inline(raw))] }
-    lines.into_iter().map(|l| match todo(l) {
-        Some((done, rest)) => Block::new(BlockKind::Todo { done }, md_inline(rest)),
-        None => Block::new(BlockKind::Text, md_inline(l)),
+    if !lines.iter().any(|l| todo(l).is_some() || image_block(l, off).is_some()) { return vec![Block::new(BlockKind::Text, md_inline(raw))] }
+    lines.into_iter().map(|l| {
+        if let Some(b) = image_block(l, off) { return b }
+        match todo(l) {
+            Some((done, rest)) => Block::new(BlockKind::Todo { done }, md_inline(rest)),
+            None => Block::new(BlockKind::Text, md_inline(l)),
+        }
     }).collect()
 }
 
