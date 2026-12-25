@@ -76,6 +76,10 @@ pub fn link_at(t: &RichText, offset: usize) -> Option<(Range<usize>, String)> {
     cur.filter(|(r, _)| r.contains(&offset))
 }
 
+fn link_at_caret(t: &RichText, offset: usize) -> Option<(Range<usize>, String)> {
+    link_at(t, offset).or_else(|| link_at(t, offset.checked_sub(1)?))
+}
+
 type LinkRef = (BlockId, Range<usize>);
 
 /// What `link_ui.click` holds for a pressed `#标签` (no URL starts so).
@@ -157,7 +161,7 @@ impl Editor {
     }
 
     /// ⌘K / the toolbar / slash 链接: a selection asks for a URL only; a
-    /// caret inside a link edits it; elsewhere a new link is inserted.
+    /// caret inside or at the end of a link edits it; elsewhere a new link is inserted.
     pub fn link_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (s, e) = self.core.ordered();
         if s.block == TITLE || self.core.is_code(s.block) {
@@ -165,7 +169,7 @@ impl Editor {
         }
         self.core.clear_block_sel();
         if s == e {
-            let r = self.core.text_of(s.block).and_then(|t| link_at(t, s.offset)).map(|(r, _)| r);
+            let r = self.core.text_of(s.block).and_then(|t| link_at_caret(t, s.offset)).map(|(r, _)| r);
             return match r {
                 Some(r) => self.open_link_panel(s.block, r, false, window, cx),
                 None => self.open_link_panel(s.block, s.offset..s.offset, false, window, cx),
@@ -766,7 +770,7 @@ use crate::input::TextField;
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_url, is_link_input, link_at, normalize, openable};
+    use super::{contains_url, is_link_input, link_at, link_at_caret, normalize, openable};
     use crate::model::{Marks, RichText};
 
     #[test]
@@ -815,5 +819,19 @@ mod tests {
         assert_eq!(link_at(&t, 5), Some((2..6, "u".into())));
         assert_eq!(link_at(&t, 1), None);
         assert_eq!(link_at(&t, 6), None);
+    }
+
+    #[test]
+    fn link_at_caret_includes_trailing_edge() {
+        let mut t = RichText::default();
+        t.push("链接", Marks { link: Some("u".into()), ..Default::default() });
+        t.push("正文", Marks::default());
+        t.push("a", Marks { link: Some("v".into()), ..Default::default() });
+        t.push("b", Marks { link: Some("w".into()), ..Default::default() });
+        assert_eq!(link_at_caret(&t, 0), Some((0..6, "u".into())));
+        assert_eq!(link_at_caret(&t, 6), Some((0..6, "u".into())));
+        assert_eq!(link_at_caret(&t, 9), None);
+        assert_eq!(link_at_caret(&t, 13), Some((13..14, "w".into())));
+        assert_eq!(link_at_caret(&t, t.len()), Some((13..14, "w".into())));
     }
 }
