@@ -20,7 +20,7 @@ use super::*;
 use crate::board::action::BoardAction;
 use crate::l10n::tr;
 use crate::design::toolbar::TOOLBAR_H;
-use crate::design::{self, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover, Segment, Segmented};
+use crate::design::{self, Button, ButtonSize, MenuItem, MenuLabel, MenuSeparator, Popover};
 use crate::board::app_state::{BoxSelectionMode, InputDevice};
 use std::cell::Cell;
 
@@ -124,10 +124,12 @@ fn preferences(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement 
     let run = |act: BoardAction| cx.listener(move |me: &mut BoardView, _: &ClickEvent, window, cx| me.run(act.clone(), window, cx));
     let back = { let board = cx.entity().downgrade(); move |_: &mut Window, cx: &mut App| { let _ = board.update(cx, |_, cx| set_pop(Some(Pop::MainMenu), cx)); } };
     let radio = |id: &'static str, label: &'static str, choices: [(&'static str, BoardAction, bool); 2]| {
-        let mut seg = Segmented::new(id);
-        for (i, (l, act, on)) in choices.into_iter().enumerate() { seg = seg.child(Segment::new((id, i), l).selected(on).on_click(run(act))); }
-        div().id(id).relative().children(crate::devtools::anchor_probe(id)).h(px(design::menu::ROW_H)).px(px(design::geo().menu_row_px)).flex().items_center().justify_between().gap(px(design::geo().menu_gap))
-            .child(div().text_color(design::color::foreground()).child(label)).child(seg)
+        let board = cx.entity().downgrade();
+        MenuItem::new(id).label(label).children(crate::devtools::anchor_probe(id)).choices(choices.map(|(l, act, on)| {
+            let board = board.clone();
+            let pick: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| { let _ = board.update(cx, |me, cx| me.run(act.clone(), window, cx)); });
+            (SharedString::from(l), on, pick)
+        }))
     };
     let check = |id: &'static str, label: &'static str, k: Option<&str>, on: bool, act: BoardAction| {
         MenuItem::new(id).label(label).checked(on).when_some(k.map(shortcut), |d, k| d.shortcut(k)).on_click(run(act))
@@ -138,10 +140,12 @@ fn preferences(me: &BoardView, cx: &mut Context<BoardView>) -> impl IntoElement 
         // the board's skin (`board::skin`)
         .child({ let s = crate::board::skin::Skin::current(); use crate::board::skin::Skin;
             radio("board-pref-skin", tr("界面风格", "Interface"), [("Excalidraw", BoardAction::Skin(Skin::Excalidraw), s == Skin::Excalidraw), (tr("飞书", "Feishu"), BoardAction::Skin(Skin::Feishu), s == Skin::Feishu)]) })
+        .child(MenuSeparator::new())
         .child(radio("board-pref-box", tr("框选", "Select on"), [(tr("包围", "Wrap"), BoardAction::BoxSelection(BoxSelectionMode::Contain), a.box_selection_mode == BoxSelectionMode::Contain),
             (tr("相交", "Overlap"), BoardAction::BoxSelection(BoxSelectionMode::Overlap), a.box_selection_mode == BoxSelectionMode::Overlap)]))
         .child(radio("board-pref-input", tr("输入设备", "Input"), [(tr("触控板", "Trackpad"), BoardAction::InputDevice(InputDevice::Trackpad), device == InputDevice::Trackpad),
             (tr("鼠标", "Mouse"), BoardAction::InputDevice(InputDevice::Mouse), device == InputDevice::Mouse)]))
+        .child(MenuSeparator::new())
         .child(check("board-pref-lock", tr("工具锁", "Tool lock"), Some("Q"), a.active_tool.locked, BoardAction::ToggleToolLock))
         .child(check("board-pref-snap", tr("吸附至对象", "Snap to objects"), Some("Alt+S"), a.objects_snap_mode_enabled, BoardAction::ToggleSnap))
         .child(check("board-pref-grid", tr("切换网格显示", "Toggle grid"), Some("CtrlOrCmd+'"), a.grid_mode_enabled, BoardAction::ToggleGrid))

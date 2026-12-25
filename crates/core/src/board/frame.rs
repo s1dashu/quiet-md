@@ -419,7 +419,7 @@ pub const DEFAULT_FRAME_NAME: &str = "Frame";
 pub const DEFAULT_AI_FRAME_NAME: &str = "AI Frame";
 
 /// `getDefaultFrameName`.
-pub fn get_default_frame_name(frame: &Element) -> &'static str { if frame.is_frame() { DEFAULT_FRAME_NAME } else { DEFAULT_AI_FRAME_NAME } }
+pub fn get_default_frame_name(frame: &Element) -> &'static str { if frame.is_frame() { super::look::frame_name().unwrap_or(DEFAULT_FRAME_NAME) } else { DEFAULT_AI_FRAME_NAME } }
 
 /// `getFrameLikeTitle`.
 pub fn get_frame_like_title(frame: &Element) -> &str { frame.frame_name().unwrap_or_else(|| get_default_frame_name(frame)) }

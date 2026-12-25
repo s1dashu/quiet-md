@@ -433,6 +433,8 @@ pub struct Geo {
     pub seg_h: f32,
     pub seg_pad: f32,
     pub seg_r: f32,
+    /// The small one (`Segmented::small`, a menu row's switch): 26 tall in a 32 row, 3 clear above and below.
+    pub seg_sm_h: f32,
     /// The grid: head, the two short row heights, cell padding, a table-in-a-page's corners.
     pub table_head: f32,
     pub row_short: f32,
@@ -480,7 +482,7 @@ pub const G: Geo = Geo {
     badge_h: 20., badge_r: radius::PILL, badge_px: 8.,
     checkbox: 16., checkbox_r: 4., switch_w: 32., switch_h: 18.4, thumb: 16.,
     tool_h: 28., tool_r: R - 2.,
-    seg_h: 36., seg_pad: 3., seg_r: R,
+    seg_h: 36., seg_pad: 3., seg_r: R, seg_sm_h: 26.,
     table_head: 40., row_short: 36., row_medium: 44., cell_px: 8., frame_r: R + 4., card_r: R + 4., item_px: 16., item_py: 14.,
     toast_r: R + 8., toast_px: 16., toast_py: 16., tip_r: R - 2., tip_px: 12., tip_py: 6.,
     add_row_h: 36., footer_h: 40., group_h: 36.,
@@ -492,7 +494,7 @@ pub const fn touch() -> bool { cfg!(mobile) }
 /// `G` for touch: controls, fields, menu rows and tools 44pt tall, text 17pt.
 pub const T: Geo = Geo {
     text: 17., text_xs: 13.,
-    button_h: 44., button_sm_h: 44., field_h: 44., field_sm_h: 40., menu_row_h: 44., tool_h: 44., seg_h: 40.,
+    button_h: 44., button_sm_h: 44., field_h: 44., field_sm_h: 40., menu_row_h: 44., tool_h: 44., seg_h: 40., seg_sm_h: 36.,
     ..G
 };
 

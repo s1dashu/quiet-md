@@ -156,7 +156,7 @@ fn touch_draw(me: &mut BoardView, ev: &TouchDragEvent, window: &mut Window, cx: 
     match ev.phase {
         TouchPhase::Started => {
             if me.gesture.is_some() || me.multi.is_some() || me.text.is_some() || me.frame_name.is_some() || view_grabs(me)
-                || super::chrome::pop(cx).is_some() || me.menu.is_some() || me.help_open() { return; }
+                || super::chrome::pop(cx).is_some_and(|p| !super::skin::feishu::is_fold_pop(Some(p))) || me.menu.is_some() || me.help_open() { return; }
             if !matches!(me.app.active_tool.ty, ToolType::FreeDraw | ToolType::Autoshape | ToolType::Eraser
                 | ToolType::Rectangle | ToolType::Diamond | ToolType::Ellipse | ToolType::Frame | ToolType::MagicFrame
                 | ToolType::StickyNote | ToolType::Embeddable | ToolType::Arrow | ToolType::Line) { return; }

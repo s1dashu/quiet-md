@@ -265,7 +265,7 @@ const MAGIC_FRAME_STROKE_COLOR_DARK: &str = "#1d8264";
 
 /// `getFrameLikeTitle`.
 pub fn get_frame_like_title(e: &Element) -> String {
-    e.frame_name().map(str::to_owned).unwrap_or_else(|| if e.is_magic_frame() { DEFAULT_AI_FRAME_NAME.into() } else { DEFAULT_FRAME_NAME.into() })
+    e.frame_name().map(str::to_owned).unwrap_or_else(|| if e.is_magic_frame() { DEFAULT_AI_FRAME_NAME.into() } else { super::look::frame_name().unwrap_or(DEFAULT_FRAME_NAME).into() })
 }
 
 /// A frame's name label as upstream exports it (`addFrameLabelsAsTextElements`

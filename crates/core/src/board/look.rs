@@ -30,3 +30,11 @@ pub fn set_sticky_look(l: StickyLook) {
     if *s != l { *s = l; bump(); }
 }
 pub fn sticky_look() -> StickyLook { *STICKY.lock().unwrap() }
+
+/// The name an unnamed frame shows (upstream's "Frame"); the host's own word, never saved.
+static FRAME_NAME: Mutex<Option<&'static str>> = Mutex::new(None);
+pub fn set_frame_name(name: Option<&'static str>) {
+    let mut f = FRAME_NAME.lock().unwrap();
+    if *f != name { *f = name; bump(); }
+}
+pub fn frame_name() -> Option<&'static str> { *FRAME_NAME.lock().unwrap() }

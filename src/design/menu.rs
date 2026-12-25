@@ -750,6 +750,9 @@ fn lit_fill(id: ElementId, selected: bool, open: bool, sub: bool, off: bool, fil
     }).absolute().inset_0()
 }
 
+/// One value of a `MenuItem::choices` row: its label, whether it is the current one, and what picking it does.
+pub type Choice = (SharedString, bool, Rc<dyn Fn(&mut Window, &mut App)>);
+
 /// A menu row (`DropdownMenuItem`: px-2 py-1.5, gap-2, `rounded-sm`; lit, `accent` under
 /// `accent-foreground`): an optional glyph in the text's colour, the label, then whatever the caller
 /// adds, then the trailing mark (a shortcut, a check, a submenu's chevron). Disabled, the whole row
@@ -766,6 +769,7 @@ pub struct MenuItem {
     shortcut: Option<SharedString>,
     checked: Option<bool>,
     switch: Option<bool>,
+    choices: Vec<Choice>,
     submenu: bool,
     inset: bool,
     selected: bool,
@@ -781,7 +785,7 @@ impl ParentElement for MenuItem {
 
 impl MenuItem {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        MenuItem { base: div().id(id), icon: None, editor_icon: false, leading: None, label: None, description: None, extra: vec![], shortcut: None, checked: None, switch: None,
+        MenuItem { base: div().id(id), icon: None, editor_icon: false, leading: None, label: None, description: None, extra: vec![], shortcut: None, checked: None, switch: None, choices: vec![],
             submenu: false, inset: false, selected: false, open: false, destructive: false, disabled: false, opens: None }
     }
     pub fn label(mut self, s: impl Into<SharedString>) -> Self { self.label = Some(s.into()); self }
@@ -801,6 +805,13 @@ impl MenuItem {
     /// keeps its menu open (Radix's CheckboxItem with `onSelect` prevented): its click toggles and
     /// nothing else, so callers must not close the menu from it; Esc and a click outside still do.
     pub fn switch(mut self, on: bool) -> Self { self.switch = Some(on); self }
+    /// A setting with a few named values: a small `Segmented` at the end, one segment per
+    /// `(label, picked, pick)`. With the keyboard on the row, ← → pick the one before or after.
+    /// The menu stays open, as for `switch`.
+    pub fn choices(mut self, choices: impl IntoIterator<Item = (SharedString, bool, Rc<dyn Fn(&mut Window, &mut App)>)>) -> Self {
+        self.choices = choices.into_iter().collect();
+        self
+    }
     /// Opens a submenu: a chevron at the end.
     pub fn submenu(mut self, on: bool) -> Self { self.submenu = on; self }
     /// Keeps a glyph's room before the label though there is none (`data-inset`).
@@ -835,7 +846,24 @@ impl RenderOnce for MenuItem {
         let caption = if lit && !danger { fg } else { color::muted_foreground() };
         let fill = if danger { color::destructive_soft() } else { color::accent() };
         let two_lines = self.description.is_some();
-        let MenuItem { base, icon: ic, editor_icon, leading, label: lab, description, extra, shortcut, checked, switch, submenu, inset, .. } = self;
+        let MenuItem { base, icon: ic, editor_icon, leading, label: lab, description, extra, shortcut, checked, switch, choices, submenu, inset, .. } = self;
+        // ← → on a choices row: the neighbour of the picked one
+        let base = if choices.is_empty() { base } else {
+            let picks: Vec<(bool, Rc<dyn Fn(&mut Window, &mut App)>)> = choices.iter().map(|(_, on, f)| (*on, f.clone())).collect();
+            base.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                let step: isize = match ev.keystroke.key.as_str() { "left" => -1, "right" => 1, _ => return };
+                let at = picks.iter().position(|(on, _)| *on).unwrap_or(0) as isize;
+                let to = (at + step).clamp(0, picks.len() as isize - 1) as usize;
+                if to as isize != at { (picks[to].1)(window, cx); }
+                cx.stop_propagation();
+            })
+        };
+        let seg = (!choices.is_empty()).then(|| {
+            let sid = id.clone().unwrap_or_else(|| "menu-choices".into());
+            super::Segmented::new((sid.clone(), "choices")).small().flex_none().children(choices.into_iter().enumerate().map(|(i, (l, on, f))| {
+                super::Segment::new(ElementId::NamedChild(std::sync::Arc::new(sid.clone()), SharedString::from(format!("{i}"))), l).selected(on).on_click(move |_, window, cx| f(window, cx))
+            }))
+        });
         let key = id.clone();
         let probe = lab.clone().and_then(crate::devtools::row_probe);
         under(base, |d| {
@@ -861,6 +889,7 @@ impl RenderOnce for MenuItem {
                 .when_some(checked, |d, on| d.child(div().flex_none().w(px(16.)).flex().justify_center().when(on, |d| d.child(icon("check", 16., fg)))))
                 .when(submenu, |d| d.child(icon("chevron-right", 16., fg)))
                 .when_some(switch, |d, on| d.child(super::Switch::new(key.unwrap_or_else(|| "menu-switch".into()), on)))
+                .children(seg)
                 // `data-disabled:pointer-events-none`: a sheet over it takes the pointer, so its click never fires;
                 // the wheel goes through to the menu, which scrolls under it as under any row (#803)
                 .when(off, |d| d.child(div().absolute().inset_0().block_mouse_except_scroll()))

@@ -121,11 +121,14 @@ fn track_h(nominal: f32, thumb: f32, s: f32) -> f32 {
 /// (Base UI's `Tabs`, `focus::Roving`): ← → move the focus, ↩ / space pick (`activateOnFocus` is
 /// off). Its id must be unique among its siblings.
 #[derive(IntoElement)]
-pub struct Segmented { base: Div, id: ElementId, line: bool }
+pub struct Segmented { base: Div, id: ElementId, line: bool, small: bool }
 impl Styled for Segmented { fn style(&mut self) -> &mut StyleRefinement { self.base.style() } }
 impl ParentElement for Segmented { fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) { self.base.extend(elements) } }
 impl Segmented {
-    pub fn new(id: impl Into<ElementId>) -> Self { Segmented { base: div(), id: id.into(), line: false } }
+    pub fn new(id: impl Into<ElementId>) -> Self { Segmented { base: div(), id: id.into(), line: false, small: false } }
+    /// The small size (shadcn has none for Tabs; its `sm` steps, as `ToggleGroup size="sm"`): `seg_sm_h`
+    /// tall, 2pt in, text-xs, corners a step smaller. Fits a 32pt menu row (`MenuItem::choices`).
+    pub fn small(mut self) -> Self { self.small = true; self }
     /// `variant="line"`: no track; the picked segment underlined in `foreground`, gap-1.
     pub fn line(mut self) -> Self { self.line = true; self }
     /// A track of `opts` with `picked` raised, each segment `(id, i)`.
@@ -140,29 +143,36 @@ impl RenderOnce for Segmented {
         let g = geo();
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.flex_none().h(px(g.seg_h)).p(px(g.seg_pad)).flex().items_center()
-            .when(!self.line, |d| d.rounded(px(g.seg_r)).bg(color::muted())).when(self.line, |d| d.gap(px(4.)));
+        let (h, pad, r) = if self.small { (g.seg_sm_h, SM_PAD, g.seg_r - 2.) } else { (g.seg_h, g.seg_pad, g.seg_r) };
+        let mut d = d.flex_none().h(px(h)).p(px(pad)).flex().items_center()
+            .when(!self.line, |d| d.rounded(px(r)).bg(color::muted())).when(self.line, |d| d.gap(px(4.)));
         d.style().refine(&caller);
         let d = super::focus::Roving::new(self.id, d).across().into_any_element();
-        if self.line { Line(d).into_any_element() } else { d }
+        if self.line || self.small { Line(d, self.line, self.small).into_any_element() } else { d }
     }
 }
+
+/// A small track's inner padding.
+const SM_PAD: f32 = 2.;
 
 thread_local! {
     /// A `line` track being laid out: its segments draw the underline.
     static LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A small track being laid out: its segments are small too.
+    static SMALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-/// A `line` track's content: the segments inside know.
-struct Line(AnyElement);
+/// A `line` or small track's content: the segments inside know.
+struct Line(AnyElement, bool, bool);
 impl Element for Line {
     type RequestLayoutState = ();
     type PrepaintState = ();
     fn id(&self) -> Option<ElementId> { None }
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let was = LINE.with(|l| l.replace(true));
+        let was = (LINE.with(|l| l.replace(self.1)), SMALL.with(|l| l.replace(self.2)));
         let l = self.0.request_layout(window, cx);
-        LINE.with(|l| l.set(was));
+        LINE.with(|l| l.set(was.0));
+        SMALL.with(|l| l.set(was.1));
         (l, ())
     }
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) { self.0.prepaint(window, cx); }
@@ -191,7 +201,8 @@ impl Segment {
 }
 impl RenderOnce for Segment {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (g, on, t, ic, off, dark, line) = (geo(), self.selected, self.label, self.icon, self.disabled, crate::theme::dark(), LINE.with(|l| l.get()));
+        let (g, on, t, ic, off, dark, line, small) = (geo(), self.selected, self.label, self.icon, self.disabled, crate::theme::dark(), LINE.with(|l| l.get()), SMALL.with(|l| l.get()));
+        let (h, r, text) = if small { (g.seg_sm_h - 2. * SM_PAD - 1., g.button_r - 2., g.text_xs) } else { (g.seg_h - 2. * g.seg_pad - 1., g.button_r, g.text) };
         let fg = if on { color::foreground() } else if dark { color::muted_foreground() } else { super::alpha(color::foreground(), 0.6) };
         let pick = self.pick;
         // GPUI Kit's tab takes the click (`focus::Kind`); a disabled segment keeps the caller's
@@ -200,14 +211,14 @@ impl RenderOnce for Segment {
         // `has-data-[icon=inline-start]:pl-1.5`
         let pl = if ic.is_some() && !t.is_empty() { 6. } else { 8. };
         under(base, |d| {
-            let d = d.flex_1().h(px(g.seg_h - 2. * g.seg_pad - 1.)).pl(px(pl)).pr(px(8.)).flex().items_center().justify_center().gap(px(6.)).rounded(px(g.button_r)).border_1().border_color(gpui::transparent_black())
-                .whitespace_nowrap().text_size(px(g.text)).text_color(fg).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_control())
+            let d = d.flex_1().h(px(h)).pl(px(pl)).pr(px(8.)).flex().items_center().justify_center().gap(px(6.)).rounded(px(r)).border_1().border_color(gpui::transparent_black())
+                .whitespace_nowrap().text_size(px(text)).text_color(fg).when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_control())
                 .when_some(ic, |d, n| d.child(icon(&n, 16., fg))).when(!t.is_empty(), |d| d.child(label(t)));
             let d = if !on { d.when(!off, |d| d.hover(|s| s.text_color(color::foreground()))) }
                 else if line { d.relative().child(div().absolute().left_0().right_0().bottom(px(-5.)).h(px(2.)).bg(color::foreground())) }
-                else if dark { d.bg(super::alpha(color::input(), 0.3)).border_color(color::input()) } else { d.bg(color::background()).shadow(shadow::sm()) };
+                else if dark { d.bg(super::alpha(color::input(), 0.3)).border_color(color::input()) } else { d.bg(color::background()).shadow(if small { shadow::xs() } else { shadow::sm() }) };
             // after the picked border, so the keyboard's `ring` border wins
-            super::focus::member_kit(d, g.button_r, true, on, off, pick, kit, window, cx)
+            super::focus::member_kit(d, r, true, on, off, pick, kit, window, cx)
         })
     }
 }

@@ -97,6 +97,9 @@ pub struct BoardView {
     pub files: BTreeMap<String, FileData>,
     /// Tool, selection, viewport, defaults for new elements.
     pub app: AppState,
+    /// The skin `app`'s style for new elements is from: when it isn't the current one (switched
+    /// here or on another board), `sync_skin` moves it over before the board next draws.
+    skin: skin::Skin,
     /// The block's height in the page (kept as it came).
     pub height: f32,
     pub(crate) store: Store,
@@ -274,7 +277,7 @@ impl BoardView {
             None => (bd.elements, bd.files, History::new()),
         };
         let mut v = BoardView {
-            scene: Scene::new(elements), files, app, height: bd.height, store: Store::new(), history,
+            scene: Scene::new(elements), files, app, skin: skin::Skin::current(), height: bd.height, store: Store::new(), history,
             m: render::measure(window), painter: Rc::new(RefCell::new({ let mut p = render::Painter::default(); p.screen_frame_names = true; p })), focus: cx.focus_handle().tab_stop(true), bounds: Rc::default(), gesture: None, touch_drawing: false, space: false, nudged: false, fitted: false,
             linear: None, multi: None, suggested: None, snap_lines: vec![], origin_snap_offset: None, text: None, text_tool_hover: None, frame_name: None, frame_labels: vec![], font_cache: None, font_previewing: false, refocus: false, hover_cursor: CursorStyle::Arrow, pointer: point(px(0.), px(0.)),
             menu: None, help: false, copied_styles: vec![], flowchart: FlowChartCreator::default(), navigator: FlowChartNavigator::default(),
@@ -503,6 +506,16 @@ impl BoardView {
         self.linear = l;
     }
 
+    /// The skin is one setting for every board (`Skin::current`): this board's style for new
+    /// elements follows it, each skin keeping its own last used (`Skin::adopt`).
+    pub(crate) fn sync_skin(&mut self) {
+        let now = skin::Skin::current();
+        if self.skin == now { return; }
+        now.adopt(&mut self.app, Some(self.skin));
+        self.skin = now;
+        self.flowchart.clear();
+    }
+
     pub(crate) fn clear_selection(&mut self) {
         self.app.selected_element_ids.clear();
         self.app.selected_group_ids.clear();
@@ -629,6 +642,7 @@ impl BoardView {
 
 impl Render for BoardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_skin();
         text_editor::restyle(self, window, cx);
         tools::laser::tick(self, window, cx);
         find::follow_scene(self);

@@ -47,9 +47,9 @@ pub fn run(me: &mut BoardView, a: BoardAction, window: &mut Window, cx: &mut Con
         BoardAction::ShowHelp => { me.help = !me.help; cx.notify(); return; }
         BoardAction::Skin(s) => {
             if let Err(e) = s.set_current() { cx.emit(super::BoardEvent::Toast(crate::design::ToastTone::Error, format!("{}: {e}", crate::l10n::tr("设置保存失败", "Saving settings failed")))); }
-            s.seed(&mut me.app);
-            me.flowchart.clear();
-            cx.notify();
+            me.sync_skin();
+            // the other boards (tabs, windows) take it as they next draw
+            cx.refresh_windows();
             return;
         }
         BoardAction::Link => { me.finish_pending(window, cx); return super::links::edit(me, window, cx); }

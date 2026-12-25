@@ -135,9 +135,69 @@ const MORE: [Tool; 4] = [Tool::Hand, Tool::Eraser, Tool::Lasso, Tool::Laser];
 
 fn shape_key(t: Tool) -> Option<&'static str> { match t { Tool::Rectangle => Some("R"), Tool::Ellipse => Some("O"), Tool::Diamond => Some("D"), Tool::Text => Some("T"), Tool::StickyNote => Some("N"), Tool::FreeDraw => Some("P"), Tool::Arrow => Some("A"), Tool::Line => Some("L"), _ => None } }
 
+/// A fold-out row's last choice: a tool, and for an arrow its type.
+type Grab = (Tool, Option<ArrowType>);
+/// The links' choices, in the fold-out's order.
+fn links() -> [(Grab, &'static str, &'static str); 4] {
+    [((Tool::Arrow, Some(ArrowType::Elbow)), "excalidraw/arrow-elbow", tr("折线连接线", "Elbow connector")),
+     ((Tool::Arrow, Some(ArrowType::Sharp)), "excalidraw/arrow-sharp", tr("箭头", "Arrow")),
+     ((Tool::Arrow, Some(ArrowType::Round)), "excalidraw/arrow-round", tr("曲线", "Curve")),
+     ((Tool::Line, None), chrome::toolbar_icon(Tool::Line), chrome::toolbar_label(Tool::Line))]
+}
+fn link_icon(p: Grab) -> &'static str { links().into_iter().find(|(k, ..)| *k == p).map_or("excalidraw/arrow-elbow", |(_, i, _)| i) }
+
+thread_local! {
+    /// The shape and link 飞书's buttons show and a click takes: the last used (first: the rounded
+    /// rectangle, the elbow connector), every board.
+    static LAST: std::cell::Cell<(Tool, Grab)> = const { std::cell::Cell::new((Tool::Rectangle, (Tool::Arrow, Some(ArrowType::Elbow)))) };
+    /// Bumped by every hover in or out of a fold-out's button or panel: a pending open or close
+    /// that sees another number was overtaken.
+    static HOVER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The pointer resting this long on a fold-out's button opens it (measured: closed at 100 ms,
+/// open by 200), so a sweep down the column opens nothing.
+const OPEN_AFTER: u64 = 150;
+/// It closes this long after the pointer leaves both the button and the panel (measured: open
+/// at 150 ms, closed by 300), so the way across to the panel keeps it.
+const CLOSE_AFTER: u64 = 220;
+
+/// The column's fold-outs (not the selection bar's).
+pub(crate) fn is_fold_pop(p: Option<Pop>) -> bool { matches!(p, Some(Pop::FsShapes | Pop::FsLinks | Pop::FsMore)) }
+
+/// The pointer on (`on`) or off a fold-out's button or panel `p`: opens it after `OPEN_AFTER`,
+/// closes it after `CLOSE_AFTER` (unless the pointer comes back first).
+fn hover_fold(p: Pop, on: bool, cx: &mut Context<BoardView>) {
+    let n = HOVER.with(|h| { h.set(h.get() + 1); h.get() });
+    // already open and the pointer back on it: nothing to wait for
+    if on && pop(cx) == Some(p) { return; }
+    // off something that isn't open: nothing to close
+    if !on && pop(cx) != Some(p) { return; }
+    let wait = if on { OPEN_AFTER } else { CLOSE_AFTER };
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+        let _ = this.update(cx, |_, cx| {
+            if HOVER.with(|h| h.get()) != n { return; }
+            if on { if pop(cx).is_none() || is_fold_pop(pop(cx)) { set_pop(Some(p), cx) } }
+            else if pop(cx) == Some(p) { set_pop(None, cx) }
+        });
+    }).detach();
+}
+
+/// Picks `t` (an arrow's type first), as a fold-out's button or panel does.
+fn take(me: &mut BoardView, (t, at): Grab, window: &mut Window, cx: &mut Context<BoardView>) {
+    if let Some(a) = at { me.run(BoardAction::ArrowType(a), window, cx); }
+    me.set_tool(t, window, cx);
+}
+
 pub(crate) fn tools(me: &BoardView, cx: &mut Context<BoardView>) -> AnyElement {
     let tool = me.tool();
     let p = pop(cx);
+    // the last shape and link, whatever picked them (a button, its panel, a key)
+    let (mut shape, mut link) = LAST.with(|l| l.get());
+    if SHAPES.contains(&tool) { shape = tool; }
+    if tool == Tool::Arrow { link = (Tool::Arrow, Some(me.app.current_item_arrow_type)); } else if tool == Tool::Line { link = (Tool::Line, None); }
+    LAST.with(|l| l.set((shape, link)));
     let mut col = div().flex().flex_col().gap(px(TOOLBAR_GAP));
     for (i, r) in ROWS.iter().enumerate() {
         let t = match r {
@@ -147,48 +207,65 @@ pub(crate) fn tools(me: &BoardView, cx: &mut Context<BoardView>) -> AnyElement {
                     .ex_tip(chrome::toolbar_label(t), shape_key(t))
                     .on_click(cx.listener(move |me, _, window, cx| me.set_tool(t, window, cx)))
             }
-            Row::Shapes => fold(i, if SHAPES.contains(&tool) { chrome::toolbar_icon(tool) } else { "shape-square" }, SHAPES.contains(&tool), p == Some(Pop::FsShapes), tr("图形", "Shapes"), Pop::FsShapes, cx),
-            Row::Links => fold(i, "excalidraw/arrow-elbow", matches!(tool, Tool::Arrow | Tool::Line), p == Some(Pop::FsLinks), tr("连接线", "Connectors"), Pop::FsLinks, cx),
-            Row::More => fold(i, "ellipsis", MORE.contains(&tool), p == Some(Pop::FsMore), tr("更多", "More"), Pop::FsMore, cx),
+            Row::Shapes => fold(i, chrome::toolbar_icon(shape), SHAPES.contains(&tool), p, tr("图形", "Shapes"), Pop::FsShapes, Some((shape, None)), shape_key(shape), cx),
+            Row::Links => fold(i, link_icon(link), matches!(tool, Tool::Arrow | Tool::Line), p, tr("连接线", "Connectors"), Pop::FsLinks, Some(link), shape_key(link.0), cx),
+            // a set of different tools, none "last used": the click opens it too
+            Row::More => fold(i, "ellipsis", MORE.contains(&tool), p, tr("更多", "More"), Pop::FsMore, None, None, cx),
         };
         col = col.child(t);
     }
     let column = panel("board-fs-tools").p(px(TOOLBAR_PAD)).child(col);
     let row = |r: Row| ROWS.iter().position(|x| *x == r).unwrap_or(0);
+    let arrow = me.app.current_item_arrow_type;
     let out = match p {
-        Some(Pop::FsShapes) => Some(flyout("board-fs-shapes", row(Row::Shapes), SHAPES.iter().map(|&t| (t, chrome::toolbar_icon(t), chrome::toolbar_label(t), None)).collect(), tool, me.app.current_item_arrow_type, cx)),
-        Some(Pop::FsLinks) => Some(flyout("board-fs-links", row(Row::Links), vec![
-            (Tool::Arrow, "excalidraw/arrow-elbow", tr("折线连接线", "Elbow connector"), Some(ArrowType::Elbow)),
-            (Tool::Arrow, "excalidraw/arrow-sharp", tr("箭头", "Arrow"), Some(ArrowType::Sharp)),
-            (Tool::Arrow, "excalidraw/arrow-round", tr("曲线", "Curve"), Some(ArrowType::Round)),
-            (Tool::Line, chrome::toolbar_icon(Tool::Line), chrome::toolbar_label(Tool::Line), None)], tool, me.app.current_item_arrow_type, cx)),
-        Some(Pop::FsMore) => Some(flyout("board-fs-more", row(Row::More), MORE.iter().map(|&t| (t, chrome::toolbar_icon(t), chrome::toolbar_label(t), None)).collect(), tool, me.app.current_item_arrow_type, cx)),
+        Some(Pop::FsShapes) => Some(flyout("board-fs-shapes", Pop::FsShapes, row(Row::Shapes), SHAPES.iter().map(|&t| ((t, None), chrome::toolbar_icon(t), chrome::toolbar_label(t))).collect(), tool, arrow, cx)),
+        Some(Pop::FsLinks) => Some(flyout("board-fs-links", Pop::FsLinks, row(Row::Links), links().to_vec(), tool, arrow, cx)),
+        Some(Pop::FsMore) => Some(flyout("board-fs-more", Pop::FsMore, row(Row::More), MORE.iter().map(|&t| ((t, None), chrome::toolbar_icon(t), chrome::toolbar_label(t))).collect(), tool, arrow, cx)),
         _ => None,
     };
     div().absolute().left(px(cstyle::PADDING)).top(px(column_top())).child(column).children(out).into_any_element()
 }
 
-fn fold(i: usize, icon: &str, on: bool, open: bool, label: &str, p: Pop, cx: &mut Context<BoardView>) -> Toggle {
-    Toggle::tool(("board-fs-tool", i)).icon(icon.to_string()).pressed(on || open).when(!open, |d| d.ex_tip(label, None))
-        .on_click(cx.listener(move |_, _, _, cx| set_pop(if pop(cx) == Some(p) { None } else { Some(p) }, cx)))
+/// A fold-out's button: hovering opens its panel (`hover_fold`); a click takes `last` at once
+/// (飞书: the tool is on and the panel shows it picked), or with no `last` opens the panel. With
+/// a touch screen there is no hover: a tap takes the tool, a tap on the button whose tool is
+/// already on opens the panel.
+fn fold(i: usize, icon: &str, on: bool, p: Option<Pop>, label: &str, fp: Pop, last: Option<Grab>, key: Option<&'static str>, cx: &mut Context<BoardView>) -> Toggle {
+    let open = p == Some(fp);
+    Toggle::tool(("board-fs-tool", i)).icon(icon.to_string()).pressed(on || open).when(!open, |d| d.ex_tip(label, key))
+        .on_hover(cx.listener(move |_, h: &bool, _, cx| if !design::touch() { hover_fold(fp, *h, cx) }))
+        .on_click(cx.listener(move |me, _, window, cx| {
+            HOVER.with(|h| h.set(h.get() + 1));
+            match last {
+                Some(l) => {
+                    let was_on = me.tool() == l.0;
+                    take(me, l, window, cx);
+                    // the mouse: the panel shows with it (it goes as the pointer leaves); touch: on the second tap
+                    if !design::touch() || was_on { set_pop(Some(fp), cx) }
+                }
+                None => set_pop(if pop(cx) == Some(fp) { None } else { Some(fp) }, cx),
+            }
+        }))
 }
 
-/// A fold-out beside the column, level with its row: one toggle per choice (an arrow's choice
-/// also sets the arrow type first).
-fn flyout(id: &'static str, row: usize, items: Vec<(Tool, &'static str, &'static str, Option<ArrowType>)>, tool: Tool, arrow: ArrowType, cx: &mut Context<BoardView>) -> AnyElement {
+/// A fold-out beside the column, level with its row: one toggle per choice. Its own hover keeps
+/// it open; a pick takes the tool and closes it, a press anywhere else closes it (and goes on:
+/// a press on the canvas with the panel open still draws).
+fn flyout(id: &'static str, fp: Pop, row: usize, items: Vec<(Grab, &'static str, &'static str)>, tool: Tool, arrow: ArrowType, cx: &mut Context<BoardView>) -> AnyElement {
     let mut r = div().flex().gap(px(TOOLBAR_GAP));
-    for (i, (t, icon, label, at)) in items.into_iter().enumerate() {
+    for (i, ((t, at), icon, label)) in items.into_iter().enumerate() {
         let on = tool == t && at.is_none_or(|x| x == arrow);
         r = r.child(Toggle::tool((id, i)).icon(icon).pressed(on).ex_tip(label, if at.is_some_and(|a| a != ArrowType::Elbow) { None } else { shape_key(t) })
             .on_click(cx.listener(move |me, _, window, cx| {
-                if let Some(a) = at { me.run(BoardAction::ArrowType(a), window, cx); }
+                take(me, (t, at), window, cx);
                 set_pop(None, cx);
-                me.set_tool(t, window, cx);
             })));
     }
     let top = item_top(row) - column_top() - TOOLBAR_PAD;
     div().absolute().left(px(COL_W + design::menu::SIDE_OFFSET)).top(px(top))
-        .child(panel(id).p(px(TOOLBAR_PAD)).child(r).on_mouse_down_out(cx.listener(|_, _, _, cx| if matches!(pop(cx), Some(Pop::FsShapes | Pop::FsLinks | Pop::FsMore)) { set_pop(None, cx) })))
+        .child(panel(id).p(px(TOOLBAR_PAD)).child(r)
+            .on_hover(cx.listener(move |_, h: &bool, _, cx| if !design::touch() { hover_fold(fp, *h, cx) }))
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| if is_fold_pop(pop(cx)) { set_pop(None, cx) })))
         .into_any_element()
 }
 

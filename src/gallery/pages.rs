@@ -186,6 +186,7 @@ pub fn toggles(g: &mut Gallery, _w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("Switch", div().flex().gap(px(16.)).child(toggle(("sw", 0), cx, g.is(("sw", 0)), true)).child(toggle(("sw", 1), cx, g.is(("sw", 1)), true))))
         .child(item("Segmented（两段）", segs(g, ("seg", 0), &["A → Z", "Z → A"], cx).w(px(200.))))
         .child(item("Segmented（四段）", segs(g, ("seg", 1), &["低", "中等", "高", "超高"], cx).w(px(260.))))
+        .child(item("Segmented · small（菜单行里的，26 高）", segs(g, ("seg", 2), &["Excalidraw", "飞书"], cx).small()))
         .child(item("Segmented（图标）", Segmented::new("seg-ic")
             .child(Segment::new("seg-ic-0", "").icon("view-grid").selected(g.at(("seg-ic", 0)) == 0).on_click(tap(cx, |g, _, _| { g.pick.insert(("seg-ic", 0), 0); })))
             .child(Segment::new("seg-ic-1", "").icon("view-list").selected(g.at(("seg-ic", 0)) == 1).on_click(tap(cx, |g, _, _| { g.pick.insert(("seg-ic", 0), 1); })))))
@@ -303,6 +304,15 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         sort = sort.child(MenuItem::new(("s", i)).label(s).checked(g.at(("sortby", 0)) == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("sortby", 0), i); })));
     }
     let sort = sort.child(MenuSeparator::new()).child(MenuItem::new("s4").label("文件夹优先").checked(g.is(("sort", 3))).on_click(tap(cx, |g, _, _| g.flip(("sort", 3)))));
+    // a setting with named values in a menu row: the small segmented at the end, ← → with the keyboard
+    let me = cx.entity().downgrade();
+    let pick = |k: K, i: usize| -> std::rc::Rc<dyn Fn(&mut Window, &mut App)> { let me = me.clone(); std::rc::Rc::new(move |_: &mut Window, cx: &mut App| { let _ = me.update(cx, |g, cx| { g.pick.insert(k, i); cx.notify(); }); }) };
+    let mut prefs = Popover::new("am-prefs").menu().occlude().w(px(crate::design::menu_w::LG));
+    for (r, (label, opts)) in [("界面风格", ["Excalidraw", "飞书"]), ("框选", ["包围", "相交"])].into_iter().enumerate() {
+        let k = ("prefrow", r);
+        prefs = prefs.child(MenuItem::new(("pr", r)).label(label).choices(opts.iter().enumerate().map(|(i, o)| (SharedString::from(*o), g.at(k) == i, pick(k, i)))));
+    }
+    let prefs = prefs.child(MenuSeparator::new()).child(MenuItem::new("pr-lock").label("工具锁").checked(g.is(("prlock", 0))).shortcut("Q").on_click(tap(cx, |g, _, _| g.flip(("prlock", 0)))));
     let mut modes = Popover::new("am-modes").menu().occlude().w(px(260.));
     for (i, (glyph, s, d)) in [("pen-line", "编辑", "随时修改文档内容"), ("eye", "阅读", "只看，不会误改")].into_iter().enumerate() {
         modes = modes.child(MenuItem::new(("md", i)).icon(glyph).label(s).description(d).checked(g.at(("mode", 0)) == i).on_click(tap(cx, move |g, _, _| { g.pick.insert(("mode", 0), i); g.open = None; })));
@@ -312,6 +322,7 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(item("「…」菜单（子菜单、快捷键、勾选、不可用、危险）", drop(g, ("doc", 0), Button::ghost("doc-b").icon("ellipsis").has_popup(), doc, cx)))
         .child(item("新建菜单（插画图标）", drop(g, ("new", 0), Button::outline("new-b").icon("plus").label("新建").icon_end("chevron-down").has_popup(), new, cx)))
         .child(item("排序菜单（标题、勾选，选了不收起）", drop(g, ("sortm", 0), Button::ghost("sort-b").icon("sort-down").label("排序").has_popup(), sort, cx)))
+        .child(item("带切换的菜单行（MenuItem::choices，← → 切换）", drop(g, ("prefm", 0), Button::ghost("pref-b").icon("settings-gear").label("偏好设置").has_popup(), prefs, cx)))
         .child(item("模式菜单（两行）", drop(g, ("modem", 0), Button::ghost("mode-b").label(mode).icon_end("chevron-down").has_popup(), modes, cx)));
     // the 数据库's
     let k = ("opt", 0);

@@ -14,9 +14,8 @@ use super::app_state::AppState;
 /// A board opening: the app state it starts with.
 pub fn load(a: &mut AppState) {
     crate::prefs::prefs().board.apply(a);
-    // 飞书's skin: its style for new elements (Excalidraw's is the app state's own)
-    let s = super::skin::Skin::current();
-    if s != super::skin::Skin::Excalidraw { s.seed(a); }
+    // the current skin's style for new elements (its last used, else its defaults)
+    super::skin::Skin::current().adopt(a, None);
 }
 
 /// After a change to `a`: its preferences written back when they differ
