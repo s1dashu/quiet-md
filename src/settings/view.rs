@@ -1028,6 +1028,14 @@ impl SettingsView {
                     segmented("pref-comment-pane", &[tr("始终显示", "Always"), tr("需要时打开", "When needed")], usize::from(p.comment_pane == "demand"),
                         |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))
+            .child(group("group-board", Some(tr("画板", "Boards")), vec![
+                // the same switch as 画板 › 偏好设置 › 界面风格: every open board takes it as it next draws
+                row(tr("界面风格", "Interface"), desc(tr("画板的工具栏、选中框和新元素的样式。切换不会改动已有的画板文件。", "The board’s toolbars, selection and the look of new elements. Switching doesn’t change existing board files.")), {
+                    use crate::board::skin::Skin;
+                    segmented("pref-board-skin", &["Excalidraw", tr("飞书", "Feishu")], usize::from(Skin::current() == Skin::Feishu),
+                        |w, i, cx| { if let Err(e) = (if i == 1 { Skin::Feishu } else { Skin::Excalidraw }).set_current() { w.show_toast_kind(ui::ToastKind::Error, &format!("{}: {e}", tr("设置保存失败", "Saving settings failed")), cx) } cx.refresh_windows(); }, cx)
+                }).into_any_element(),
+            ]))
             .child(group("group-history", Some(tr("版本历史", "Version history")), self.history_rows(cx)))
             .child(self.spelling_group(window, cx))
             .into_any_element()

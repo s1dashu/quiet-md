@@ -61,13 +61,13 @@ pub struct Palette { pub seed: Seed, diamond: Option<(&'static str, &'static str
 /// 飞书's 默认 theme (theme 5, measured 2026-12-25 on a new board): fill #eef2fc, a black 2 px
 /// border, Noto Sans SC 14 #1f2329. A diamond takes the seed; links are drawn black (from the
 /// screenshots, local-docs/t64-feishu/shots/sheet-connectors.png).
+#[allow(dead_code)]
 pub const DEFAULT: Palette = Palette { seed: Seed { stroke: "#000000", background: "#eef2fc", font_size: 14. }, diamond: None, link: "#000000", text: "#1f2329" };
 /// The blue one (theme 0, measured on the first flowchart): fill #dde7ff, border #4578fd, an
-/// orange diamond, grey links. Kept for the review's comparison; switch `PALETTE` to use it.
-#[allow(dead_code)]
+/// orange diamond, grey links.
 pub const BLUE: Palette = Palette { seed: Seed { stroke: "#4578fd", background: "#dde7ff", font_size: 14. }, diamond: Some(("#ff9b35", "#fee7cc")), link: "#b3b7bc", text: "#1f2329" };
-/// The theme the skin uses (总控 2026-12-25: 默认, the one a new board picks).
-pub const PALETTE: &Palette = &DEFAULT;
+/// The theme the skin uses (the user 2026-12-26: 飞书蓝; 默认 was 总控's 12-25 pick).
+pub const PALETTE: &Palette = &BLUE;
 pub const SEED: Seed = PALETTE.seed;
 
 /// The open arrowhead's length and half-angle: 7.5 long, 6 either side of the line at a 2 px
