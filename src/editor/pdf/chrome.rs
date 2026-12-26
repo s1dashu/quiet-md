@@ -52,7 +52,7 @@ impl PdfView {
                 .on_click(cx.listener(|v, _, _, cx| { v.zoom_menu = !v.zoom_menu; cx.notify(); })))
             .child(tool("pdf-in", "plus", tr("放大", "Zoom in"), "⌘ + +").on_click(cx.listener(|v, _, _, cx| v.step_zoom(true, None, cx))))
             .when(self.can_edit(), |b| b.child(ButtonGroupSeparator::new().my(px(6.)))
-                .child(Button::ghost("pdf-edit").icon("pen-line").label(tr("标注", "Annotate")).selected(self.edit.on)
+                .child(Button::ghost("pdf-edit").icon("pen-line").tip_label(tr("标注", "Annotate").into(), TipSide::Above).selected(self.edit.on)
                     .on_click(cx.listener(|v, _, _, cx| { v.take_tool(None, cx); v.edit.on = !v.edit.on; cx.notify() }))))
             .when_some(self.back.map(|at| at.0 + 1), |b, n| b.child(ButtonGroupSeparator::new().my(px(6.)))
                 .child(Button::ghost("pdf-back").icon("arrow-undo").label(crate::localized_format!("回到第 {} 页", "Back to page {}", n))
@@ -100,7 +100,7 @@ impl PdfView {
                 .child(mark("pdf-sel-under", "underline", tr("下划线", "Underline"), Markup::Underline))
                 .child(mark("pdf-sel-strike", "strikethrough", tr("删除线", "Strikethrough"), Markup::StrikeOut))
                 .child(ButtonGroupSeparator::new().my(px(6.))))
-            .child(Button::ghost("pdf-sel-copy").icon("copy").label(text("复制")).on_click(cx.listener(|v, _, _, cx| v.copy(cx))))
+            .child(Button::ghost("pdf-sel-copy").icon("copy").tip_label(crate::design::tooltip::doc_tip(text("复制"), Some("⌘ + C"), None), TipSide::Above).on_click(cx.listener(|v, _, _, cx| v.copy(cx))))
             .when(short, |b| b.child(Button::ghost("pdf-sel-find").icon("search").label(text("查找")).on_click(cx.listener(|v, _, window, cx| v.open_find(window, cx)))));
         Some(div().absolute().top(px(y)).left(px(x - 300.)).w(px(600.)).flex().justify_center().child(bar).into_any_element())
     }
