@@ -232,7 +232,7 @@ impl PdfView {
         let hold = |a: f32, b: f32, by: f32, most: f32| if b - a >= most { -a } else { by.clamp(-a, most - b) };
         let by = (hold(r.x0, r.x1, by.0, s.w / s.k), hold(r.y0, r.y1, by.1, s.h / s.k));
         (self.sel, self.edit.picked) = (None, None);
-        if c.marks == 0 { self.put_ahead(n, c.words.iter().map(|w| Paragraph { rect: shifted(&w.rect, by), ..w.clone() }).collect(), c.pictures.iter().map(|i| Image { at: usize::MAX, rect: shifted(&i.rect, by), ..i.clone() }).collect()) }
+        if c.marks == 0 { self.put_ahead(n, c.words.iter().map(|w| Paragraph { z: usize::MAX, rect: shifted(&w.rect, by), ..w.clone() }).collect(), c.pictures.iter().map(|i| Image { at: usize::MAX, z: usize::MAX, rect: shifted(&i.rect, by), ..i.clone() }).collect()) }
         let seen = c.piece.as_ref().map(|l| (n, Seen::Sheet(Piece { at: shifted(&l.at, by), im: l.im.clone() })));
         self.ask(Edit::Paste { page: n, by }, c.bytes.to_vec(), seen, c.marks > 0, cx);
     }

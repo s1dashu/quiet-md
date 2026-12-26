@@ -54,6 +54,8 @@ SCENES = {
     'picture-twice-drag': pic('key cmd-d\nwait 900\n' + pull(618, 348, (800, 600)) + 'wait 900\n', stray=False),
     'picture-cut-paste': dict(watch=[], before=CONTENT + PIC, do='key cmd-x\nwait 700\nkey cmd-v\nwait 1200\n', stray=False),
     'words-copy-paste': words('key cmd-c\nwait 500\nkey cmd-v\nwait 1200\n', stray=False),
+    'screenshot-paste': dict(watch=['new', 'blue'], drag='new', before=CONTENT + f'clip image {here}/v.png\n', do='move 700 600\nwait 200\nkey cmd-v\nwait 1200\n' + pull(700, 450, (800, 560)) + 'wait 900\n', stray=False),
+    'mark-screenshot-paste': dict(watch=['new'], before=OPEN + f'clip image {here}/v.png\n', do='move 700 600\nwait 200\nkey cmd-v\nwait 1200\n'),
     'picture-menu': dict(watch=['blue'], before=CONTENT, do='rclick 600 330\nwait 900\n'),
     'words-menu': dict(watch=['blue'], before=CONTENT, do='rclick 700 220\nwait 900\n'),
     'mark-menu': dict(watch=['red'], before=tool(742) + menu(780, 112) + pull(700, 560, (900, 680)) + 'wait 900\nkey escape\nwait 300\n', do='rclick 701 600\nwait 900\n', stray=False),

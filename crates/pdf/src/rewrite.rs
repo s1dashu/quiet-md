@@ -32,7 +32,9 @@ pub struct Paragraph { pub text: String, pub rect: Rect, pub size: f32, pub lead
     /// How far right its lines may go.
     pub room: f32,
     /// How far in its first line starts.
-    pub indent: f32 }
+    pub indent: f32,
+    /// When it is painted, against the pictures' `z`: what is over what.
+    pub z: usize }
 
 const PRE: &[u8] = b"q\n%Quiet\n";
 
@@ -44,8 +46,13 @@ pub(crate) fn words(doc: &Document, page: usize, g: &Geometry) -> Result<Vec<Par
         let s = &sheets[p.sheet];
         let first = p.cells.iter().find_map(|c| c.glyph).map(|i| &s.shows[&s.glyphs[i].op].state);
         let font = first.and_then(|f| f.font.clone());
+        // inside a form: when the form is
+        let z = match s.path.first() {
+            None => p.cells.iter().filter_map(|c| c.glyph).map(|i| s.glyphs[i].op).max().unwrap_or(0),
+            Some(name) => sheets.iter().find(|s| s.path.is_empty()).and_then(|s| s.ops.iter().position(|o| o.is("Do") && o.name(0) == Some(name))).unwrap_or(0),
+        };
         Paragraph {
-            text: p.text(), rect: sheet::shown(p.rect), size: p.em as f32, lead: (p.lead / p.em) as f32, color: first.map_or([0.; 3], |f| sheet::color(doc, &s.resources, &f.fill)),
+            z, text: p.text(), rect: sheet::shown(p.rect), size: p.em as f32, lead: (p.lead / p.em) as f32, color: first.map_or([0.; 3], |f| sheet::color(doc, &s.resources, &f.fill)),
             bold: font.as_ref().is_some_and(|f| f.bold), italic: font.as_ref().is_some_and(|f| f.italic), serif: font.as_ref().is_some_and(|f| f.serif), mono: font.as_ref().is_some_and(|f| f.mono),
             family: font.map(|f| f.family.clone()).unwrap_or_default(), align: p.align, room: p.room as f32, indent: (p.rows[0].x0 - p.left) as f32,
         }

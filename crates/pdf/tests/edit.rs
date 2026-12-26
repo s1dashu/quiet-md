@@ -773,3 +773,18 @@ fn words_half_off_the_page() {
         at = w.rect;
     }
 }
+
+/// What is over what: a picture put on words, then words put on the picture.
+#[test]
+fn what_is_painted_later() {
+    let c = open(hello(false));
+    let w = c.contents(0).unwrap().words[0].clone();
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    c.edit(&Edit::PutImage { page: 0, rect: w.rect }, png.get_ref()).unwrap();
+    c.edit(&Edit::Write { page: 0, rect: w.rect, text: "On top".into(), set: Type::default() }, &[]).unwrap();
+    let now = c.contents(0).unwrap();
+    let z = |t: &str| now.words.iter().find(|p| p.text == t).unwrap().z;
+    let picture = now.images.last().unwrap().z;
+    assert!(z(&w.text) < picture && picture < z("On top"));
+}

@@ -215,7 +215,8 @@ pub struct Contents { pub words: Vec<Paragraph>, pub images: Vec<Image> }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Image { /// Its place among the page's, for `Edit::Image`.
     pub at: usize, pub rect: Rect, pub opacity: f32, /// Its own size, in pixels; none for a drawing.
-    pub pixels: Option<(u32, u32)>, pub cropped: bool }
+    pub pixels: Option<(u32, u32)>, pub cropped: bool, /// When it is painted (`Paragraph::z`).
+    pub z: usize }
 
 /// An annotation, with what can be changed about it. Links and form fields are left out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -804,7 +805,7 @@ impl Session {
                 let area = (r.x1 - r.x0) * (r.y1 - r.y0);
                 // A form that is the page, or that holds words, is its frame and not a picture on it.
                 if i.is_form && (area > whole * 0.8 || words.iter().any(|w| r.x0 <= w.rect.x0 + 2. && r.x1 >= w.rect.x1 - 2. && r.y0 <= w.rect.y0 + 2. && r.y1 >= w.rect.y1 - 2.)) { return None }
-                (area > 4. && r.x1 > 0. && r.y1 > 0. && (r.x0 as f64) < p.g.size.0 && (r.y0 as f64) < p.g.size.1).then(|| Image { at, rect: r, opacity: clear.get(at).copied().unwrap_or(1.) as f32, pixels: (!i.is_form).then_some((i.width, i.height)), cropped: i.has_editor_crop() })
+                (area > 4. && r.x1 > 0. && r.y1 > 0. && (r.x0 as f64) < p.g.size.0 && (r.y0 as f64) < p.g.size.1).then(|| Image { z: i.op, at, rect: r, opacity: clear.get(at).copied().unwrap_or(1.) as f32, pixels: (!i.is_form).then_some((i.width, i.height)), cropped: i.has_editor_crop() })
             }).collect();
             Ok(Contents { words, images })
         })

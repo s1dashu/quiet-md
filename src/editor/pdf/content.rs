@@ -350,8 +350,12 @@ impl PdfView {
         let near = 2. / self.sheets.all.get(n)?.k;
         let size = |r: &Rect| r.width() * r.height();
         let words = c.words.iter().enumerate().filter(|(_, w)| w.rect.width() > 0. && inside(&w.rect, (x, y), near)).min_by(|a, b| size(&a.1.rect).total_cmp(&size(&b.1.rect))).map(|(i, w)| Picked { page: n, what: What::Words(i), rect: w.rect });
-        // the picture on top; words over one come first
-        words.or_else(|| c.images.iter().enumerate().rev().find(|(_, w)| inside(&w.rect, (x, y), 0.)).map(|(i, w)| Picked { page: n, what: What::Picture(i), rect: w.rect }))
+        // the picture on top; of it and words, the one that covers the other. One to be seen through covers
+        // nothing: a drawing, a faint one, one laid over the whole page
+        let picture = c.images.iter().enumerate().rev().find(|(_, w)| inside(&w.rect, (x, y), 0.));
+        let page = self.sheets.all.get(n).map_or(f32::MAX, |s| s.w * s.h / (s.k * s.k));
+        let covers = |w: &Image, words: &Picked| w.pixels.is_some() && w.opacity > 0.99 && size(&w.rect) < page * 0.8 && matches!(words.what, What::Words(i) if c.words[i].z < w.z);
+        words.filter(|t| !picture.is_some_and(|p| covers(p.1, t))).or_else(|| picture.map(|(i, w)| Picked { page: n, what: What::Picture(i), rect: w.rect }))
     }
 
     /// The sides `p` can be taken by: words only made wider or narrower.
@@ -423,7 +427,7 @@ impl PdfView {
         self.pick_these(vec![]);
         if self.can_edit() && let Some(c) = self.content.pages.get_mut(&n) {
             let c = Arc::make_mut(&mut c.1);
-            c.images.push(Image { at: usize::MAX, rect, opacity: 1., pixels: None, cropped: false });
+            c.images.push(Image { at: usize::MAX, rect, opacity: 1., pixels: Some((1, 1)), cropped: false, z: usize::MAX });
             self.content.picked = Some(Picked { page: n, what: What::Picture(c.images.len() - 1), rect });
         }
         self.content.want = Some((n, vec![Want::Picture(rect)]));
