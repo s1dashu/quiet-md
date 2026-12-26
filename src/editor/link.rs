@@ -1,7 +1,7 @@
 //! Links: the URL rules, the link panel, the hover card
 //! with its 更多 menu, and opening links on click.
 
-use super::core::{EditKind, Pos, Selection, TITLE};
+use super::core::{Core, EditKind, Pos, Selection, TITLE};
 use super::overlays::{Tool, at, row};
 use super::view::{Editor, Mark, Menu};
 use crate::l10n::text;
@@ -57,6 +57,19 @@ pub(super) fn page_link(d: Stateful<Div>, to: LinkTo, cx: &mut Context<Editor>) 
             e.menu = Some(Menu::OpenLink { pos: e.rel(ev.position), to: to.clone() });
             cx.notify();
         }))
+}
+
+/// Ordinary paste over selected words. Keep the selection and its other marks.
+pub(super) fn paste_url(core: &mut Core, text: &str) -> bool {
+    if core.sel.is_collapsed() || core.in_block_mode() || core.cell_sel.is_some() { return false }
+    let url = text.trim();
+    let url = if is_link_input(url) { normalize(url) }
+        else if url.contains("://") && let Some(u) = crate::external_link::link_input(url) { u }
+        else { return false };
+    let (start, end) = core.ordered();
+    if start.block == TITLE || core.is_code(start.block) || core.is_code(end.block) { return false }
+    core.apply_marks(|m| if m.inline.is_none() { m.link = Some(url.clone()) });
+    true
 }
 
 /// The link around `offset` (adjacent runs with the same URL merge).
@@ -811,6 +824,27 @@ mod tests {
         // A bare address gets `http://`, whatever it looks like.
         assert!(normalize("javascript:alert(1)").starts_with("http://"));
         assert!(normalize("file:///etc/passwd").starts_with("http://"));
+    }
+
+    #[test]
+    fn paste_url_keeps_selected_words_and_styles_in_one_undo_step() {
+        use super::{Core, Pos, Selection, paste_url};
+        let mut core = Core::new(crate::docxml::parse("<title>T</title><p>a<b>字</b>b</p><p>cd</p>").unwrap());
+        let (a, b) = (core.doc.blocks[0].id, core.doc.blocks[1].id);
+        core.sel = Selection { anchor: Pos::new(b, 1), head: Pos::new(a, 1) };
+        let original = core.doc.clone();
+        assert!(!paste_url(&mut core, "see https://example.org"));
+        assert!(!paste_url(&mut core, "https://a.org\nhttps://b.org"));
+        assert!(paste_url(&mut core, " example.org "));
+        assert_eq!(core.selected_text(), "字b\nc");
+        let first = core.text_of(a).unwrap();
+        assert_eq!(link_at(first, 1), Some((1..5, "http://example.org".into())));
+        assert!(first.all_marks(1..4, |m| m.bold));
+        assert_eq!(link_at(core.text_of(b).unwrap(), 0), Some((0..1, "http://example.org".into())));
+        core.undo();
+        assert_eq!(core.doc, original);
+        core.sel = Selection::caret(Pos::new(a, 1));
+        assert!(!paste_url(&mut core, "https://example.org"));
     }
 
     #[test]

@@ -2912,16 +2912,15 @@ impl Editor {
     /// images win over their text fallback; plain text is read as Markdown.
     /// 设置 › 编辑 › 粘贴其他应用的内容 › 只保留文字: other apps' text pastes as ⌘⇧V's.
     fn on_paste(&mut self, _: &k::Paste, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste_with(false, crate::prefs::prefs().paste_plain, window, cx);
+        self.paste_with(false, window, cx);
     }
 
     /// ⌘⇧V 粘贴为纯文本: the characters as they are, no Markdown parsing.
     fn on_paste_plain(&mut self, _: &k::PastePlain, window: &mut Window, cx: &mut Context<Self>) {
-        self.paste_with(true, false, window, cx);
+        self.paste_with(true, window, cx);
     }
 
-    /// `text_only`: plain unless it is a copy from Quiet, a picture or files.
-    fn paste_with(&mut self, plain: bool, text_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn paste_with(&mut self, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) {
             return;
         }
@@ -2957,14 +2956,20 @@ impl Editor {
             ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
             _ => None,
         }));
+        let prefs = crate::prefs::prefs();
         if !plain && !self.read_only && !self.markdown && !self.preview && self.core.sel.head.block != TITLE
             && !self.core.is_code(self.core.sel.head.block) && meta.is_none() {
             if let Some([path]) = file_refs && super::html_preview::html_path(path) {
                 return self.load_html(path.clone(), self.empty_html(), window, cx);
             }
-            if !text_only && let Some(s) = text.as_deref() && super::html_preview::markup(s) {
+            if !prefs.paste_plain && let Some(s) = text.as_deref() && super::html_preview::markup(s) {
                 return self.embed_html(crate::model::HtmlBlock { source: s.into(), view: if cfg!(target_os = "macos") { crate::model::HtmlView::Interactive } else { crate::model::HtmlView::Preview }, ..Default::default() }, self.empty_html(), window, cx);
             }
+        }
+        let text_clip = image.is_none() && file_refs.is_none_or(|f| f.is_empty());
+        if !plain && prefs.paste_url_as_link && text_clip && let Some(s) = &text && super::link::paste_url(&mut self.core, s) {
+            self.slash = None;
+            return self.changed(window, cx);
         }
         // A picture file copied in the Finder comes with a bitmap too (its icon, a small thumbnail):
         // the file itself wins while it can be read; WeChat's, out of reach, still gives its bitmap
@@ -2982,7 +2987,7 @@ impl Editor {
         let md = self.markdown;
         let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
         let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
-        let plain = plain || (text_only && internal.is_none() && image.is_none() && file_refs.is_none_or(|f| f.is_empty()));
+        let plain = plain || (prefs.paste_plain && internal.is_none() && text_clip);
         // Board JSON (elements copied from a board, ours or excalidraw.com's, or a whole
         // `.excalidraw`): a 画板 block holding them, its pictures put into `.assets`.
         // A Markdown file can't keep a board: it takes the text.
