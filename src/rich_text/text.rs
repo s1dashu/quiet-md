@@ -387,6 +387,8 @@ pub struct RichTextElement {
     pub marked: Option<Range<usize>>,
     pub cache: LayoutCache,
     pub show_caret: bool,
+    /// The caret's own colour, for words on a ground that isn't the theme's (a PDF's page).
+    pub caret_color: Option<Hsla>,
     /// Vim outside Insert: the caret covers the character under it.
     pub block_caret: bool,
     /// Vim 整行可视 (`V`): selected rows fill the block's width.
@@ -1530,7 +1532,7 @@ impl Element for RichTextElement {
             } else { layout.position_for(range.start) };
             let h = px(self.spec.size * 1.18);
             let top = p.y + (lh - h) / 2.;
-            window.paint_quad(fill(caret_bounds(p.x, top, h, window.scale_factor()), Theme::caret()).corner_radii(px(1.)));
+            window.paint_quad(fill(caret_bounds(p.x, top, h, window.scale_factor()), self.caret_color.unwrap_or_else(Theme::caret)).corner_radii(px(1.)));
         }
         if (self.show_caret || self.glide.is_some())
             && !self.block_caret
@@ -1560,7 +1562,7 @@ impl Element for RichTextElement {
             // The caret: the accent, 2pt wide, the font's ascent + descent tall.
             let font_h = px(self.spec.size * 1.18);
             let top = p.y + (lh - font_h) / 2.;
-            window.paint_quad(fill(caret_bounds(p.x, top, font_h, window.scale_factor()), Theme::caret()).corner_radii(px(1.)));
+            window.paint_quad(fill(caret_bounds(p.x, top, font_h, window.scale_factor()), self.caret_color.unwrap_or_else(Theme::caret)).corner_radii(px(1.)));
         }
     }
 }

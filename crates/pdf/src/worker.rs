@@ -212,10 +212,10 @@ pub fn serve(fonts: Fonts) {
             *current.lock().unwrap_or_else(|e| e.into_inner()) = (id, cancel.clone());
             let need = |d: &Option<Document>| d.as_ref().ok_or_else(|| Error::Worker("no file open".into())).map(|_| ());
             let (reply, pixels) = match req {
-                Request::Open { password, limits } => match { options = Options { limits, fonts: fonts.clone() }; Document::open_in(bytes, password.as_deref(), &options, true) } {
+                Request::Open { password, limits } => { options = Options { limits, fonts: fonts.clone() }; match Document::open_in(bytes, password.as_deref(), &options, true) {
                     Ok(d) => { (session, pass) = (None, password); let p = d.pages().to_vec(); let r = d.repaired(); doc = Some(d); (Reply::Opened(p, r), Vec::new()) }
                     Err(e) => (Reply::Failed(e), Vec::new()),
-                },
+                } }
                 req @ (Request::Edit(_) | Request::Step(_) | Request::Marks | Request::Fields | Request::Extract(_)) => match changed(&mut doc, &mut session, pass.as_deref(), &options, req, bytes) {
                     Ok(r) => r,
                     Err(e) => (Reply::Failed(e), Vec::new()),

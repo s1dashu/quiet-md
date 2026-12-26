@@ -66,6 +66,7 @@ fn draw(cx: &mut VisualTestContext) {
 
 fn open(cx: &mut TestAppContext, p: &Path, wide: f32) -> (Entity<Editor>, Entity<PdfView>, VisualTestContext) {
     let p = p.to_path_buf();
+    cx.update(|cx| { super::k::bind_keys(cx); crate::input::bind_keys(cx) });
     let (editor, mut cx) = crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| {
         let mut e = Editor::new(crate::model::Document::default(), 0, None, window, cx);
         e.pdf_file = Some(p);
@@ -230,4 +231,204 @@ fn broken_changed_and_gone(cx: &mut TestAppContext) {
     v.update(&mut cx, |v, cx| v.file_changed(cx));
     draw(&mut cx);
     assert!(cx.update(|_, cx| matches!(v.read(cx).state, State::Open)));
+}
+
+// ---- changing one
+
+use super::edit::{At, Tool};
+use quiet_pdf::edit::{Mark, Markup, Outline};
+
+fn drag(cx: &mut VisualTestContext, pts: &[Point<Pixels>]) {
+    cx.simulate_mouse_move(pts[0], None, Modifiers::default());
+    cx.simulate_mouse_down(pts[0], MouseButton::Left, Modifiers::default());
+    for p in &pts[1..] { cx.simulate_mouse_move(*p, MouseButton::Left, Modifiers::default()); }
+    cx.simulate_mouse_up(*pts.last().unwrap(), MouseButton::Left, Modifiers::default());
+}
+fn take(v: &Entity<PdfView>, cx: &mut VisualTestContext, t: Tool) { v.update(cx, |v, cx| v.take_tool(Some(t), cx)); draw(cx) }
+/// The annotations the file on the disk has, but for the book's own link.
+fn on_disk(p: &Path) -> Vec<Mark> {
+    use quiet_pdf::Reader as _;
+    quiet_pdf::worker::Local::open(std::fs::read(p).unwrap(), None, quiet_pdf::Options::default()).unwrap().marks().unwrap().into_iter().filter(|m| m.kind != "Link" && m.kind != "Popup").collect()
+}
+fn picked(v: &Entity<PdfView>, cx: &mut VisualTestContext) -> Option<At> { cx.update(|_, cx| v.read(cx).edit.picked) }
+
+#[gpui::test]
+fn words_are_marked_and_unmarked(cx: &mut TestAppContext) {
+    let was = book(&pages(4));
+    let (_d, p) = Dir::with(&was);
+    let (_e, v, mut cx) = open(cx, &p, 1200.);
+    // the tool, then the words
+    take(&v, &mut cx, Tool::Mark(Markup::Highlight));
+    let (a, b) = (spot(&v, &mut cx, 0, 73., 77.), spot(&v, &mut cx, 0, 200., 77.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    let m = on_disk(&p);
+    assert_eq!((m.len(), m[0].kind.as_str(), m[0].page), (1, "Highlight", 0));
+    assert!(m[0].rect.x0 < 75. && m[0].rect.x1 > 180. && m[0].rect.x1 < 215., "{:?}", m[0].rect);
+    cx.update(|_, cx| {
+        let v = v.read(cx);
+        assert!(v.edit.ghosts.is_empty(), "the page has it");
+        assert_eq!(v.edit.tool, Some(Tool::Mark(Markup::Highlight)), "the highlighter stays in hand");
+        assert!(v.cache.sharp.iter().filter(|(k, _)| k.page == 0).any(|(_, p)| p.rev == 1));
+    });
+    // the words first, then the bar's button
+    v.update(&mut cx, |v, cx| v.take_tool(None, cx));
+    let (a, b) = (spot(&v, &mut cx, 0, 73., 101.), spot(&v, &mut cx, 0, 150., 101.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    v.update(&mut cx, |v, cx| v.mark_selection(Markup::Underline, None, cx));
+    draw(&mut cx);
+    assert_eq!(on_disk(&p).iter().map(|m| m.kind.as_str()).collect::<Vec<_>>(), ["Highlight", "Underline"]);
+    // a click on what is marked picks it; the words under it can still be selected; ⌫ takes it away
+    let on = spot(&v, &mut cx, 0, 100., 77.);
+    cx.simulate_click(on, Modifiers::default());
+    draw(&mut cx);
+    assert!(picked(&v, &mut cx).is_some());
+    cx.simulate_keystrokes("backspace");
+    draw(&mut cx);
+    assert_eq!(on_disk(&p).len(), 1);
+    // all of it undone: the very bytes it was
+    for _ in 0..3 { cx.dispatch_action(super::k::Undo); draw(&mut cx); }
+    assert!(std::fs::read(&p).unwrap() == was);
+    cx.update(|_, cx| assert_eq!((v.read(cx).edit.undo, v.read(cx).edit.redo), (0, 3)));
+    cx.dispatch_action(super::k::Redo);
+    draw(&mut cx);
+    assert_eq!(on_disk(&p).len(), 1);
+}
+
+#[gpui::test]
+fn drawn_moved_and_rubbed_out(cx: &mut TestAppContext) {
+    let (_d, p) = Dir::with(&book(&pages(4)));
+    let (_e, v, mut cx) = open(cx, &p, 1200.);
+    // two strokes in a row are one drawing
+    take(&v, &mut cx, Tool::Pen);
+    for y in [300., 330.] {
+        let s: Vec<_> = (0..8).map(|i| spot(&v, &mut cx, 0, 100. + 10. * i as f32, y + (i % 2) as f32 * 6.)).collect();
+        drag(&mut cx, &s);
+    }
+    // the pen up for a while, then the file
+    draw(&mut cx);
+    draw(&mut cx);
+    let m = on_disk(&p);
+    assert_eq!((m.len(), m[0].kind.as_str()), (1, "Ink"));
+    // a rectangle goes back to the pointer, picked; its line moves it, its inside does not
+    take(&v, &mut cx, Tool::Box(Outline::Rectangle));
+    let (a, b) = (spot(&v, &mut cx, 0, 300., 300.), spot(&v, &mut cx, 0, 400., 380.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    let at = picked(&v, &mut cx).expect("what was drawn is picked");
+    cx.update(|_, cx| assert_eq!(v.read(cx).edit.tool, None));
+    let rect = |cx: &mut VisualTestContext| cx.update(|_, cx| v.read(cx).mark(at).unwrap().rect);
+    let r = rect(&mut cx);
+    let (a, b) = (spot(&v, &mut cx, 0, 330., 300.), spot(&v, &mut cx, 0, 350., 340.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    let moved = rect(&mut cx);
+    assert!((moved.x0 - r.x0 - 20.).abs() < 0.6 && (moved.y0 - r.y0 - 40.).abs() < 0.6, "{r:?} {moved:?}");
+    // by its corner
+    let (a, b) = (spot(&v, &mut cx, 0, moved.x1, moved.y1), spot(&v, &mut cx, 0, moved.x1 + 50., moved.y1 + 30.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    let sized = rect(&mut cx);
+    assert!((sized.x1 - moved.x1 - 50.).abs() < 1. && (sized.x0 - moved.x0).abs() < 1., "{moved:?} {sized:?}");
+    cx.simulate_keystrokes("right");
+    draw(&mut cx);
+    assert!((rect(&mut cx).x0 - sized.x0 - 1.).abs() < 0.1);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(picked(&v, &mut cx), None);
+    // rubbed through the middle, the drawing is what is left; undone, whole
+    take(&v, &mut cx, Tool::Eraser);
+    let s = [spot(&v, &mut cx, 0, 135., 290.), spot(&v, &mut cx, 0, 135., 345.)];
+    drag(&mut cx, &s);
+    draw(&mut cx);
+    let left = |p: &Path| on_disk(p).iter().find(|m| m.kind == "Ink").map(|m| m.rect);
+    assert!(left(&p).is_some());
+    cx.update(|_, cx| assert_eq!(v.read(cx).edit.undo, 6));
+}
+
+#[gpui::test]
+fn words_and_notes_are_written(cx: &mut TestAppContext) {
+    let (_d, p) = Dir::with(&book(&pages(4)));
+    let (_e, v, mut cx) = open(cx, &p, 1200.);
+    take(&v, &mut cx, Tool::Text);
+    let at = spot(&v, &mut cx, 0, 100., 400.);
+    cx.simulate_click(at, Modifiers::default());
+    draw(&mut cx);
+    cx.update(|window, cx| { let w = v.read(cx).edit.words.as_ref().expect("typing"); assert!(gpui::Focusable::focus_handle(w.field.read(cx), cx).is_focused(window)) });
+    cx.simulate_input("批准 OK");
+    cx.update(|_, cx| assert_eq!(v.read(cx).edit.words.as_ref().map(|w| w.field.read(cx).text.clone()).as_deref(), Some("批准 OK")));
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    let m = on_disk(&p);
+    assert_eq!((m.len(), m[0].kind.as_str(), m[0].text.as_deref()), (1, "FreeText", Some("批准 OK")));
+    // twice clicked, it is typed on
+    let (x, y) = (m[0].rect.x0 + 10., (m[0].rect.y0 + m[0].rect.y1) / 2.);
+    let at = spot(&v, &mut cx, 0, x, y);
+    cx.simulate_click(at, Modifiers::default());
+    cx.simulate_event(MouseDownEvent { position: at, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: 2, first_mouse: false });
+    cx.simulate_event(MouseUpEvent { position: at, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: 2 });
+    draw(&mut cx);
+    cx.update(|_, cx| assert!(v.read(cx).edit.words.is_some()));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("again");
+    cx.update(|_, cx| assert_eq!(v.read(cx).edit.words.as_ref().map(|w| w.field.read(cx).text.clone()).as_deref(), Some("again")));
+    // a click elsewhere ends it
+    let off = spot(&v, &mut cx, 0, 400., 250.);
+    cx.simulate_click(off, Modifiers::default());
+    draw(&mut cx);
+    cx.update(|_, cx| { let v = v.read(cx); assert!(v.edit.words.is_none()); assert_eq!((v.edit.undo, v.unsaved(), v.edit.marks.as_ref().unwrap().iter().find(|m| m.kind == "FreeText").and_then(|m| m.text.as_deref())), (2, false, Some("again"))) });
+    assert_eq!(on_disk(&p)[0].text.as_deref(), Some("again"));
+    // a note is nothing until it has words
+    take(&v, &mut cx, Tool::Note);
+    cx.simulate_click(off, Modifiers::default());
+    draw(&mut cx);
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert_eq!(on_disk(&p).len(), 1);
+    take(&v, &mut cx, Tool::Note);
+    cx.simulate_click(off, Modifiers::default());
+    draw(&mut cx);
+    cx.simulate_input("look here");
+    cx.simulate_keystrokes("enter");
+    draw(&mut cx);
+    let m = on_disk(&p);
+    assert_eq!((m.len(), m[1].kind.as_str(), m[1].text.as_deref()), (2, "Text", Some("look here")));
+    // and is answered
+    let on = spot(&v, &mut cx, 0, m[1].rect.x0 + 8., m[1].rect.y0 + 8.);
+    cx.simulate_click(on, Modifiers::default());
+    draw(&mut cx);
+    cx.simulate_input("yes");
+    cx.simulate_keystrokes("enter");
+    draw(&mut cx);
+    let m = on_disk(&p);
+    assert_eq!(m.iter().find(|m| m.reply_to.is_some()).and_then(|m| m.text.as_deref()), Some("yes"));
+}
+
+#[gpui::test]
+fn another_programs_changes_are_not_written_over(cx: &mut TestAppContext) {
+    let (d, p) = Dir::with(&book(&pages(3)));
+    let (_e, v, mut cx) = open(cx, &p, 1200.);
+    let other = book(&pages(7));
+    std::fs::write(&p, &other).unwrap();
+    take(&v, &mut cx, Tool::Box(Outline::Oval));
+    let (a, b) = (spot(&v, &mut cx, 0, 300., 300.), spot(&v, &mut cx, 0, 400., 380.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    assert!(std::fs::read(&p).unwrap() == other);
+    let beside: Vec<_> = std::fs::read_dir(&d.0).unwrap().map(|e| e.unwrap().path()).filter(|f| *f != p).collect();
+    assert_eq!(beside.len(), 1);
+    assert_eq!(on_disk(&beside[0]).len(), 1);
+    cx.update(|_, cx| assert_eq!(v.read(cx).sheets.all.len(), 7));
+}
+
+#[gpui::test]
+fn left_at_once_it_is_still_saved(cx: &mut TestAppContext) {
+    let (_d, p) = Dir::with(&book(&pages(3)));
+    let (_e, v, mut cx) = open(cx, &p, 1200.);
+    take(&v, &mut cx, Tool::Pen);
+    let s: Vec<_> = (0..5).map(|i| spot(&v, &mut cx, 0, 100. + 10. * i as f32, 300.)).collect();
+    drag(&mut cx, &s);
+    // the app quitting, the stroke not lifted yet
+    cx.update(|_, cx| super::flush_all(cx));
+    assert_eq!(on_disk(&p).len(), 1);
 }

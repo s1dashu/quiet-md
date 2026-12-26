@@ -2142,6 +2142,7 @@ impl Workspace {
         self.save_task = None;
         if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.save_table_notes(cx)); }
         crate::table::flush_all(cx);
+        crate::editor::flush_pdfs(cx);
         // 版本历史 preview: the editor holds an older snapshot, so writing it
         // would overwrite the live document with history.
         if self.previewing(cx) || !self.unsaved { return None }

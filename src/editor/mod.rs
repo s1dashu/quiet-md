@@ -32,6 +32,7 @@ mod numbering;
 mod painter;
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 mod pdf;
+pub(crate) use pdf::flush_all as flush_pdfs;
 mod place;
 #[cfg(not(any(mobile, target_family = "wasm")))]
 pub(crate) mod picgo;

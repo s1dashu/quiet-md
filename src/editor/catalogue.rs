@@ -309,6 +309,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> crate:
         cache: Default::default(),
         secondary: Vec::new(),
         secondary_ends: Vec::new(),
+        caret_color: None,
         show_caret: false,
         block_caret: false,
         line_select: false,

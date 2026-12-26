@@ -490,6 +490,7 @@ impl R<'_> {
             caret_row_end: caret_here && self.ed.caret_row_end == Some((id, sel.head.offset)),
             marked: self.ed.marked.as_ref().filter(|(b, _)| *b == id && !self.ghost).map(|(_, r)| r.clone()),
             cache: self.cache.clone(),
+            caret_color: None,
             show_caret: caret_here && self.focused && self.ed.caret_visible && !self.ed.read_only,
             block_caret: !self.ghost && self.ed.vim_block_caret(),
             line_select: visual && self.ed.vim.is_visual_line(),

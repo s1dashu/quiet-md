@@ -481,8 +481,9 @@ impl Session {
     }
 
     /// The annotations of the whole file, page by page in the order they are drawn.
+    /// As they are drawn: the last on a page is on top, and the newest.
     pub fn marks(&self, geometry: &[Geometry]) -> Vec<Mark> {
-        an::summaries(&self.doc).into_iter().filter(|s| an::is_comment_subtype(&s.subtype) && !s.is_group_member()).filter_map(|s| {
+        let mut all: Vec<Mark> = an::summaries(&self.doc).into_iter().filter(|s| an::is_comment_subtype(&s.subtype) && !s.is_group_member()).filter_map(|s| {
             let p = Place::on(geometry, s.page).ok()?;
             let x = an::props(&self.doc, s.page, s.index);
             let x = x.as_ref();
@@ -500,7 +501,9 @@ impl Session {
                 text: s.contents.filter(|t| !t.is_empty()), author: s.author.filter(|t| !t.is_empty()), modified: s.modified,
                 locked: s.locked, reply_to: s.parent, restylable: x.is_some_and(|x| x.restylable), kind: s.subtype,
             })
-        }).collect()
+        }).collect();
+        all.sort_by_key(|m| (m.page, m.index));
+        all
     }
 
     pub fn fields(&self, geometry: &[Geometry]) -> Vec<Field> {

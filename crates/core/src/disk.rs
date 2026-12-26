@@ -100,6 +100,31 @@ pub(crate) fn not_written(path: &Path) -> anyhow::Error {
     anyhow::anyhow!("{}被 iCloud 移到了云端（优化 Mac 储存空间），这次没能下载回来；为免覆盖其他设备的内容，没有保存。请确认已联网、iCloud 云盘正常，稍后再试", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default())
 }
 
+/// `path`, whose first `keep` bytes stay as they are, given `tail` after them in place of the rest,
+/// through a temporary file: a file of a hundred megabytes with a few kilobytes written after it is
+/// cloned where the disk can (APFS), not written out again. `base`: those first bytes, for when the
+/// file has to be made anew. Its times aside, what is said of the file (tags, permissions) stays.
+pub fn replace_tail(path: &Path, base: &[u8], tail: &[u8]) -> Result<()> {
+    if held(path) { return Err(not_written(path)) }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let tmp = PathBuf::from(tmp);
+    let write = || -> Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let cloned = std::fs::copy(path, &tmp).ok().filter(|n| *n >= base.len() as u64);
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&tmp)?;
+        if cloned.is_some() { f.set_len(base.len() as u64)?; f.seek(SeekFrom::End(0))?; } else { f.set_len(0)?; f.write_all(base)?; }
+        f.write_all(tail)?;
+        f.sync_all()?;
+        drop(f);
+        replace(&tmp, path)?;
+        Ok(())
+    };
+    let r = write();
+    if r.is_err() { let _ = std::fs::remove_file(&tmp); }
+    r
+}
+
 /// Replace a cache file through a temporary file, without syncing it to
 /// the disk (a sync costs up to a good part of a second on a busy disk): a
 /// crash can leave an old, empty or torn copy, which its reader discards.
@@ -162,4 +187,21 @@ pub(crate) fn set_crash_after(n: Option<usize>) { CRASH_AFTER.with(|c| c.set(n))
 #[cfg(test)]
 pub(crate) fn crash_point() -> bool {
     CRASH_AFTER.with(|c| match c.get() { Some(0) => true, Some(n) => { c.set(Some(n - 1)); false } None => false })
+}
+
+#[cfg(test)]
+mod tail_tests {
+    #[test]
+    fn the_tail_is_replaced_and_the_front_stays() {
+        let d = std::env::temp_dir().join(format!("quiet-tail-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.pdf");
+        std::fs::write(&p, b"front").unwrap();
+        for (base, tail) in [(&b"front"[..], &b" and more"[..]), (b"front", b"!"), (b"", b"all new"), (b"longer than it was", b".")] {
+            super::replace_tail(&p, base, tail).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), [base, tail].concat());
+        }
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 }

@@ -1,0 +1,874 @@
+//! Changing a PDF: the tool in hand and what it draws, the annotation picked, moved and resized, the
+//! changes on their way to the reader (`quiet_pdf::edit`, one after another off the main thread), undo,
+//! and the file saved after each. What the tools look like is `tools`.
+//!
+//! A change shows at once: what was drawn stays over the page (`Ghost`) until the page's own picture
+//! has it.
+
+use super::pages::Key;
+use super::{Hover, PdfView};
+use crate::input::{TextField, TextFieldEvent};
+use crate::l10n::tr;
+use gpui::*;
+use quiet_pdf::Rect;
+use quiet_pdf::edit::{Edit, Look, Mark, Markup, Outline, Pt, Shape, Tick, Touched};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// After the last change, the file is saved.
+const SAVE: Duration = Duration::from_millis(700);
+/// Strokes drawn with less than this between them are one drawing: a word, not its letters.
+const PEN_UP: Duration = Duration::from_millis(1100);
+/// How near a line a press has to be, on screen.
+const NEAR: f32 = 5.;
+/// The handles of what is picked.
+pub(super) const HANDLE: f32 = 8.;
+
+pub(super) type Rgb = [f32; 3];
+const fn rgb(hex: u32) -> Rgb { [((hex >> 16) & 255) as f32 / 255., ((hex >> 8) & 255) as f32 / 255., (hex & 255) as f32 / 255.] }
+/// What is written into the file, the same in the light and the dark: Radix Colors' scales, step 9
+/// for lines and words, step 5–6 for highlights (which multiply over the page).
+pub(super) const INKS: [Rgb; 7] = [rgb(0x1c2024), rgb(0xe5484d), rgb(0xf76b15), rgb(0xffc53d), rgb(0x30a46c), rgb(0x0090ff), rgb(0x8e4ec6)];
+pub(super) const LIGHTS: [Rgb; 5] = [rgb(0xffe770), rgb(0xb4ebb9), rgb(0xb3dcff), rgb(0xffc4d6), rgb(0xe0c8f7)];
+pub(super) const WIDTHS: [f32; 3] = [1., 2., 4.];
+pub(super) const SIZES: [f32; 10] = [9., 10., 12., 14., 16., 18., 24., 32., 48., 72.];
+
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum Tool { Mark(Markup), Note, Text, Callout, Pen, Marker, Eraser, Box(Outline), Line { arrow: bool }, Tick(Tick), Stamp(String), Sign(Vec<Vec<Pt>>), Picture, File }
+
+impl Tool {
+    /// Stays in hand after use; the others put one thing down and leave it picked.
+    fn stays(&self) -> bool { matches!(self, Tool::Mark(_) | Tool::Pen | Tool::Marker | Tool::Eraser | Tool::Tick(_)) }
+    /// What of `Looks` it draws with.
+    pub fn style(&self) -> Option<Style> {
+        Some(match self {
+            Tool::Mark(Markup::Highlight) | Tool::Marker => Style::Light,
+            Tool::Mark(_) => Style::Under,
+            Tool::Text | Tool::Callout => Style::Words,
+            Tool::Pen | Tool::Tick(_) => Style::Pen,
+            Tool::Box(_) | Tool::Line { .. } => Style::Shape,
+            Tool::Stamp(_) => Style::Stamp,
+            Tool::Sign(_) => Style::Sign,
+            Tool::Note | Tool::File | Tool::Picture | Tool::Eraser => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Style { Light, Under, Words, Pen, Shape, Stamp, Sign }
+
+thread_local! {
+    /// How each kind of tool draws, as last chosen, for as long as the app runs.
+    static LOOKS: std::cell::RefCell<HashMap<Style, (Look, f32)>> = Default::default();
+    /// The views open, which may have changes their files don't yet.
+    static OPEN: std::cell::RefCell<Vec<WeakEntity<PdfView>>> = Default::default();
+}
+
+pub(super) fn look(s: Style) -> (Look, f32) {
+    LOOKS.with_borrow(|l| l.get(&s).copied()).unwrap_or_else(|| {
+        let look = |color, width| Look { color, width, ..Look::default() };
+        match s {
+            Style::Light => (look(LIGHTS[0], 12.), 14.),
+            Style::Under => (look(INKS[1], 1.), 14.),
+            Style::Words => (look(INKS[0], 1.), 14.),
+            Style::Pen => (look(INKS[0], 2.), 14.),
+            Style::Shape | Style::Stamp => (look(INKS[1], 2.), 14.),
+            Style::Sign => (look(INKS[0], 2.), 14.),
+        }
+    })
+}
+pub(super) fn set_look(s: Style, l: Look, size: f32) { LOOKS.with_borrow_mut(|m| { m.insert(s, (l, size)); }) }
+
+/// An annotation: its page, and its place among that page's.
+pub(super) type At = (usize, usize);
+
+/// What the button held down is doing.
+pub(super) enum Act {
+    Stroke { page: usize, pts: Vec<Pt> },
+    Draw { page: usize, from: Pt, to: Pt },
+    Erase { page: usize, path: Vec<Pt> },
+    Move { at: At, from: Pt, by: Pt },
+    /// Which corner or side: -1, 0 or 1 across and down.
+    Size { at: At, side: (i8, i8), to: Rect },
+    End { at: At, which: usize, points: Vec<Pt> },
+}
+
+/// Drawn over a page until its picture has it.
+pub(super) struct Ghost { id: u64, pub page: usize, pub what: Seen, until: Option<u32> }
+#[derive(Clone)]
+pub(super) enum Seen {
+    New(Shape, Look),
+    /// What is at `from` on the page's picture, at `to`.
+    Moved { from: Rect, to: Rect },
+}
+
+/// The change being made: whoever has the lock makes it. The app closing, the main thread waits for
+/// the one at it, or takes it over.
+type Making = Arc<std::sync::Mutex<Option<Ask>>>;
+fn make(doc: &dyn quiet_pdf::Reader, m: &Making) -> Option<(Ask, Result<Option<quiet_pdf::Edited>, quiet_pdf::Error>)> {
+    let mut m = m.lock().unwrap_or_else(|p| p.into_inner());
+    let ask = m.take()?;
+    let done = match &ask { Ask::Do { edit, with, .. } => doc.edit(edit, with).map(Some), Ask::Step(back) => doc.step(*back) };
+    Some((ask, done))
+}
+
+enum Ask { Do { edit: Edit, with: Vec<u8>, ghost: Option<u64>, pick: bool, quiet: bool }, Step(bool) }
+
+/// Words being typed on a page: a new box, one there already, or a callout's.
+pub(super) struct Words { pub page: usize, pub rect: Rect, pub size: f32, pub look: Look, pub at: Option<At>, pub point: Option<Pt>, was: String, pub field: Entity<TextField>, _sub: Subscription }
+
+/// The card with an annotation's words and the answers to it, or a new note's.
+pub(super) struct Card { pub of: Of, pub field: Entity<TextField>, _sub: Subscription, /// Its own words are being changed, not answered.
+    pub again: bool }
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Of { New(usize, Pt), Mark(At) }
+
+struct Pen { page: usize, marker: bool, strokes: Vec<Vec<Pt>>, look: Look, _up: Task<()> }
+
+#[derive(Default)]
+pub(super) struct Editing {
+    /// The tools show.
+    pub on: bool,
+    pub tool: Option<Tool>,
+    pub marks: Option<Arc<Vec<Mark>>>,
+    pub picked: Option<At>,
+    pub over: super::tools::Over,
+    pub act: Option<Act>,
+    pub ghosts: Vec<Ghost>,
+    pub words: Option<Words>,
+    pub card: Option<Card>,
+    pub menu: Option<super::tools::Menu>,
+    pub signing: Option<super::tools::Signing>,
+    /// The bytes a picture or an attached file is made of, its name, and a picture's height for its width.
+    pub carry: Option<(Arc<Vec<u8>>, String, f32)>,
+    /// The pointer, for what the tool will put down.
+    pub pointer: Option<(usize, Pt)>,
+    pen: Option<Pen>,
+    queue: VecDeque<Ask>,
+    busy: Option<(Task<()>, Making)>,
+    ghost_id: u64,
+    /// What of its pictures a page has outgrown.
+    revs: HashMap<usize, u32>,
+    pub undo: usize,
+    pub redo: usize,
+    unsaved: bool,
+    writing: bool,
+    _save: Option<Task<()>>,
+}
+
+pub(super) enum Kept { Done((u64, Option<std::time::SystemTime>)), /// Another program changed it: ours is beside it.
+    Beside(PathBuf), Gone, Failed(String) }
+
+/// The changed file to its place, unless it is no longer the one that was read.
+fn keep(path: &Path, was: Option<(u64, Option<std::time::SystemTime>)>, bytes: &quiet_pdf::Bytes) -> Kept {
+    let now = super::stamp(path);
+    let [base, tail] = bytes.parts();
+    if now.is_none() { return Kept::Gone }
+    if now != was {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = |n: usize| { let n = if n == 0 { String::new() } else { format!(" {}", n + 1) }; path.with_file_name(format!("{stem} ({}{n}).pdf", tr("我的修改", "my changes"))) };
+        let to = (0..1000).map(name).find(|p| !p.exists()).unwrap_or_else(|| name(1000));
+        return match std::fs::write(&to, [base, tail].concat()) { Ok(()) => Kept::Beside(to), Err(e) => Kept::Failed(e.to_string()) }
+    }
+    match fdl_core::disk::replace_tail(path, base, tail) { Ok(()) => super::stamp(path).map_or(Kept::Gone, Kept::Done), Err(e) => Kept::Failed(format!("{e:#}")) }
+}
+
+/// A view opened.
+pub(super) fn opened(v: WeakEntity<PdfView>) { OPEN.with_borrow_mut(|o| { o.retain(|v| v.upgrade().is_some()); o.push(v) }) }
+
+/// Writes what the open PDFs' files don't have yet (the app is closing, or saving all).
+pub(crate) fn flush_all(cx: &mut App) {
+    let open = OPEN.with_borrow(|o| o.clone());
+    for v in open.into_iter().filter_map(|v| v.upgrade()) { v.update(cx, |v, cx| v.save_now(cx)) }
+}
+
+fn hit_line(a: Pt, b: Pt, p: Pt) -> f32 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let t = if dx == 0. && dy == 0. { 0. } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0., 1.) };
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+}
+fn inside(r: &Rect, p: Pt, by: f32) -> bool { p.0 >= r.x0 - by && p.0 <= r.x1 + by && p.1 >= r.y0 - by && p.1 <= r.y1 + by }
+
+/// Whether a press at `p` is on `m`; `by` is what counts as near, in points.
+pub(super) fn on_mark(m: &Mark, p: Pt, by: f32) -> bool {
+    match m.kind.as_str() {
+        _ if m.reply_to.is_some() || m.kind == "Popup" => false,
+        "Highlight" | "Underline" | "StrikeOut" | "Squiggly" => m.quads.iter().any(|q| inside(q, p, 0.)),
+        "Line" if m.points.len() == 2 => hit_line(m.points[0], m.points[1], p) <= by + m.width.unwrap_or(1.) / 2.,
+        // hollow: what is inside it stays in reach
+        "Square" | "Circle" if m.fill.is_none() => inside(&m.rect, p, by) && !inside(&m.rect, p, -(by + m.width.unwrap_or(1.))),
+        _ => inside(&m.rect, p, by / 2.),
+    }
+}
+pub(super) fn is_markup(m: &Mark) -> bool { matches!(m.kind.as_str(), "Highlight" | "Underline" | "StrikeOut" | "Squiggly") }
+pub(super) fn is_line(m: &Mark) -> bool { m.kind == "Line" && m.points.len() == 2 }
+/// Its size is its own to choose; an icon's isn't.
+pub(super) fn sizes(m: &Mark) -> bool { !is_markup(m) && !is_line(m) && !m.locked && !matches!(m.kind.as_str(), "Text" | "FileAttachment") && !(m.kind == "FreeText" && !m.points.is_empty()) }
+pub(super) fn moves(m: &Mark) -> bool { !is_markup(m) && !m.locked }
+
+/// `r` with the corner or side `side` at `p`; `even` keeps its proportions.
+fn sized(r: &Rect, side: (i8, i8), p: Pt, even: bool) -> Rect {
+    const LEAST: f32 = 6.;
+    let mut o = *r;
+    match side.0 { -1 => o.x0 = p.0.min(o.x1 - LEAST), 1 => o.x1 = p.0.max(o.x0 + LEAST), _ => {} }
+    match side.1 { -1 => o.y0 = p.1.min(o.y1 - LEAST), 1 => o.y1 = p.1.max(o.y0 + LEAST), _ => {} }
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
+    if even && side.0 != 0 && side.1 != 0 && w > 0. && h > 0. {
+        let k = ((o.x1 - o.x0) / w).max((o.y1 - o.y0) / h);
+        if side.0 < 0 { o.x0 = o.x1 - w * k } else { o.x1 = o.x0 + w * k }
+        if side.1 < 0 { o.y0 = o.y1 - h * k } else { o.y1 = o.y0 + h * k }
+    }
+    o
+}
+
+/// A box from one corner to the other, a square with ⇧; for a line, ⇧ keeps to the eighths of a turn.
+pub(super) fn boxed(a: Pt, b: Pt) -> Rect { Rect { x0: a.0.min(b.0), y0: a.1.min(b.1), x1: a.0.max(b.0), y1: a.1.max(b.1) } }
+fn squared(a: Pt, b: Pt) -> Pt { let d = (b.0 - a.0).abs().max((b.1 - a.1).abs()); (a.0 + d.copysign(b.0 - a.0), a.1 + d.copysign(b.1 - a.1)) }
+fn turned(a: Pt, b: Pt) -> Pt {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let step = std::f32::consts::FRAC_PI_4;
+    let t = (dy.atan2(dx) / step).round() * step;
+    let l = dx * t.cos() + dy * t.sin();
+    (a.0 + l * t.cos(), a.1 + l * t.sin())
+}
+
+/// Strokes scaled into a box `w` wide with its middle at `at`. They come in a unit of their own width.
+pub(super) fn placed(strokes: &[Vec<Pt>], at: Pt, w: f32) -> Vec<Vec<Pt>> {
+    let h = strokes.iter().flatten().map(|p| p.1).fold(0., f32::max);
+    strokes.iter().map(|s| s.iter().map(|p| (at.0 + (p.0 - 0.5) * w, at.1 + (p.1 - h / 2.) * w)).collect()).collect()
+}
+/// How wide a signature is put down.
+pub(super) const SIGN_W: f32 = 140.;
+pub(super) const STAMP_H: f32 = 34.;
+const TICK: f32 = 16.;
+
+impl Editing { pub(super) fn anew(on: bool) -> Self { Editing { on, ..Default::default() } } }
+
+impl PdfView {
+    // ---- the pages' pictures
+
+    /// How many changes page `n` has had: a picture made before the last is out of date.
+    pub(super) fn rev(&self, n: usize) -> u32 { self.edit.revs.get(&n).copied().unwrap_or(0) }
+
+    /// Page `n` shows itself as it is now: what stood in for it goes.
+    pub(super) fn settle_ghosts(&mut self, n: usize) {
+        if self.edit.ghosts.is_empty() { return }
+        let rev = self.rev(n);
+        let up = self.tiles_seen(n).iter().all(|(k, _): &(Key, _)| self.cache.sharp.get(k).is_some_and(|p| p.rev == rev));
+        if up { self.edit.ghosts.retain(|g| g.page != n || g.until.is_none_or(|u| u > rev)) }
+    }
+
+    pub(super) fn can_edit(&self) -> bool { cfg!(test) || self.doc.as_ref().is_some_and(|d| d.isolated()) }
+
+    pub(super) fn mark(&self, at: At) -> Option<&Mark> { self.edit.marks.as_ref()?.iter().find(|m| (m.page, m.index) == at) }
+
+    /// The top annotation under a point of the window. While a change is on its way their places may be about to shift.
+    pub(super) fn mark_at(&self, p: Point<Pixels>) -> Option<&Mark> {
+        if self.edit.busy.is_some() || !self.edit.queue.is_empty() { return None }
+        let (n, x, y) = self.on_page(p)?;
+        let k = self.sheets.all.get(n)?.k;
+        self.edit.marks.as_ref()?.iter().rev().find(|m| m.page == n && on_mark(m, (x, y), NEAR / k))
+    }
+
+    // ---- changes on their way
+
+    pub(super) fn ask(&mut self, edit: Edit, with: Vec<u8>, seen: Option<(usize, Seen)>, pick: bool, cx: &mut Context<Self>) {
+        if !self.can_edit() { return self.say(tr("这个文件现在不能编辑", "This file can’t be edited now"), cx) }
+        let ghost = seen.map(|(page, what)| {
+            self.edit.ghost_id += 1;
+            self.edit.ghosts.push(Ghost { id: self.edit.ghost_id, page, what, until: None });
+            self.edit.ghost_id
+        });
+        let quiet = matches!(edit, Edit::Erase { .. });
+        self.edit.queue.push_back(Ask::Do { edit, with, ghost, pick, quiet });
+        self.next_ask(cx);
+        cx.notify();
+    }
+
+    pub(super) fn step_edit(&mut self, back: bool, cx: &mut Context<Self>) {
+        // a stroke not in the file yet is the last thing done
+        if back && let Some(p) = &mut self.edit.pen {
+            p.strokes.pop();
+            if p.strokes.is_empty() { self.edit.pen = None }
+            return cx.notify()
+        }
+        self.lift_pen(cx);
+        if self.doc.is_none() || (if back { self.edit.undo } else { self.edit.redo }) == 0 && self.edit.queue.is_empty() && self.edit.busy.is_none() { return }
+        (self.edit.picked, self.edit.card) = (None, None);
+        self.edit.queue.push_back(Ask::Step(back));
+        self.next_ask(cx);
+        cx.notify();
+    }
+
+    fn next_ask(&mut self, cx: &mut Context<Self>) {
+        if self.edit.busy.is_some() { return }
+        let Some(doc) = self.doc.clone() else { return };
+        let Some(ask) = self.edit.queue.pop_front() else { return };
+        let making: Making = Arc::new(std::sync::Mutex::new(Some(ask)));
+        let m = making.clone();
+        let work = cx.background_executor().spawn(async move {
+            let (ask, done) = make(&*doc, &m)?;
+            let marks = if matches!(done, Ok(Some(_))) { doc.marks().ok() } else { None };
+            Some((ask, done, marks))
+        });
+        self.edit.busy = Some((cx.spawn(async move |this, cx| {
+            let Some((ask, done, marks)) = work.await else { return };
+            let _ = this.update(cx, |v, cx| {
+                v.edit.busy = None;
+                v.asked(ask, done, marks, cx);
+                v.next_ask(cx);
+                cx.notify();
+            });
+        }), making));
+    }
+
+    fn asked(&mut self, ask: Ask, done: Result<Option<quiet_pdf::Edited>, quiet_pdf::Error>, marks: Option<Vec<Mark>>, cx: &mut Context<Self>) {
+        let (ghost, pick, quiet) = match &ask { Ask::Do { ghost, pick, quiet, .. } => (*ghost, *pick, *quiet), Ask::Step(_) => (None, false, false) };
+        match done {
+            Ok(None) => {}
+            Ok(Some(done)) => {
+                (self.edit.undo, self.edit.redo) = (done.undo, done.redo);
+                if let Some(m) = marks { self.edit.marks = Some(Arc::new(m)) }
+                match &done.touched {
+                    Touched::Pages(pages) => for p in pages {
+                        *self.edit.revs.entry(*p).or_insert(0) += 1;
+                        self.cache.failed.remove(p);
+                    },
+                    Touched::All => self.pages_changed(cx),
+                }
+                if let Some(id) = ghost {
+                    let revs = &self.edit.revs;
+                    for g in self.edit.ghosts.iter_mut().filter(|g| g.id == id) { g.until = Some(revs.get(&g.page).copied().unwrap_or(0)) }
+                }
+                if pick && let Ask::Do { edit: Edit::Add { page, .. }, .. } = &ask {
+                    self.edit.picked = self.edit.marks.as_ref().and_then(|m| m.iter().rfind(|m| m.page == *page && m.reply_to.is_none())).map(|m| (m.page, m.index));
+                }
+                if self.edit.picked.is_some_and(|at| self.mark(at).is_none()) { self.edit.picked = None }
+                if let Some(Card { of: Of::Mark(at), .. }) = self.edit.card && self.mark(at).is_none() { self.edit.card = None }
+                self.changed(cx);
+            }
+            Err(e) => {
+                if let Some(id) = ghost { self.edit.ghosts.retain(|g| g.id != id) }
+                if cfg!(test) { eprintln!("pdf edit: {e}") }
+                log::info!("pdf edit: {e}");
+                if quiet { return }
+                self.say(match e {
+                    quiet_pdf::Error::Forbidden => tr("文件的作者不允许修改", "The file’s author doesn’t allow changes"),
+                    _ => tr("没能修改这个文件", "The change couldn’t be made"),
+                }, cx);
+            }
+        }
+    }
+
+    /// Pages came, went, moved or turned: everything is read again, the same place staying in sight.
+    fn pages_changed(&mut self, cx: &mut Context<Self>) {
+        self.start = self.place.get();
+        self.drop_cache(cx);
+        self.edit.revs.clear();
+        self.edit.ghosts.clear();
+        (self.laid, self.sel, self.back, self.jumped, self.edit.picked, self.edit.pointer) = (None, None, None, None, None, None);
+        self.outline = Default::default();
+        if self.find.is_some() { self.find = None }
+    }
+
+    pub(super) fn say(&self, s: &'static str, cx: &mut Context<Self>) { self.tell(cx, move |e, cx| e.toast(s, cx)) }
+
+    // ---- saving
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.edit.unsaved = true;
+        self.edit._save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE).await;
+            let _ = this.update(cx, |v, cx| v.save(cx));
+        }));
+    }
+
+    pub(super) fn unsaved(&self) -> bool { self.edit.unsaved || self.edit.writing }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.edit.writing || !self.edit.unsaved { return }
+        let Some(bytes) = self.doc.as_ref().and_then(|d| d.bytes()) else { return };
+        (self.edit.unsaved, self.edit.writing) = (false, true);
+        let (path, was) = (self.path.clone(), self.stamp);
+        let work = cx.background_executor().spawn(async move { keep(&path, was, &bytes) });
+        // detached: closed meanwhile, it is still written
+        cx.spawn(async move |this, cx| {
+            let kept = work.await;
+            let _ = this.update(cx, |v, cx| {
+                v.edit.writing = false;
+                v.kept(kept, cx);
+                if v.edit.unsaved { v.changed(cx) }
+            });
+        }).detach();
+    }
+
+    /// Saved before going on: the window or the app closes.
+    pub(super) fn save_now(&mut self, cx: &mut Context<Self>) {
+        self.finish_words(cx);
+        self.lift_pen(cx);
+        // what is still on its way, here and now
+        if let Some(doc) = self.doc.clone() {
+            // its answer, if it got that far, is still on its way here: it is changed whatever it was
+            let first = self.edit.busy.take().map(|b| b.1);
+            self.edit.unsaved |= first.is_some();
+            let queue = std::mem::take(&mut self.edit.queue);
+            for m in first.into_iter().chain(queue.into_iter().map(|a| Arc::new(std::sync::Mutex::new(Some(a))))) {
+                if let Some((a, done)) = make(&*doc, &m) {
+                    let marks = doc.marks().ok();
+                    self.asked(a, done, marks, cx);
+                }
+            }
+            if !self.edit.unsaved && !self.edit.writing { return }
+            if let Some(b) = doc.bytes() {
+                // one being written lands first or not at all: the same bytes or older ones
+                for _ in 0..200 { if !self.edit.writing || super::stamp(&self.path) != self.stamp { break } std::thread::sleep(Duration::from_millis(5)) }
+                if self.edit.writing { self.stamp = super::stamp(&self.path) }
+                let k = keep(&self.path, self.stamp, &b);
+                (self.edit.unsaved, self.edit.writing) = (false, false);
+                self.kept(k, cx);
+            }
+        }
+    }
+
+    fn kept(&mut self, k: Kept, cx: &mut Context<Self>) {
+        match k {
+            Kept::Done(stamp) => self.stamp = Some(stamp),
+            Kept::Beside(p) => {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let t = crate::design::Toast::new(crate::ui::ToastKind::Info, tr("另一个程序改了这个文件", "Another program changed this file"))
+                    .description(crate::localized_format!("你的修改另存成了「{}」", "Your changes were saved as “{}”", name));
+                self.tell(cx, move |e, cx| e.toast_with(t, cx));
+                self.reopen(cx);
+            }
+            Kept::Gone => { self.edit.unsaved = true; self.say(tr("文件已移走或删除，修改没有保存", "The file was moved or deleted. Your changes aren’t saved."), cx) }
+            Kept::Failed(e) => { log::warn!("pdf save: {e}"); self.edit.unsaved = true; self.say(tr("没能保存这个 PDF，下次修改时会再试", "This PDF couldn’t be saved. Quiet will try again after your next change."), cx) }
+        }
+    }
+
+    /// The view goes: what it hasn't saved is, off the main thread.
+    pub(super) fn save_leaving(&mut self, cx: &mut App) {
+        let words = self.words_edit(cx);
+        let pen = self.edit.pen.take().map(|p| (pen_edit(&p), Vec::new()));
+        let first = self.edit.busy.take().map(|b| b.1);
+        let queue: Vec<Ask> = std::mem::take(&mut self.edit.queue).into();
+        if !self.edit.unsaved && queue.is_empty() && first.is_none() && words.is_none() && pen.is_none() { return }
+        let Some(doc) = self.doc.clone() else { return };
+        let (path, mut was, writing) = (self.path.clone(), self.stamp, self.edit.writing);
+        cx.background_executor().spawn(async move {
+            for m in first.into_iter().chain(queue.into_iter().map(|a| Arc::new(std::sync::Mutex::new(Some(a))))) { make(&*doc, &m); }
+            for (e, with) in words.into_iter().map(|e| (e, Vec::new())).chain(pen) { let _ = doc.edit(&e, &with); }
+            if writing {
+                for _ in 0..400 { if super::stamp(&path) != was { break } std::thread::sleep(Duration::from_millis(5)) }
+                was = super::stamp(&path);
+            }
+            if let Some(b) = doc.bytes() && let Kept::Failed(e) = keep(&path, was, &b) { log::warn!("pdf save: {e}") }
+        }).detach();
+    }
+
+    // ---- the tools at work
+
+    pub(super) fn take_tool(&mut self, t: Option<Tool>, cx: &mut Context<Self>) {
+        self.finish_words(cx);
+        self.close_card(cx);
+        self.lift_pen(cx);
+        // words selected first, then the tool: they are marked, and the tool stays away
+        if let Some(Tool::Mark(k)) = &t && self.sel.is_some_and(|s| !s.is_empty()) { self.mark_selection(*k, None, cx); return }
+        self.edit.on |= t.is_some();
+        self.edit.tool = t;
+        (self.edit.picked, self.edit.act, self.edit.menu, self.edit.pointer, self.sel) = (None, None, None, None, None);
+        self.hover = Hover::None;
+        cx.notify();
+    }
+
+    /// The words selected highlighted (or underlined…), in `color` or the one last used.
+    pub(super) fn mark_selection(&mut self, kind: Markup, color: Option<Rgb>, cx: &mut Context<Self>) {
+        let Some(sel) = self.sel.filter(|s| !s.is_empty()) else { return };
+        let style = if kind == Markup::Highlight { Style::Light } else { Style::Under };
+        let (mut l, size) = look(style);
+        if let Some(c) = color { l.color = c; set_look(style, l, size) }
+        l.width = 1.;
+        let (a, b) = sel.ends();
+        for n in a.page..=b.page.min(self.sheets.all.len().saturating_sub(1)) {
+            let Some(t) = self.cache.texts.get(&n) else { continue };
+            let Some(r) = sel.on(n, t.text.len()) else { continue };
+            let rects = t.rects(r);
+            if rects.is_empty() { continue }
+            let shape = Shape::Markup { kind, rects };
+            self.ask(Edit::Add { page: n, shape: shape.clone(), look: l, text: String::new() }, vec![], Some((n, Seen::New(shape, l))), false, cx);
+        }
+        self.sel = None;
+        cx.notify();
+    }
+
+    fn add(&mut self, page: usize, shape: Shape, l: Look, text: String, with: Vec<u8>, seen: bool, cx: &mut Context<Self>) {
+        let stays = self.edit.tool.as_ref().is_some_and(|t| t.stays());
+        if !stays { self.edit.tool = None }
+        let ghost = seen.then(|| (page, Seen::New(shape.clone(), l)));
+        self.ask(Edit::Add { page, shape, look: l, text }, with, ghost, !stays, cx);
+    }
+
+    /// A point of the window on page `n`, kept inside it.
+    fn within(&self, n: usize, p: Point<Pixels>) -> Option<Pt> {
+        let (vx, vy, ..) = self.window_on();
+        let at = p - self.area.get().origin;
+        let s = self.sheets.all.get(n)?;
+        Some((((f32::from(at.x) + vx - s.x) / s.k).clamp(0., s.w / s.k), ((f32::from(at.y) + vy - s.y) / s.k).clamp(0., s.h / s.k)))
+    }
+
+    /// The handle of what is picked under the pointer.
+    pub(super) fn handle_at(&self, p: Point<Pixels>) -> Option<(At, Handle)> {
+        let at = self.edit.picked?;
+        let m = self.mark(at).filter(|m| !m.locked)?;
+        let s = self.sheets.all.get(at.0)?;
+        let q = self.within(at.0, p)?;
+        let near = |c: Pt| (c.0 - q.0).abs() * s.k <= HANDLE && (c.1 - q.1).abs() * s.k <= HANDLE;
+        if is_line(m) { return m.points.iter().position(|c| near(*c)).map(|i| (at, Handle::End(i))) }
+        if !sizes(m) { return None }
+        handles(&m.rect).into_iter().find(|(_, c)| near(*c)).map(|(side, _)| (at, Handle::Side(side)))
+    }
+
+    /// The left button went down: whether the tool, or an annotation, took it.
+    pub(super) fn edit_press(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.edit.menu = None;
+        let typed = self.edit.words.is_some();
+        self.finish_words(cx);
+        let carded = self.edit.card.is_some();
+        self.close_card(cx);
+        let Some((n, x, y)) = self.on_page(ev.position) else { return false };
+        let Some(p) = self.within(n, ev.position) else { return false };
+        let off = (x - p.0).abs() > 0.5 || (y - p.1).abs() > 0.5;
+        if let Some(t) = self.edit.tool.clone() {
+            // a click that ended typing only ended it
+            if off || typed && matches!(t, Tool::Text | Tool::Callout) { return true }
+            match t {
+                Tool::Mark(k) => {
+                    // a scan has no words to follow: a highlighter by hand
+                    let bare = self.cache.texts.get(&n).is_some_and(|t| t.glyphs.is_empty());
+                    if !(bare && k == Markup::Highlight) { return false }
+                    self.edit.act = Some(Act::Stroke { page: n, pts: vec![p] });
+                }
+                Tool::Pen | Tool::Marker => self.edit.act = Some(Act::Stroke { page: n, pts: vec![p] }),
+                Tool::Eraser => self.edit.act = Some(Act::Erase { page: n, path: vec![p] }),
+                Tool::Text | Tool::Callout | Tool::Box(_) | Tool::Line { .. } => self.edit.act = Some(Act::Draw { page: n, from: p, to: p }),
+                Tool::Note => { self.edit.tool = None; self.open_card(Of::New(n, p), window, cx) }
+                Tool::Tick(k) => { let h = TICK / 2.; self.add(n, Shape::Tick(k, Rect { x0: p.0 - h, y0: p.1 - h, x1: p.0 + h, y1: p.1 + h }), look(Style::Pen).0, String::new(), vec![], false, cx) }
+                Tool::Stamp(w) => self.add(n, Shape::Stamp { at: p, height: STAMP_H, words: w }, look(Style::Stamp).0, String::new(), vec![], false, cx),
+                Tool::Sign(s) => self.add(n, Shape::Signature(placed(&s, p, SIGN_W)), look(Style::Sign).0, String::new(), vec![], true, cx),
+                Tool::Picture => if let Some((b, _, tall)) = self.edit.carry.take() { let r = self.picture_box(n, p, tall); self.add(n, Shape::Picture(r), Look::default(), String::new(), b.to_vec(), false, cx) }
+                Tool::File => if let Some((b, name, _)) = self.edit.carry.take() { self.add(n, Shape::File { at: p, name }, Look { color: INKS[5], ..Look::default() }, String::new(), b.to_vec(), false, cx) }
+            }
+            cx.notify();
+            return true
+        }
+        if off { self.edit.picked = None; return carded }
+        if let Some((at, h)) = self.handle_at(ev.position) {
+            let Some(m) = self.mark(at).cloned() else { return false };
+            self.edit.act = Some(match h { Handle::Side(side) => Act::Size { at, side, to: m.rect }, Handle::End(which) => Act::End { at, which, points: m.points } });
+            return true
+        }
+        let hit = self.mark_at(ev.position).cloned();
+        // under words marked, the words are still there to select: a plain click picks the mark (`edit_release`)
+        if let Some(m) = hit.filter(|m| !is_markup(m)) {
+            let at = (m.page, m.index);
+            self.edit.picked = Some(at);
+            self.sel = None;
+            if ev.click_count == 2 && m.kind == "FreeText" && !m.locked { self.edit_words(&m, window, cx); return true }
+            if m.kind == "Text" || ev.click_count == 2 { self.open_card(Of::Mark(at), window, cx) }
+            else if moves(&m) { self.edit.act = Some(Act::Move { at, from: p, by: (0., 0.) }) }
+            cx.notify();
+            return true
+        }
+        self.edit.picked = None;
+        false
+    }
+
+    pub(super) fn picture_box(&self, n: usize, p: Pt, tall: f32) -> Rect {
+        let (w, h) = self.sheets.all.get(n).map_or((595., 842.), |s| (s.w / s.k, s.h / s.k));
+        let wide = (w * 0.35).min(h * 0.5 / tall.max(0.01));
+        let (w2, h2) = (wide / 2., wide * tall / 2.);
+        Rect { x0: p.0 - w2, y0: p.1 - h2, x1: p.0 + w2, y1: p.1 + h2 }
+    }
+
+    /// The pointer moved with the button down; whether it was the tool's or the annotation's.
+    pub(super) fn edit_drag(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) -> bool {
+        let page = match &self.edit.act { None => return false, Some(Act::Stroke { page, .. } | Act::Draw { page, .. } | Act::Erase { page, .. }) => *page, Some(Act::Move { at, .. } | Act::Size { at, .. } | Act::End { at, .. }) => at.0 };
+        let Some(p) = self.within(page, p) else { return true };
+        let k = self.sheets.all.get(page).map_or(1., |s| s.k);
+        let line = matches!(self.edit.tool, Some(Tool::Line { .. }));
+        let rect = match &self.edit.act { Some(Act::Size { at, .. }) => self.mark(*at).map(|m| (m.rect, m.kind == "Stamp")), _ => None };
+        let far = |a: &Pt| (a.0 - p.0).hypot(a.1 - p.1) * k > 1.2;
+        match self.edit.act.as_mut() {
+            Some(Act::Stroke { pts, .. }) => if shift { let a = pts[0]; *pts = vec![a, turned(a, p)] } else if pts.last().is_none_or(far) { pts.push(p) },
+            Some(Act::Erase { path, .. }) => if path.last().is_none_or(far) { path.push(p) },
+            Some(Act::Draw { from, to, .. }) => *to = if !shift { p } else if line { turned(*from, p) } else { squared(*from, p) },
+            Some(Act::Move { from, by, .. }) => { *by = (p.0 - from.0, p.1 - from.1); if shift { if by.0.abs() > by.1.abs() { by.1 = 0. } else { by.0 = 0. } } }
+            // a picture or a signature keeps its shape, a box doesn't; ⇧ the other way round
+            Some(Act::Size { side, to, .. }) => if let Some((r, even)) = rect { *to = sized(&r, *side, p, even != shift) },
+            Some(Act::End { which, points, .. }) => { let other = points[1 - (*which).min(1)]; if let Some(q) = points.get_mut(*which) { *q = if shift { turned(other, p) } else { p } } }
+            None => {}
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn edit_release(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(act) = self.edit.act.take() else { return false };
+        match act {
+            Act::Stroke { page, pts } => {
+                let marker = self.edit.tool != Some(Tool::Pen);
+                // a dot is a stroke as well
+                let pts = if pts.len() == 1 { vec![pts[0], (pts[0].0 + 0.1, pts[0].1)] } else { pts };
+                let mut l = look(if marker { Style::Light } else { Style::Pen }).0;
+                if marker { l.opacity = 0.5 }
+                if self.edit.pen.as_ref().is_some_and(|p| p.page != page || p.marker != marker || p.look != l) { self.lift_pen(cx) }
+                let mut strokes = self.edit.pen.take().map(|p| p.strokes).unwrap_or_default();
+                strokes.push(pts);
+                let up = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(PEN_UP).await;
+                    let _ = this.update(cx, |v, cx| if !matches!(v.edit.act, Some(Act::Stroke { .. })) { v.lift_pen(cx) });
+                });
+                self.edit.pen = Some(Pen { page, marker, strokes, look: l, _up: up });
+            }
+            Act::Draw { page, from, to } => {
+                let k = self.sheets.all.get(page).map_or(1., |s| s.k);
+                let click = (from.0 - to.0).hypot(from.1 - to.1) * k < 4.;
+                let r = boxed(from, to);
+                match self.edit.tool.clone() {
+                    Some(Tool::Box(o)) => {
+                        let r = if click { Rect { x0: from.0, y0: from.1, x1: from.0 + 100., y1: from.1 + 60. } } else { r };
+                        self.add(page, Shape::Box(o, r), look(Style::Shape).0, String::new(), vec![], true, cx)
+                    }
+                    Some(Tool::Line { arrow }) => if !click { self.add(page, Shape::Line { from, to, arrow }, look(Style::Shape).0, String::new(), vec![], true, cx) },
+                    Some(Tool::Text) => {
+                        let (_, size) = look(Style::Words);
+                        let wide = self.sheets.all.get(page).map_or(595., |s| s.w / s.k);
+                        let r = if click || r.x1 - r.x0 < 20. { Rect { x0: from.0, y0: from.1 - size * 0.7, x1: (from.0 + 220.).min(wide - 8.).max(from.0 + 40.), y1: from.1 } } else { r };
+                        self.type_words(page, r, None, None, "", window, cx)
+                    }
+                    Some(Tool::Callout) => {
+                        // from what it is about to where its words go
+                        let at = if click { (from.0 + 60., from.1 - 40.) } else { to };
+                        let left = at.0 < from.0;
+                        let r = Rect { x0: if left { at.0 - 140. } else { at.0 }, y0: at.1 - 12., x1: if left { at.0 } else { at.0 + 140. }, y1: at.1 + 12. };
+                        self.type_words(page, r, None, Some(from), "", window, cx)
+                    }
+                    _ => {}
+                }
+            }
+            Act::Erase { page, path } => {
+                let k = self.sheets.all.get(page).map_or(1., |s| s.k);
+                let radius = 7. / k;
+                // a quick one's points are far apart: where it went between them counts
+                let trail = path.iter().fold(Rect { x0: f32::MAX, y0: f32::MAX, x1: f32::MIN, y1: f32::MIN }, |b, p| Rect { x0: b.x0.min(p.0), y0: b.y0.min(p.1), x1: b.x1.max(p.0), y1: b.y1.max(p.1) });
+                let near = |r: &Rect| r.x0 - radius <= trail.x1 && r.x1 + radius >= trail.x0 && r.y0 - radius <= trail.y1 && r.y1 + radius >= trail.y0;
+                let mut hit: Vec<At> = self.edit.marks.iter().flat_map(|m| m.iter()).filter(|m| m.page == page && m.kind == "Ink" && !m.locked && near(&m.rect)).map(|m| (m.page, m.index)).collect();
+                // from the last: one rubbed out whole goes, and those after it move up
+                hit.sort_unstable();
+                for at in hit.into_iter().rev() { self.ask(Edit::Erase { at, path: path.clone(), radius }, vec![], None, false, cx) }
+            }
+            Act::Move { at, by, .. } => if (by.0.hypot(by.1)) * self.sheets.all.get(at.0).map_or(1., |s| s.k) >= 2. { self.move_mark(at, by, cx) },
+            Act::Size { at, to, .. } => if let Some(r) = self.mark(at).map(|m| m.rect) && r != to { self.ask(Edit::Resize { at, rect: to }, vec![], Some((at.0, Seen::Moved { from: r, to })), false, cx) },
+            Act::End { at, points, .. } => self.ask(Edit::Reshape { at, points }, vec![], None, false, cx),
+        }
+        cx.notify();
+        true
+    }
+
+    fn move_mark(&mut self, at: At, by: Pt, cx: &mut Context<Self>) {
+        let Some(r) = self.mark(at).map(|m| m.rect) else { return };
+        let to = Rect { x0: r.x0 + by.0, y0: r.y0 + by.1, x1: r.x1 + by.0, y1: r.y1 + by.1 };
+        self.ask(Edit::Move { at, by }, vec![], Some((at.0, Seen::Moved { from: r, to })), false, cx);
+    }
+
+    /// The arrows, with something picked.
+    pub(super) fn nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.edit.picked.filter(|at| self.mark(*at).is_some_and(moves)) else { return false };
+        // one step at a time: held down, the key repeats faster than a page is drawn
+        if self.edit.busy.is_none() { self.move_mark(at, (x, y), cx) }
+        true
+    }
+
+    pub(super) fn remove_picked(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(at) = self.edit.picked.take() else { return false };
+        self.edit.card = None;
+        self.ask(Edit::Remove(vec![at]), vec![], None, false, cx);
+        true
+    }
+
+    /// The pen has been up for a while, or another tool is taken: what it drew is one drawing.
+    pub(super) fn lift_pen(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.edit.pen.take() else { return };
+        let Edit::Add { shape, .. } = pen_edit(&p) else { return };
+        self.ask(pen_edit(&p), vec![], Some((p.page, Seen::New(shape, p.look))), false, cx);
+    }
+
+    /// The strokes not in the file yet.
+    pub(super) fn wet(&self) -> Option<(usize, Shape, Look)> {
+        self.edit.pen.as_ref().map(|p| (p.page, if p.marker { Shape::Marker(p.strokes.clone()) } else { Shape::Ink(p.strokes.clone()) }, p.look))
+    }
+
+    // ---- words typed on a page
+
+    #[allow(clippy::too_many_arguments)]
+    fn type_words(&mut self, page: usize, rect: Rect, at: Option<At>, point: Option<Pt>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (l, size) = look(Style::Words);
+        self.edit.tool = None;
+        let field = cx.new(|cx| {
+            let mut f = TextField::new("", cx);
+            (f.wrap, f.multiline, f.max_len) = (true, true, Some(20_000));
+            f.font = Some(if cfg!(target_os = "linux") { "DejaVu Sans" } else { "Arial" });
+            f.set_text(text, cx);
+            f
+        });
+        let _sub = cx.subscribe_in(&field, window, |v, _, ev: &TextFieldEvent, window, cx| match ev {
+            TextFieldEvent::Cancel | TextFieldEvent::SecondarySubmit => { v.finish_words(cx); window.focus(&v.focus, cx); cx.notify() }
+            _ => cx.notify(),
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.edit.words = Some(Words { page, rect, size, look: l, at, point, was: text.into(), field, _sub });
+        cx.notify();
+    }
+
+    fn edit_words(&mut self, m: &Mark, window: &mut Window, cx: &mut Context<Self>) {
+        // a callout's box is part of its rectangle: its words are changed in the card
+        if !m.points.is_empty() { return self.open_card(Of::Mark((m.page, m.index)), window, cx) }
+        self.type_words(m.page, m.rect, Some((m.page, m.index)), None, m.text.as_deref().unwrap_or(""), window, cx);
+        if let Some(w) = &mut self.edit.words { w.size = m.size.unwrap_or(12.); if let Some(c) = m.color { w.look.color = c } }
+    }
+
+    fn words_edit(&self, cx: &App) -> Option<Edit> {
+        let w = self.edit.words.as_ref()?;
+        let text = w.field.read(cx).text.trim_end().to_string();
+        if text == w.was { return None }
+        Some(match (w.at, w.point) {
+            (Some(at), _) if text.trim().is_empty() => Edit::Remove(vec![at]),
+            (Some(at), _) => Edit::SetText { at, text },
+            _ if text.trim().is_empty() => return None,
+            (None, Some(point)) => Edit::Add { page: w.page, shape: Shape::Callout { rect: w.rect, point, size: w.size }, look: w.look, text },
+            (None, None) => Edit::Add { page: w.page, shape: Shape::Text { rect: Rect { y1: w.rect.y0 + 4., ..w.rect }, size: w.size }, look: w.look, text },
+        })
+    }
+
+    pub(super) fn finish_words(&mut self, cx: &mut Context<Self>) {
+        let Some(e) = self.words_edit(cx) else { self.edit.words = None; return };
+        self.edit.words = None;
+        let pick = matches!(e, Edit::Add { .. });
+        self.ask(e, vec![], None, pick, cx);
+    }
+
+    // ---- the card
+
+    pub(super) fn open_card(&mut self, of: Of, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = match of { Of::New(..) => true, Of::Mark(at) => self.mark(at).is_none_or(|m| m.text.is_none()) };
+        let field = cx.new(|cx| {
+            let mut f = TextField::new(if empty { tr("写批注", "Add a comment") } else { crate::l10n::text("回复") }, cx);
+            (f.wrap, f.shift_newline, f.max_len) = (true, true, Some(20_000));
+            f
+        });
+        let _sub = cx.subscribe_in(&field, window, |v, _, ev: &TextFieldEvent, window, cx| match ev {
+            TextFieldEvent::Submit | TextFieldEvent::SecondarySubmit => { v.send_card(window, cx) }
+            TextFieldEvent::Cancel => { v.edit.card = None; window.focus(&v.focus, cx); cx.notify() }
+            _ => cx.notify(),
+        });
+        window.focus(&field.focus_handle(cx), cx);
+        self.edit.card = Some(Card { of, field, _sub, again: false });
+        cx.notify();
+    }
+
+    /// The words already there, to be changed.
+    pub(super) fn card_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Card { of: Of::Mark(at), field, .. }) = &self.edit.card else { return };
+        let (text, field) = (self.mark(*at).and_then(|m| m.text.clone()).unwrap_or_default(), field.clone());
+        field.update(cx, |f, cx| { f.set_text(&text, cx); f.select_all_text(cx) });
+        window.focus(&field.focus_handle(cx), cx);
+        if let Some(c) = &mut self.edit.card { c.again = true }
+        cx.notify();
+    }
+
+    pub(super) fn send_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let new = matches!(&self.edit.card, Some(c) if matches!(c.of, Of::New(..)));
+        self.put_card(cx);
+        if new { self.edit.card = None; window.focus(&self.focus, cx) }
+        cx.notify();
+    }
+
+    fn put_card(&mut self, cx: &mut Context<Self>) {
+        let Some(c) = &mut self.edit.card else { return };
+        let text = c.field.read(cx).text.trim().to_string();
+        if text.is_empty() { return }
+        let (of, again) = (c.of, std::mem::take(&mut c.again));
+        c.field.update(cx, |f, cx| f.set_text("", cx));
+        match of {
+            Of::New(page, p) => self.ask(Edit::Add { page, shape: Shape::Note(p), look: Look { color: INKS[3], ..Look::default() }, text }, vec![], None, true, cx),
+            Of::Mark(at) => {
+                let bare = self.mark(at).is_none_or(|m| m.text.is_none());
+                self.ask(if bare || again { Edit::SetText { at, text } } else { Edit::Reply { at, text } }, vec![], None, false, cx)
+            }
+        }
+    }
+
+    /// Clicked away: what was written stays.
+    pub(super) fn close_card(&mut self, cx: &mut Context<Self>) { self.put_card(cx); self.edit.card = None }
+
+    // ---- what is picked, or in hand, looks otherwise
+
+    pub(super) fn restyle(&mut self, color: Option<Rgb>, width: Option<f32>, fill: Option<Option<Rgb>>, size: Option<f32>, cx: &mut Context<Self>) {
+        let style = match self.edit.picked.and_then(|at| self.mark(at)) { Some(m) => style_of(m), None => self.edit.tool.as_ref().and_then(|t| t.style()) };
+        if let Some(s) = style {
+            let (mut l, mut z) = look(s);
+            if let Some(c) = color { l.color = c }
+            if let Some(w) = width { l.width = w }
+            if let Some(f) = fill { l.fill = f }
+            if let Some(n) = size { z = n }
+            set_look(s, l, z);
+        }
+        if let Some(at) = self.edit.picked { self.ask(Edit::Restyle { at, color, opacity: None, width, fill, size }, vec![], None, false, cx) }
+        cx.notify();
+    }
+}
+
+fn pen_edit(p: &Pen) -> Edit {
+    Edit::Add { page: p.page, shape: if p.marker { Shape::Marker(p.strokes.clone()) } else { Shape::Ink(p.strokes.clone()) }, look: p.look, text: String::new() }
+}
+
+pub(super) fn style_of(m: &Mark) -> Option<Style> {
+    Some(match m.kind.as_str() {
+        "Highlight" => Style::Light,
+        "Underline" | "StrikeOut" | "Squiggly" => Style::Under,
+        "FreeText" => Style::Words,
+        "Ink" => Style::Pen,
+        "Square" | "Circle" | "Line" => Style::Shape,
+        "Stamp" if m.restylable && m.color.is_some() => Style::Stamp,
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Handle { Side((i8, i8)), End(usize) }
+
+pub(super) fn handles(r: &Rect) -> [((i8, i8), Pt); 8] {
+    let (cx, cy) = ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.);
+    [((-1, -1), (r.x0, r.y0)), ((1, -1), (r.x1, r.y0)), ((-1, 1), (r.x0, r.y1)), ((1, 1), (r.x1, r.y1)), ((0, -1), (cx, r.y0)), ((0, 1), (cx, r.y1)), ((-1, 0), (r.x0, cy)), ((1, 0), (r.x1, cy))]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Rect, hit_line, placed, sized, squared, turned};
+
+    #[test]
+    fn boxes_and_lines_as_they_are_dragged() {
+        let r = Rect { x0: 10., y0: 10., x1: 30., y1: 20. };
+        assert_eq!(sized(&r, (1, 1), (50., 40.), false), Rect { x0: 10., y0: 10., x1: 50., y1: 40. });
+        // in proportion, whichever way it grew more
+        assert_eq!(sized(&r, (1, 1), (50., 60.), true), Rect { x0: 10., y0: 10., x1: 110., y1: 60. });
+        // past its other side it stops
+        assert_eq!(sized(&r, (-1, 0), (90., 0.), false), Rect { x0: 24., ..r });
+        assert_eq!(squared((0., 0.), (-10., 4.)), (-10., 10.));
+        let t = turned((0., 0.), (10., 1.));
+        assert!(t.1.abs() < 0.001 && (t.0 - 10.).abs() < 0.001);
+        assert!(hit_line((0., 0.), (10., 0.), (5., 3.)) == 3. && hit_line((0., 0.), (10., 0.), (13., 4.)) == 5.);
+        assert_eq!(placed(&[vec![(0., 0.), (1., 0.5)]], (100., 100.), 40.), vec![vec![(80., 90.), (120., 110.)]]);
+    }
+}

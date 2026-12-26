@@ -131,6 +131,7 @@ pub struct TextField {
     /// Draw no caret even when focused (a field that takes keys before it
     /// looks focused, like the emoji search).
     pub hide_caret: bool,
+    pub caret_color: Option<Hsla>,
     /// 平滑光标 (#806): the caret on its way, as the page's (caret_glide.rs).
     glide: crate::rich_text::caret_glide::CaretGlide,
     selecting: bool,
@@ -230,6 +231,7 @@ impl TextField {
             tab_events: false,
             shift_newline: false,
             hide_caret: false,
+            caret_color: None,
             glide: Default::default(),
             selecting: false,
             pointer_hidden: false,
@@ -902,6 +904,7 @@ impl Render for TextField {
             cache: self.cache.clone(),
             secondary: Vec::new(),
             secondary_ends: Vec::new(),
+            caret_color: self.caret_color,
             show_caret: focused && !self.hide_caret && self.sel.is_empty(),
             block_caret: false,
             line_select: false,

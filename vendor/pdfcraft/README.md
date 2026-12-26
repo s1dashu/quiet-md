@@ -10,4 +10,7 @@ encrypted files, incremental and full saves), annotations, pages, forms, page co
   - on the released hayro-syntax 0.10, hayro-ccitt 0.6 and hayro-jbig2 0.5 instead of PdfCraft's patched copies;
   - no built-in fonts: the host hands over the system's (`fonts/src/craft.rs`, `provide`);
   - spot-colour conversion is left out, and an XFA form being redacted just loses its packets (`redact/src/xfa.rs`).
+  - words in Han and Hangul are drawn with the host's faces, a line broken between Chinese and Japanese characters
+    (`fonts/src/shaping.rs`, `shaped_text.rs`, `lib.rs`), in added text, headers and watermarks too (`edit/src`);
+  - notes, attached files and callouts stand upright on a turned page (`annot/src/{create,draw,appearance}.rs`).
 - A workspace of its own: `cargo check` here. Not linted or formatted as ours.

@@ -96,6 +96,7 @@ impl Workspace {
         if self.after_tree_writes(move |w, window, cx| w.copy_docs(&later, open, label, window, cx)) { return; }
         // What is copied is what is on disk: the open document and the 数据库 are written first.
         crate::table::flush_all(cx);
+        crate::editor::flush_pdfs(cx);
         let retry = ids.to_vec();
         if !self.save_before(cx, move |w, window, cx| w.copy_docs(&retry, open, label, window, cx)) { return; }
         let ids = crate::tree::Tree::new(&self.entries).outermost(ids);
