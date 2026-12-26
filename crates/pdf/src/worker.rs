@@ -8,7 +8,7 @@
 //! Wire format, both ways: a frame is a little-endian u32 length and that many bytes of JSON, then
 //! a u32 length and that many raw bytes (the file going in, the pixels coming out, else empty).
 
-use crate::edit::{Edit, Field, Mark, Session};
+use crate::edit::{About, Edit, Field, Mark, Session};
 use crate::{Annotation, Bitmap, Bytes, Cancel, Document, Edited, Error, Fonts, Limits, Link, Options, OutlineItem, PageInfo, Reader, RenderRequest, TextPage};
 use serde::{Deserialize, Serialize};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -130,6 +130,7 @@ pub enum Request {
     Step(bool),
     Marks,
     Fields,
+    About,
     Extract(Vec<usize>),
     /// Cancels call `id` if it is still running; no reply.
     Cancel(u64),
@@ -152,6 +153,7 @@ pub enum Reply {
     Nothing,
     Marks(Vec<Mark>),
     Fields(Vec<Field>),
+    About(Box<About>),
     /// The new file comes as the frame's bytes.
     Extracted,
     Failed(Error),
@@ -216,7 +218,7 @@ pub fn serve(fonts: Fonts) {
                     Ok(d) => { (session, pass) = (None, password); let p = d.pages().to_vec(); let r = d.repaired(); doc = Some(d); (Reply::Opened(p, r), Vec::new()) }
                     Err(e) => (Reply::Failed(e), Vec::new()),
                 } }
-                req @ (Request::Edit(_) | Request::Step(_) | Request::Marks | Request::Fields | Request::Extract(_)) => match changed(&mut doc, &mut session, pass.as_deref(), &options, req, bytes) {
+                req @ (Request::Edit(_) | Request::Step(_) | Request::Marks | Request::Fields | Request::About | Request::Extract(_)) => match changed(&mut doc, &mut session, pass.as_deref(), &options, req, bytes) {
                     Ok(r) => r,
                     Err(e) => (Reply::Failed(e), Vec::new()),
                 },
@@ -253,6 +255,7 @@ fn changed(doc: &mut Option<Document>, session: &mut Option<Session>, password: 
     let back = match req {
         Request::Marks => return Ok((Reply::Marks(s.marks(&d.geometry)), Vec::new())),
         Request::Fields => return Ok((Reply::Fields(s.fields(&d.geometry)), Vec::new())),
+        Request::About => return Ok((Reply::About(Box::new(s.about())), Vec::new())),
         Request::Extract(pages) => return Ok((Reply::Extracted, s.extract(&pages)?)),
         Request::Step(back) => Some(back),
         _ => None,
@@ -322,6 +325,7 @@ impl Reader for Local {
     fn step(&self, back: bool) -> Result<Option<Edited>, Error> { self.edited(Request::Step(back), &[]) }
     fn marks(&self) -> Result<Vec<Mark>, Error> { match self.ask(Request::Marks, &[])?.0 { Reply::Marks(m) => Ok(m), _ => Ok(Vec::new()) } }
     fn fields(&self) -> Result<Vec<Field>, Error> { match self.ask(Request::Fields, &[])?.0 { Reply::Fields(f) => Ok(f), _ => Ok(Vec::new()) } }
+    fn about(&self) -> Result<About, Error> { match self.ask(Request::About, &[])?.0 { Reply::About(a) => Ok(*a), _ => Ok(About::default()) } }
     fn extract(&self, pages: &[usize]) -> Result<Vec<u8>, Error> { Ok(self.ask(Request::Extract(pages.to_vec()), &[])?.1) }
     fn bytes(&self) -> Option<Bytes> { Some(self.file.lock().unwrap_or_else(|e| e.into_inner()).0.clone()) }
 }
@@ -550,6 +554,9 @@ impl Reader for Client {
     }
     fn fields(&self) -> Result<Vec<Field>, Error> {
         match self.call(|_| Request::Fields, &[], None, false)?.0 { Reply::Fields(f) => Ok(f), _ => Err(Error::Worker("unexpected reply".into())) }
+    }
+    fn about(&self) -> Result<About, Error> {
+        match self.call(|_| Request::About, &[], None, false)?.0 { Reply::About(a) => Ok(*a), _ => Err(Error::Worker("unexpected reply".into())) }
     }
     fn extract(&self, pages: &[usize]) -> Result<Vec<u8>, Error> {
         match self.call(|_| Request::Extract(pages.to_vec()), &[], None, false)? { (Reply::Extracted, b) => Ok(b), _ => Err(Error::Worker("unexpected reply".into())) }

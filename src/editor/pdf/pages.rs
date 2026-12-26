@@ -17,6 +17,7 @@ pub(super) const TILE: u32 = 1536;
 /// What the pictures out of sight may hold.
 const KEEP_SHARP: usize = 96 << 20;
 const KEEP_PREVIEW: usize = 32 << 20;
+const KEEP_THUMBS: usize = 24 << 20;
 /// A page known to take less than this is drawn sharp at once when nothing moves.
 const QUICK: Duration = Duration::from_millis(50);
 /// Pages whose glyph boxes are kept.
@@ -29,7 +30,8 @@ const SCAN: usize = 16;
 pub(super) struct Key { pub page: usize, pub w: u32, pub tile: (u32, u32) }
 
 #[derive(Clone, PartialEq, Debug)]
-pub(super) enum Job { Preview(usize), Tile(Key), Text(usize), Links(usize), Outline, Marks, Scan(Vec<usize>) }
+pub(super) enum Job { Preview(usize), /// The panel's, so many pixels wide.
+    Thumb(usize, u32), Tile(Key), Text(usize), Links(usize), Outline, Marks, Scan(Vec<usize>) }
 
 /// `rev`: the changes its page had had when it was asked for (`edit`).
 pub(super) struct Pic { pub im: Arc<RenderImage>, bytes: usize, pub used: u64, pub rev: u32 }
@@ -40,6 +42,8 @@ enum Done { Pic(usize, Arc<RenderImage>), Text(TextPage), Links(Vec<Link>), Outl
 pub(super) struct Cache {
     pub previews: HashMap<usize, Pic>,
     pub sharp: HashMap<Key, Pic>,
+    /// The panel's.
+    pub thumbs: HashMap<usize, Pic>,
     /// Pages that couldn't be drawn, and why.
     pub failed: HashMap<usize, Error>,
     pub texts: HashMap<usize, Arc<TextPage>>,
@@ -88,6 +92,7 @@ fn run(doc: &dyn Reader, job: &Job, size: (f32, f32), region: Option<Region>, c:
             let (w, h) = ((size.0 * k).round().max(1.) as u32, (size.1 * k).round().max(1.) as u32);
             draw(*p, w, Region { x: 0, y: 0, width: w, height: h })
         }
+        Job::Thumb(p, w) => draw(*p, *w, Region { x: 0, y: 0, width: *w, height: (*w as f32 * size.1 / size.0.max(0.01)).round().max(1.) as u32 }),
         Job::Tile(key) => draw(key.page, key.w, region.ok_or(Error::NoPage(key.page))?),
         Job::Text(p) => doc.text(*p).map(Done::Text),
         Job::Links(p) => doc.links(*p).map(Done::Links),
@@ -131,6 +136,7 @@ impl PdfView {
             if let Some((k, r)) = self.shown.clone().filter(ok).flat_map(|n| self.tiles_seen(n)).find(|(k, _)| !self.sharp(k)) { return Some((Job::Tile(k), Some(r))) }
             if let Some(n) = self.shown.clone().find(|n| !c.texts.contains_key(n)) { return Some((Job::Text(n), None)) }
             if let Some(n) = self.shown.clone().find(|n| !c.links.contains_key(n)) { return Some((Job::Links(n), None)) }
+            if let Some((n, w)) = self.thumb_wanted() { return Some((Job::Thumb(n, w), None)) }
             if c.outline.is_none() { return Some((Job::Outline, None)) }
             if self.edit.marks.is_none() { return Some((Job::Marks, None)) }
         }
@@ -159,6 +165,7 @@ impl PdfView {
             let wanted = match job {
                 Job::Preview(p) => self.shown.contains(p) || !bare,
                 Job::Tile(k) => !bare && (!self.shown.contains(&k.page) || self.sheets.all.get(k.page).is_some_and(|s| pixels(s.w, s.h, self.sf).0 == k.w)) || self.shown.contains(&k.page) && self.moving == Moving::Still,
+                Job::Thumb(..) => !bare,
                 Job::Scan(_) => !bare && self.shown.clone().all(|n| self.cache.failed.contains_key(&n) || self.tiles_seen(n).iter().all(|(k, _)| self.sharp(k))),
                 _ => true,
             };
@@ -166,12 +173,12 @@ impl PdfView {
             return
         }
         let Some((job, region)) = self.next_job() else { return };
-        let size = match &job { Job::Preview(p) => Some(*p), Job::Tile(k) => Some(k.page), _ => None }
+        let size = match &job { Job::Preview(p) | Job::Thumb(p, _) => Some(*p), Job::Tile(k) => Some(k.page), _ => None }
             .and_then(|p| doc.pages().get(p).map(|p| (p.width, p.height))).unwrap_or((1., 1.));
         let cancel = Cancel::new();
         self.cache.running = Some((job.clone(), cancel.clone()));
         let start = Instant::now();
-        let rev = match &job { Job::Preview(p) | Job::Tile(Key { page: p, .. }) => self.rev(*p), _ => 0 };
+        let rev = match &job { Job::Preview(p) | Job::Thumb(p, _) | Job::Tile(Key { page: p, .. }) => self.rev(*p), _ => 0 };
         let work = cx.background_executor().spawn({ let job = job.clone(); async move { run(&*doc, &job, size, region, &cancel) } });
         self.cache._task = Some(cx.spawn(async move |this, cx| {
             let done = work.await;
@@ -192,13 +199,14 @@ impl PdfView {
                 c.cost.insert(p, took);
                 if let Some(old) = c.previews.insert(p, Pic { im, bytes, used: tick, rev }) { cx.drop_image(old.im, None) }
             }
+            (Job::Thumb(p, _), Ok(Done::Pic(bytes, im))) => if let Some(old) = c.thumbs.insert(p, Pic { im, bytes, used: tick, rev }) { cx.drop_image(old.im, None) },
             (Job::Tile(k), Ok(Done::Pic(bytes, im))) => {
                 c.cost.insert(k.page, took);
                 if let Some(old) = c.sharp.insert(k, Pic { im, bytes, used: tick, rev }) { cx.drop_image(old.im, None) }
                 self.tidy(k.page, cx);
                 self.settle_ghosts(k.page);
             }
-            (Job::Preview(p) | Job::Tile(Key { page: p, .. }), Err(e)) => { log::info!("pdf page {p}: {e}"); c.failed.insert(p, e); }
+            (Job::Preview(p) | Job::Thumb(p, _) | Job::Tile(Key { page: p, .. }), Err(e)) => { log::info!("pdf page {p}: {e}"); c.failed.insert(p, e); }
             (Job::Text(p), r) => {
                 let t = match r { Ok(Done::Text(t)) => t, _ => TextPage::default() };
                 c.plain.entry(p).or_insert_with(|| t.text.as_str().into());
@@ -245,6 +253,8 @@ impl PdfView {
         over(&mut self.cache.sharp, KEEP_SHARP, |k| near.contains(&k.page), cx);
         let near = self.shown.start.saturating_sub(1)..self.shown.end + 2;
         over(&mut self.cache.previews, KEEP_PREVIEW, |p| near.contains(p), cx);
+        let seen = self.side.seen.clone();
+        over(&mut self.cache.thumbs, KEEP_THUMBS, |p| seen.contains(p), cx);
     }
 
     fn trim_texts(&mut self) {
@@ -256,11 +266,28 @@ impl PdfView {
         if self.cache.links.len() > KEEP_TEXT { let shown = self.shown.clone(); self.cache.links.retain(|p, _| shown.contains(p)) }
     }
 
+    /// The pages were put in another order (`map`: where each was): their pictures go with them, but
+    /// for those of `new`, whose looks changed. What was read of them is read again.
+    pub(super) fn move_cache(&mut self, map: &[Option<usize>], new: &[usize], cx: &mut App) {
+        let mut c = std::mem::take(&mut self.cache);
+        if let Some((_, cancel)) = &c.running { cancel.cancel() }
+        let to: HashMap<usize, usize> = map.iter().enumerate().filter_map(|(n, was)| Some(((*was)?, n))).filter(|(_, n)| !new.contains(n)).collect();
+        let fresh = |was: usize, p: &Pic, rev: &dyn Fn(usize) -> u32| p.rev == rev(was);
+        let rev = |n: usize| self.rev(n);
+        let mut gone = vec![];
+        let mut kept = Cache { outline: None, ..Cache::default() };
+        for (n, p) in c.previews.drain() { match to.get(&n) { Some(t) if fresh(n, &p, &rev) => { kept.previews.insert(*t, Pic { rev: 0, ..p }); } _ => gone.push(p.im) } }
+        for (n, p) in c.thumbs.drain() { match to.get(&n) { Some(t) if fresh(n, &p, &rev) => { kept.thumbs.insert(*t, Pic { rev: 0, ..p }); } _ => gone.push(p.im) } }
+        for (k, p) in c.sharp.drain() { match to.get(&k.page) { Some(t) if fresh(k.page, &p, &rev) => { kept.sharp.insert(Key { page: *t, ..k }, Pic { rev: 0, ..p }); } _ => gone.push(p.im) } }
+        for im in gone { cx.drop_image(im, None) }
+        self.cache = kept;
+    }
+
     /// Everything drawn and read goes: the file changed, or the view closed.
     pub(super) fn drop_cache(&mut self, cx: &mut App) {
         let c = std::mem::take(&mut self.cache);
         if let Some((_, cancel)) = &c.running { cancel.cancel() }
-        for p in c.previews.into_values().chain(c.sharp.into_values()) { cx.drop_image(p.im, None) }
+        for p in c.previews.into_values().chain(c.sharp.into_values()).chain(c.thumbs.into_values()) { cx.drop_image(p.im, None) }
     }
 }
 

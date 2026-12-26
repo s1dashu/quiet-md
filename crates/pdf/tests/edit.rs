@@ -194,6 +194,40 @@ fn pages_are_arranged() {
 }
 
 #[test]
+fn pages_are_resized_and_printed_on() {
+    let was = numbered(4);
+    let c = open(was.clone());
+    let e = |x: Edit| c.edit(&x, &[]).unwrap_or_else(|e| panic!("{x:?}: {e}"));
+    e(Edit::Rotate { pages: vec![3], by: 90 });
+    let mark = Watermark { text: "机密 DRAFT".into(), size: 0., color: [0.8, 0.2, 0.2], opacity: 0.4, turn: 45., behind: false };
+    e(Edit::Background { pages: vec![1], color: [1., 0.95, 0.7] });
+    e(Edit::Watermark { pages: vec![0, 1, 3], mark });
+    let header = Header { text: ["季度报告".into(), "".into(), "".into(), "".into(), "第 <<1>> 页，共 <<n>> 页".into(), "".into()], size: 10., color: [0.; 3], start: 1 };
+    e(Edit::Header { pages: (0..4).collect(), header: header.clone() });
+    // the header along the top and the foot along the bottom, of a turned page as well
+    for p in [1, 3] {
+        let (w, h) = (c.pages()[p].width, c.pages()[p].height);
+        assert!(ink(&c, p, r(40., 20., w / 2., 60.), None) > 60, "{p}: the header");
+        assert!(ink(&c, p, r(w / 2. - 80., h - 60., w / 2. + 80., h - 20.), None) > 60, "{p}: the foot");
+        assert!(ink(&c, p, r(w / 2. - 100., h / 2. - 100., w / 2. + 100., h / 2. + 100.), Some([235, 173, 173])) + ink(&c, p, r(w / 2. - 100., h / 2. - 100., w / 2. + 100., h / 2. + 100.), Some([235, 168, 138])) > 100, "{p}: the watermark");
+    }
+    if let Ok(d) = std::env::var("FDL_PDF_SHEET") { for p in 0..4 { let b = c.render(&RenderRequest::page(p, 1.), None).unwrap(); image::RgbaImage::from_raw(b.width, b.height, b.rgba).unwrap().save(format!("{d}/print-{p}.png")).unwrap() } }
+    assert!(c.text(1).unwrap().text.contains("第 2 页，共 4 页"), "{:?}", c.text(1).unwrap().text);
+    let a = open(saved(&c)).about().unwrap();
+    assert_eq!((a.prints, a.header), (vec![Print::Header, Print::Watermark, Print::Background], Some(header)));
+    // each comes off whole
+    for what in [Print::Header, Print::Watermark, Print::Background] { e(Edit::RemovePrint { pages: (0..4).collect(), what }); }
+    assert_eq!(c.about().unwrap().prints, vec![]);
+    assert_eq!(c.text(1).unwrap().text.trim(), "Page 2");
+    // to A5, each its own way up
+    e(Edit::ResizePages { pages: vec![0, 3], width: 420., height: 595. });
+    let size = |p: usize| (c.pages()[p].width.round(), c.pages()[p].height.round());
+    assert_eq!((size(0), size(1), size(3)), ((420., 595.), (595., 842.), (595., 420.)));
+    while c.step(true).unwrap().is_some() {}
+    assert_eq!(saved(&c), was);
+}
+
+#[test]
 fn a_form_is_made_and_filled() {
     let c = open(hello(false));
     let field = |rect, kind| { c.edit(&Edit::AddField { page: 0, rect, kind }, &[]).unwrap(); };
@@ -247,7 +281,7 @@ fn bookmarks_and_the_title() {
     c.edit(&Edit::RenameBookmark { path: vec![1], title: "Last".into() }, &[]).unwrap();
     c.edit(&Edit::DeleteBookmark(vec![0]), &[]).unwrap();
     assert_eq!(titles(&open(saved(&c))), ["Last"]);
-    c.edit(&Edit::SetInfo { key: "Title".into(), value: "题".into() }, &[]).unwrap();
+    c.edit(&Edit::SetInfo(vec![("Title".into(), "题".into())]), &[]).unwrap();
 }
 
 /// A worker that dies keeps nothing: the next call gives another one the file as it was changed.

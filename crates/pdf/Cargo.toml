@@ -40,6 +40,7 @@ pdfcraft-cos = { path = "../../vendor/pdfcraft/cos" }
 pdfcraft-annot = { path = "../../vendor/pdfcraft/annot" }
 pdfcraft-organize = { path = "../../vendor/pdfcraft/organize" }
 pdfcraft-forms = { path = "../../vendor/pdfcraft/forms" }
+pdfcraft-edit = { path = "../../vendor/pdfcraft/edit" }
 pdfcraft-fonts = { path = "../../vendor/pdfcraft/fonts" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 getrandom = "0.3"

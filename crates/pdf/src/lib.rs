@@ -306,6 +306,7 @@ pub trait Reader: Send + Sync {
     fn marks(&self) -> Result<Vec<edit::Mark>, Error> { Ok(Vec::new()) }
     #[cfg(not(target_family = "wasm"))]
     fn fields(&self) -> Result<Vec<edit::Field>, Error> { Ok(Vec::new()) }
+    fn about(&self) -> Result<edit::About, Error> { Ok(edit::About::default()) }
     /// Some of the pages as a file of their own.
     #[cfg(not(target_family = "wasm"))]
     fn extract(&self, _pages: &[usize]) -> Result<Vec<u8>, Error> { Err(Error::Unsupported("taking pages out outside a worker".into())) }

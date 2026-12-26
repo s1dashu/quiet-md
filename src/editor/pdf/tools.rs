@@ -42,7 +42,7 @@ mod kept {
 /// The most signatures kept.
 const SIGNS: usize = 6;
 
-fn hsla(c: Rgb) -> Hsla { Rgba { r: c[0], g: c[1], b: c[2], a: 1. }.into() }
+pub(super) fn hsla(c: Rgb) -> Hsla { Rgba { r: c[0], g: c[1], b: c[2], a: 1. }.into() }
 
 /// `D:20261226093012+08'00'` as `12-26 09:30`.
 fn when(d: &str) -> Option<String> {
@@ -91,6 +91,8 @@ impl PdfView {
             .child(drop("pdf-t-sign", "pdf-sign", tr("签名", "Signature"), Menu::Signs, matches!(tool, Some(Tool::Sign(_))), cx))
             .child(drop("pdf-t-stamp", "pdf-stamp", tr("图章", "Stamp"), Menu::Stamps, matches!(tool, Some(Tool::Stamp(_))), cx))
             .child(drop("pdf-t-insert", "excalidraw/image", tr("插入", "Insert"), Menu::Insert, matches!(tool, Some(Tool::Picture | Tool::File)), cx))
+            .child(Button::ghost("pdf-t-more").icon("ellipsis").has_popup().tip_label(tr("页码、水印、拆分等", "Page numbers, watermark, split…").into(), TipSide::Below).child(canvas({ let s = self.side.spots[2].clone(); move |b, _, _| s.set(b) }, |_, _, _, _| {}).absolute().inset_0())
+                .on_click(cx.listener(|v, _, _, cx| { let at = v.side.spots[2].get(); v.open_side_menu(at, super::side::SideMenu::File, cx) })))
             .child(sep())
             .child(undo("pdf-t-undo", "arrow-undo", text("撤销"), "⌘ + Z", true, self.edit.undo + self.wet().is_some() as usize, cx))
             .child(undo("pdf-t-redo", "arrow-redo", text("重做"), "⌘ + Shift + Z", false, self.edit.redo, cx))

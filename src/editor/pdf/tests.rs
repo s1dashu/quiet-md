@@ -432,3 +432,59 @@ fn left_at_once_it_is_still_saved(cx: &mut TestAppContext) {
     cx.update(|_, cx| super::flush_all(cx));
     assert_eq!(on_disk(&p).len(), 1);
 }
+
+#[gpui::test]
+fn pages_are_arranged_in_the_panel(cx: &mut TestAppContext) {
+    let (_d, p) = Dir::with(&book(&pages(6)));
+    let (_, v, mut cx) = open(cx, &p, 1200.);
+    v.update(&mut cx, |v, cx| { v.side.tab = Some(super::side::Tab::Pages); cx.notify() });
+    draw(&mut cx);
+    // the middle of page `n`'s cell
+    let cell = |cx: &mut VisualTestContext, n: usize, dx: f32| cx.update(|_, cx| v.read(cx).cell_middle(n) + point(px(dx), px(0.)));
+    let words = |cx: &mut VisualTestContext| cx.update(|_, cx| { let v = v.read(cx); let d = v.doc.clone().unwrap(); (0..d.pages().len()).map(|n| d.text(n).unwrap().text.chars().filter(|c| c.is_ascii_digit()).next().unwrap_or('-')).collect::<String>() });
+    assert_eq!(words(&mut cx), "123456");
+    cx.update(|_, cx| assert!(v.read(cx).cache.thumbs.len() >= 6, "each has its picture"));
+    // pages 2 and 3, by their cells, dragged after page 5
+    let (a, b) = (cell(&mut cx, 1, 0.), cell(&mut cx, 2, 0.));
+    cx.simulate_click(a, Modifiers::default());
+    cx.simulate_click(b, Modifiers::shift());
+    draw(&mut cx);
+    cx.update(|_, cx| assert_eq!(v.read(cx).side.picked, [1, 2].into()));
+    let to = cell(&mut cx, 4, 30.);
+    cx.simulate_mouse_down(b, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(b + point(px(10.), px(10.)), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    draw(&mut cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    draw(&mut cx);
+    assert_eq!(words(&mut cx), "145236");
+    cx.update(|_, cx| { let v = v.read(cx); assert_eq!(v.side.picked, [3, 4].into(), "they stay picked where they went") });
+    // turned, taken out, and all of it back
+    v.update(&mut cx, |v, cx| v.turn_pages(90, cx));
+    draw(&mut cx);
+    cx.update(|_, cx| assert_eq!(v.read(cx).doc.as_ref().unwrap().pages().iter().map(|p| p.rotation).collect::<Vec<_>>(), vec![0, 0, 0, 90, 90, 0]));
+    v.update(&mut cx, |v, cx| assert!(v.side_key("delete", cx)));
+    draw(&mut cx);
+    assert_eq!(words(&mut cx), "1456");
+    for _ in 0..3 { v.update(&mut cx, |v, cx| v.step_edit(true, cx)); draw(&mut cx); }
+    assert_eq!(words(&mut cx), "123456");
+}
+
+#[gpui::test]
+fn page_numbers_and_a_bookmark(cx: &mut TestAppContext) {
+    let (_d, p) = Dir::with(&book(&pages(3)));
+    let (_, v, mut cx) = open(cx, &p, 1200.);
+    cx.update(|window, cx| v.update(cx, |v, cx| v.open_dialog(super::dialogs::Kind::Header, window, cx)));
+    draw(&mut cx);
+    cx.update(|window, cx| v.update(cx, |v, cx| { assert!(v.asking.is_some()); v.fill_dialog(&[(1, "Report"), (8, "2-3")], cx); v.answer(window, cx) }));
+    draw(&mut cx);
+    cx.update(|_, cx| {
+        let v = v.read(cx);
+        assert!(v.asking.is_none());
+        let t = |n: usize| v.doc.as_ref().unwrap().text(n).unwrap().text;
+        assert!(!t(0).contains("Report") && t(1).contains("Report") && t(2).contains("Report"));
+    });
+    cx.update(|window, cx| v.update(cx, |v, cx| v.add_bookmark(window, cx)));
+    draw(&mut cx);
+    cx.update(|_, cx| { let t = v.read(cx).outline.top_level(); assert!(t.iter().any(|t| t == &(0, "Page 1 begins here".to_string())), "{t:?}") });
+}

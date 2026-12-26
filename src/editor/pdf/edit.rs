@@ -336,8 +336,10 @@ impl PdfView {
                         *self.edit.revs.entry(*p).or_insert(0) += 1;
                         self.cache.failed.remove(p);
                     },
-                    Touched::All => self.pages_changed(cx),
+                    Touched::All => { let edit = match &ask { Ask::Do { edit, .. } => Some(edit), _ => None }; self.pages_changed(edit, cx) }
                 }
+                // bookmarks come with the pages, or on their own
+                if matches!(&ask, Ask::Step(_) | Ask::Do { edit: Edit::AddBookmark { .. } | Edit::RenameBookmark { .. } | Edit::DeleteBookmark(_), .. }) { self.cache.outline = None }
                 if let Some(id) = ghost {
                     let revs = &self.edit.revs;
                     for g in self.edit.ghosts.iter_mut().filter(|g| g.id == id) { g.until = Some(revs.get(&g.page).copied().unwrap_or(0)) }
@@ -356,6 +358,7 @@ impl PdfView {
                 if quiet { return }
                 self.say(match e {
                     quiet_pdf::Error::Forbidden => tr("文件的作者不允许修改", "The file’s author doesn’t allow changes"),
+                    quiet_pdf::Error::Password => tr("那个文件有密码，先在 Quiet 里打开它，去掉密码再插入", "That file has a password. Take it off first, then insert it."),
                     _ => tr("没能修改这个文件", "The change couldn’t be made"),
                 }, cx);
             }
@@ -363,13 +366,23 @@ impl PdfView {
     }
 
     /// Pages came, went, moved or turned: everything is read again, the same place staying in sight.
-    fn pages_changed(&mut self, cx: &mut Context<Self>) {
+    fn pages_changed(&mut self, edit: Option<&Edit>, cx: &mut Context<Self>) {
         self.start = self.place.get();
-        self.drop_cache(cx);
+        let (was, now) = (self.sheets.all.len(), self.doc.as_ref().map_or(0, |d| d.pages().len()));
+        match edit.and_then(|e| super::side::before(e, was, now)) {
+            Some((map, new)) => {
+                self.move_cache(&map, &new, cx);
+                // the page being read is found where it went; one taken out, the next left
+                if let Some((p, y)) = self.start { self.start = map.iter().position(|m| *m == Some(p)).map(|n| (n, y)).or_else(|| map.iter().position(|m| m.is_some_and(|m| m > p)).map(|n| (n, 0.))).or(Some((now.saturating_sub(1), 0.))) }
+                let came = |n: &usize| map.get(*n).is_some_and(|m| m.is_none());
+                self.side.picked = match edit { Some(Edit::DuplicatePages(_) | Edit::InsertBlank { .. } | Edit::InsertFile { .. }) => (0..now).filter(came).collect(), _ => map.iter().enumerate().filter(|(_, m)| m.is_some_and(|m| self.side.picked.contains(&m))).map(|(n, _)| n).collect() };
+            }
+            None => { self.drop_cache(cx); self.side.picked.clear() }
+        }
+        self.side.reading = None;
         self.edit.revs.clear();
         self.edit.ghosts.clear();
         (self.laid, self.sel, self.back, self.jumped, self.edit.picked, self.edit.pointer) = (None, None, None, None, None, None);
-        self.outline = Default::default();
         if self.find.is_some() { self.find = None }
     }
 

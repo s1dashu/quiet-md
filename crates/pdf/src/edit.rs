@@ -14,6 +14,7 @@ use crate::{Error, Rect};
 use kurbo::{Affine, Point};
 use pdfcraft_annot as an;
 use pdfcraft_cos as cos;
+use pdfcraft_edit as ed;
 use pdfcraft_forms as forms;
 use pdfcraft_organize as org;
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,25 @@ pub enum FieldKind { Text { lines: bool }, Date, CheckBox, Radio { group: Option
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Crop { pub left: f32, pub top: f32, pub right: f32, pub bottom: f32 }
 
+/// Lines along the top and the bottom of pages: left, middle and right of each. `<<1>>` is the page's
+/// number and `<<n>>` how many there are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Header { pub text: [String; 6], pub size: f32, pub color: Color, /// The first page's number.
+    pub start: u32 }
+
+/// Words across the middle of pages. `size` 0 fits them to the page; `turn` is in degrees, anticlockwise.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Watermark { pub text: String, pub size: f32, pub color: Color, pub opacity: f32, pub turn: f32, pub behind: bool }
+
+/// What was put on pages and can be taken off again whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Print { Header, Watermark, Background }
+
+/// What a file says of itself, and what `Edit::Header` and the like left on its pages.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct About { /// Title, Author, Subject, Keywords, Creator, Producer, CreationDate, ModDate, those it has.
+    pub info: Vec<(String, String)>, pub prints: Vec<Print>, pub header: Option<Header>, pub version: String }
+
 /// One change. `at` for an annotation is its page and its place among that page's (`Mark::index`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Edit {
@@ -100,10 +120,19 @@ pub enum Edit {
     /// Margins cut off, as the page is shown; all zero gives the page back whole.
     CropPages { pages: Pages, margins: Crop },
 
+    /// To this size, the page's own way up kept, what is on it scaled to fit.
+    ResizePages { pages: Pages, width: f32, height: f32 },
+    /// In place of the one these pages had.
+    Header { pages: Pages, header: Header },
+    Watermark { pages: Pages, mark: Watermark },
+    Background { pages: Pages, color: Color },
+    RemovePrint { pages: Pages, what: Print },
+
     AddBookmark { title: String, page: usize },
     RenameBookmark { path: Vec<usize>, title: String },
     DeleteBookmark(Vec<usize>),
-    SetInfo { key: String, value: String },
+    /// Keys and their words; an empty one goes.
+    SetInfo(Vec<(String, String)>),
 
     Fill { field: String, value: Value },
     ClearForm,
@@ -293,7 +322,7 @@ impl Session {
             Edit::Fill { .. } | Edit::ClearForm => p.fill_forms() || p.annotate(),
             Edit::Rotate { .. } | Edit::DeletePages(_) | Edit::MovePages { .. } | Edit::DuplicatePages(_) | Edit::InsertBlank { .. } | Edit::InsertFile { .. } | Edit::AddBookmark { .. } | Edit::RenameBookmark { .. } | Edit::DeleteBookmark(_) => p.assemble() || p.modify(),
             Edit::SetPassword(_) => p.owner,
-            Edit::CropPages { .. } | Edit::SetInfo { .. } | Edit::AddField { .. } | Edit::DeleteField(_) => p.modify(),
+            Edit::CropPages { .. } | Edit::ResizePages { .. } | Edit::Header { .. } | Edit::Watermark { .. } | Edit::Background { .. } | Edit::RemovePrint { .. } | Edit::SetInfo(_) | Edit::AddField { .. } | Edit::DeleteField(_) => p.modify(),
         };
         if ok { Ok(()) } else { Err(Error::Forbidden) }
     }
@@ -426,6 +455,27 @@ impl Session {
                 Touched::All
             }
 
+            Edit::ResizePages { pages, width, height } => {
+                let r = org::ScaleRequest { width: width.clamp(36., 14400.) as f64, height: height.clamp(36., 14400.) as f64, mode: org::ScaleMode::Fit, orientation: org::ScaleOrientation::Match, shared: Default::default() };
+                org::scale_pages(doc, pages, r).map_err(no)?;
+                Touched::All
+            }
+            Edit::Header { pages, header: h } => {
+                let hf = ed::HeaderFooter { text: h.text.clone(), font_size: h.size.clamp(4., 72.) as f64, color: h.color.map(|v| v.clamp(0., 1.) as _), start_number: h.start, ..Default::default() };
+                ed::add_header_footer(doc, pages, &hf, true, &ed::Context { date: today() }).map_err(no)?;
+                Touched::Pages(pages.clone())
+            }
+            Edit::Watermark { pages, mark: m } => {
+                let wm = ed::Watermark { text: m.text.clone(), font_size: m.size.clamp(0., 500.) as f64, color: m.color.map(|v| v.clamp(0., 1.) as _), opacity: m.opacity.clamp(0., 1.) as f64, rotation: m.turn as f64, behind: m.behind, ..Default::default() };
+                ed::add_watermark(doc, pages, &wm, true).map_err(no)?;
+                Touched::Pages(pages.clone())
+            }
+            Edit::Background { pages, color } => {
+                ed::add_background(doc, pages, &ed::Background { color: color.map(|v| v.clamp(0., 1.) as _), opacity: 1., replace_backdrop: true, ..Default::default() }, true).map_err(no)?;
+                Touched::Pages(pages.clone())
+            }
+            Edit::RemovePrint { pages, what } => { ed::remove_marks(doc, pages, kind_of(*what)).map_err(no)?; Touched::Pages(pages.clone()) }
+
             Edit::AddBookmark { title, page } => {
                 let at = org::top_level_bookmarks(doc).iter().position(|b| b.page.is_some_and(|p| p > *page)).unwrap_or(usize::MAX);
                 let at = at.min(org::top_level_bookmarks(doc).len());
@@ -434,7 +484,7 @@ impl Session {
             }
             Edit::RenameBookmark { path, title } => { org::rename_bookmark(doc, path, title).map_err(no)?; Touched::Pages(vec![]) }
             Edit::DeleteBookmark(path) => { org::delete_bookmark(doc, path).map_err(no)?; Touched::Pages(vec![]) }
-            Edit::SetInfo { key, value } => { org::set_info(doc, key, value).map_err(no)?; Touched::Pages(vec![]) }
+            Edit::SetInfo(all) => { for (k, v) in all { org::set_info(doc, k, v).map_err(no)? } Touched::Pages(vec![]) }
 
             Edit::Fill { field, value } => {
                 let v = match value {
@@ -504,6 +554,16 @@ impl Session {
         }).collect();
         all.sort_by_key(|m| (m.page, m.index));
         all
+    }
+
+    pub fn about(&self) -> About {
+        let info = ["Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate"].into_iter().filter_map(|k| Some((k.to_string(), org::info(&self.doc, k)?))).collect();
+        let there = ed::marks_present(&self.doc);
+        About {
+            info, prints: [Print::Header, Print::Watermark, Print::Background].into_iter().filter(|p| there.contains(&kind_of(*p))).collect(),
+            header: ed::header_footers(&self.doc).pop().map(|h| h.settings).map(|h| Header { text: h.text, size: h.font_size as f32, color: h.color.map(|v| v as f32), start: h.start_number }),
+            version: String::from_utf8_lossy(self.doc.bytes().get(5..8).unwrap_or_default()).into_owned(),
+        }
     }
 
     pub fn fields(&self, geometry: &[Geometry]) -> Vec<Field> {
@@ -591,5 +651,11 @@ fn pages_of(doc: &cos::Document, name: &str) -> Vec<usize> {
 }
 
 fn unix() -> std::time::Duration { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default() }
+fn kind_of(p: Print) -> ed::MarkKind { match p { Print::Header => ed::MarkKind::HeaderFooter, Print::Watermark => ed::MarkKind::Watermark, Print::Background => ed::MarkKind::Background } }
+fn today() -> (i64, u32, u32) {
+    let d = now();
+    let n = |a: usize, b: usize| d.get(a..b).and_then(|s| s.parse::<u32>().ok()).unwrap_or(1);
+    (n(2, 6) as i64, n(6, 8), n(8, 10))
+}
 fn now() -> String { cos::pdf_date(unix().as_secs() as i64) }
 fn seed() -> u64 { unix().as_nanos() as u64 }
