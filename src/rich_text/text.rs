@@ -306,6 +306,9 @@ pub struct TextSpec {
     pub dim_marks: bool,
     /// Links are underlined while the caret is in their block.
     pub link_underline: bool,
+    /// Inline `#tag`s in the body wear the tag chip (document text only, not
+    /// code; board, table and menu text leave them plain).
+    pub tags: bool,
     /// Document text: drawn in the theme's body font (fields keep the UI font).
     pub doc_font: bool,
     /// A family of its own (headings, the title), else the body's.
@@ -355,6 +358,7 @@ impl TextSpec {
             first_line_indent: false,
             dim_marks: false,
             link_underline: false,
+            tags: false,
             doc_font: true,
             font: None,
             italic: false,
@@ -885,6 +889,13 @@ pub fn build_runs(
     let chinese_quotes = if !ascii && text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
     // `#标签` in the link colour (a click searches for it); in page text, not code or a field
     let tags: Vec<Range<usize>> = if spec.mono || !spec.doc_font { vec![] } else { fdl_core::props::tag_spans(&text.text).into_iter().map(|(r, _)| r).collect() };
+    // Inline `#tag`s to wear the tag chip: document text only, never code
+    // spans (code is literal text, as Obsidian keeps them).
+    let chips: Vec<Range<usize>> = if spec.tags && !spec.mono && spec.doc_font {
+        tags.iter().filter(|r| !text.spans().any(|(sr, sm)| sm.code && sr.contains(&r.start))).cloned().collect()
+    } else {
+        vec![]
+    };
     // Both the text runs and their cuts advance in byte order. Keep the
     // first live token, including across cuts inside a string or comment.
     let mut tokens = highlight.map_or(&[][..], Vec::as_slice);
@@ -893,6 +904,7 @@ pub fn build_runs(
         // Split by the marked (IME) range and syntax highlight boundaries.
         let mut cuts = vec![range.start, range.end];
         for t in &tags { cuts.push(t.start.clamp(range.start, range.end)); cuts.push(t.end.clamp(range.start, range.end)); }
+        for r in &chips { cuts.push(r.start.clamp(range.start, range.end)); cuts.push(r.end.clamp(range.start, range.end)); }
         if let Some(mr) = marked {
             cuts.push(mr.start.clamp(range.start, range.end));
             cuts.push(mr.end.clamp(range.start, range.end));
@@ -931,6 +943,9 @@ pub fn build_runs(
                 color = *hc;
                 hl_italic = *it;
             }
+            // A tag wears the chip's ink, over the link colour and a highlight tint.
+            let tag = !m.code && chips.iter().any(|r| r.start <= a && b <= r.end);
+            if tag { color = theme::tag_ink(); }
             let in_marked = marked.is_some_and(|mr| mr.start <= a && b <= mr.end && mr.start < mr.end);
             // `a { text-decoration: underline }`: links stay underlined, not
             // only while being edited.
@@ -969,13 +984,15 @@ pub fn build_runs(
                 // iOS's Bold Text: the body a step heavier.
                 font.weight = if m.bold { bold_weight() } else if crate::platform::system().bold { FontWeight::MEDIUM } else { FontWeight::NORMAL };
             }
-            let background_color = mark_bg(spec, m);
+            // A tag wears its own chip, not a mark's.
+            let background_color = if tag { Some(theme::tag_bg()) } else { mark_bg(spec, m) };
             let fonts = match &spec.font_runs { Some(f) => f(&text.text[a..b]), None => vec![(b - a, font)] };
             for (len, font) in fonts {
                 runs.push(TextRun {
                     len,
                     font,
-                    color: match background_color { Some(b) => crate::theme::on_mark(color, b), None => color },
+                    // A tag's ink is picked to sit on its own chip, not a mark.
+                    color: if tag { color } else { match background_color { Some(b) => crate::theme::on_mark(color, b), None => color } },
                     background_color,
                     underline,
                     // Painted by `RichTextElement::paint`, see `paint_strikes`.
@@ -2365,6 +2382,55 @@ mod quote_tests {
         assert_eq!(marks("“好"), "^");
         assert_eq!(marks("Hi” 好”"), ".^", "unpaired closings go by their own neighbours");
         assert_eq!(marks("plain text"), "");
+    }
+}
+
+#[cfg(test)]
+mod tag_chip_tests {
+    use super::{build_runs, theme, Marks, RichText, TextRun, TextSpec};
+
+    /// Each run's text, in order: the runs cover the whole text once.
+    fn pieces<'a>(rt: &'a RichText, runs: &'a [TextRun]) -> Vec<(&'a str, &'a TextRun)> {
+        let mut at = 0;
+        let mut out = vec![];
+        for r in runs {
+            out.push((&rt.text[at..at + r.len], r));
+            at += r.len;
+        }
+        assert_eq!(at, rt.text.len(), "runs cover the whole text");
+        out
+    }
+
+    /// A body spec with `tags` cuts `#tag` ranges out with the chip's ink and bg;
+    /// plain words carry no background.
+    #[test]
+    fn tag_gets_chip_runs() {
+        let rt = RichText::plain("正文 #life/test 和 #中文标签，再看");
+        let mut spec = TextSpec::body();
+        spec.tags = true;
+        let runs = build_runs(&rt, &spec, None, None);
+        let ps = pieces(&rt, &runs);
+        let tag = ps.iter().find(|(t, _)| *t == "#life/test").expect("a run for the tag");
+        assert_eq!(tag.1.background_color, Some(theme::tag_bg()));
+        assert_eq!(tag.1.color, theme::tag_ink());
+        let plain = ps.iter().find(|(t, _)| *t == "正文 ").expect("a run for the plain words");
+        assert_eq!(plain.1.background_color, None);
+        let cjk = ps.iter().find(|(t, _)| *t == "#中文标签").expect("a run for the CJK tag");
+        assert_eq!(cjk.1.background_color, Some(theme::tag_bg()));
+    }
+
+    /// In a code span a `#tag` is literal text: no chip.
+    #[test]
+    fn a_tag_in_code_span_stays_plain() {
+        let mut marks = Marks::default();
+        marks.code = true;
+        let mut rt = RichText::plain("看 ");
+        rt.push("#life/test", marks);
+        rt.push(" 就好", Marks::default());
+        let mut spec = TextSpec::body();
+        spec.tags = true;
+        let runs = build_runs(&rt, &spec, None, None);
+        assert!(runs.iter().all(|r| r.background_color.is_none()), "no run in a code span should carry the chip");
     }
 }
 
