@@ -1860,11 +1860,13 @@ impl Core {
         }
     }
 
-    /// The ends of the selection, the block selection's too.
+    /// The ends of the selection, the block selection's too, and the selected cells' table (its
+    /// contents are what an edit with the cells selected touches).
     fn sel_ends(&self) -> Vec<BlockId> {
         let mut out = vec![self.sel.anchor.block, self.sel.head.block];
         out.extend(self.extra.iter().flat_map(|s| [s.anchor.block, s.head.block]));
         out.extend(self.block_sel.iter().flat_map(|b| [b.anchor, b.head]));
+        out.extend(self.cell_sel.iter().map(|c| c.table));
         out
     }
 
