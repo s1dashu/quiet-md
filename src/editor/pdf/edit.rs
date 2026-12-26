@@ -104,6 +104,8 @@ pub(super) enum Seen {
     Words { rect: Rect, text: String, size: f32, lines: bool, align: u8 },
     /// What was typed in the page itself (`content`), its field left over it.
     Typed(std::rc::Rc<super::content::Typed>),
+    /// What is on its way out of the file (`blackout`).
+    Black(Vec<Rect>),
     /// What is at `from` on the page's picture, at `to`.
     Moved { from: Rect, to: Rect },
 }
@@ -281,12 +283,15 @@ impl PdfView {
 
     // ---- changes on their way
 
-    pub(super) fn ask(&mut self, edit: Edit, with: Vec<u8>, seen: Option<(usize, Seen)>, pick: bool, cx: &mut Context<Self>) {
+    pub(super) fn ask(&mut self, edit: Edit, with: Vec<u8>, seen: Option<(usize, Seen)>, pick: bool, cx: &mut Context<Self>) { self.ask_seen(edit, with, seen.into_iter().collect(), pick, cx) }
+    /// `ask` for a change seen on several pages.
+    pub(super) fn ask_seen(&mut self, edit: Edit, with: Vec<u8>, seen: Vec<(usize, Seen)>, pick: bool, cx: &mut Context<Self>) {
         if !self.can_edit() { return self.say(tr("这个文件现在不能编辑", "This file can’t be edited now"), cx) }
-        let ghost = seen.map(|(page, what)| {
+        let ghost = (!seen.is_empty()).then(|| {
             self.edit.ghost_id += 1;
-            self.edit.ghosts.push(Ghost { id: self.edit.ghost_id, page, what, until: None });
-            self.edit.ghost_id
+            let id = self.edit.ghost_id;
+            self.edit.ghosts.extend(seen.into_iter().map(|(page, what)| Ghost { id, page, what, until: None }));
+            id
         });
         let quiet = matches!(edit, Edit::Erase { .. });
         self.edit.queue.push_back(Ask::Do { edit, with, ghost, pick, quiet });
@@ -301,6 +306,7 @@ impl PdfView {
             if p.strokes.is_empty() { self.edit.pen = None }
             return cx.notify()
         }
+        if back && self.black_back(cx) { return }
         self.lift_pen(cx);
         if self.doc.is_none() || (if back { self.edit.undo } else { self.edit.redo }) == 0 && self.edit.queue.is_empty() && self.edit.busy.is_none() { return }
         self.finish_content(cx);
@@ -362,9 +368,12 @@ impl PdfView {
                 }
                 if self.edit.picked.is_some_and(|at| self.mark(at).is_none()) { self.edit.picked = None }
                 if let Some(Card { of: Of::Mark(at), .. }) = self.edit.card && self.mark(at).is_none() { self.edit.card = None }
+                if matches!(&ask, Ask::Do { edit: Edit::Redact(_), .. }) { self.blacked(Ok(&done), cx) }
+                if let Ask::Do { edit: Edit::SetPassword(p), .. } = &ask { let t = crate::design::Toast::new(crate::ui::ToastKind::Success, if p.is_some() { tr("密码已设置", "Password set") } else { tr("密码已去掉", "Password removed") }); self.tell(cx, move |e, cx| e.toast_with(t, cx)) }
                 self.changed(cx);
             }
             Err(e) => {
+                if matches!(&ask, Ask::Do { edit: Edit::Redact(_), .. }) { self.blacked(Err(()), cx) }
                 self.content.lost();
                 if let Some(id) = ghost { self.edit.ghosts.retain(|g| g.id != id) }
                 if cfg!(test) { eprintln!("pdf edit: {e}") }
@@ -376,6 +385,7 @@ impl PdfView {
                     quiet_pdf::Error::Nothing => tr("没有找到可以填写的地方", "Nothing to fill in was found"),
                     quiet_pdf::Error::Refused(_) if words => tr("这段文字改不了，里面有这台电脑写不出来的字", "These words can’t be changed here. No font on this computer can write some of them."),
                     quiet_pdf::Error::Refused(_) if filled => tr("这里填不了这个内容，检查一下格式", "That doesn’t fit this field. Check how it is written."),
+                    quiet_pdf::Error::Remains(_) => tr("没能确认这些内容已经删干净，文件没有改动", "It couldn’t be confirmed that everything was removed, so the file wasn’t changed"),
                     quiet_pdf::Error::Forbidden => tr("文件的作者不允许修改", "The file’s author doesn’t allow changes"),
                     quiet_pdf::Error::Password => tr("那个文件有密码，先在 Quiet 里打开它，去掉密码再插入", "That file has a password. Take it off first, then insert it."),
                     _ => tr("没能修改这个文件", "The change couldn’t be made"),
@@ -399,6 +409,7 @@ impl PdfView {
             None => { self.drop_cache(cx); self.side.picked.clear() }
         }
         self.side.reading = None;
+        self.black = super::blackout::Black::anew(self.black.on);
         self.content = super::content::Content::anew(self.content.on);
         self.edit.revs.clear();
         self.edit.ghosts.clear();
@@ -519,7 +530,7 @@ impl PdfView {
             return self.ask(Edit::Add { page, shape: shape.clone(), look: l, text: String::new() }, vec![], Some((page, Seen::New(shape, l))), true, cx)
         }
         self.forms.sign = None;
-        if t.is_some() { (self.forms.on, self.forms.at, self.forms.choosing) = (false, None, None); if self.content.on { self.finish_content(cx); self.content.on = false } }
+        if t.is_some() { self.black.on = false; (self.forms.on, self.forms.at, self.forms.choosing) = (false, None, None); if self.content.on { self.finish_content(cx); self.content.on = false } }
         // words selected first, then the tool: they are marked, and the tool stays away
         if let Some(Tool::Mark(k)) = &t && self.sel.is_some_and(|s| !s.is_empty()) { self.mark_selection(*k, None, cx); return }
         self.edit.on |= t.is_some();

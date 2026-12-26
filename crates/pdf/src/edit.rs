@@ -118,7 +118,8 @@ pub enum Print { Header, Watermark, Background }
 /// What a file says of itself, and what `Edit::Header` and the like left on its pages.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct About { /// Title, Author, Subject, Keywords, Creator, Producer, CreationDate, ModDate, those it has.
-    pub info: Vec<(String, String)>, pub prints: Vec<Print>, pub header: Option<Header>, pub version: String }
+    pub info: Vec<(String, String)>, pub prints: Vec<Print>, pub header: Option<Header>, pub version: String, /// It asks for a password on opening.
+    #[serde(default)] pub locked: bool }
 
 /// One change. `at` for an annotation is its page and its place among that page's (`Mark::index`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -181,6 +182,9 @@ pub enum Edit {
 
     /// Asked for on opening from now on; `None` takes the password off.
     SetPassword(Option<String>),
+    /// What is under these boxes taken out of the file for good (words, parts of pictures, drawings,
+    /// comments), black in its place (`blackout`). Read back by two readers before it counts: `Error::Remains`.
+    Redact(Vec<(usize, Vec<Rect>)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,12 +280,14 @@ pub const NOTE: f32 = 20.;
 struct Step { before: cos::Document, password: Option<String>, touched: Touched }
 
 pub(crate) struct Session {
-    doc: cos::Document,
+    pub(crate) doc: cos::Document,
     undo: Vec<Step>,
     redo: Vec<Step>,
     password: Option<String>,
     /// It holds the file as it was rebuilt (`repair`), not as it is on disk.
     pub(crate) rebuilt: bool,
+    /// Of the change just made (`Edited::pictured`).
+    pub(crate) pictured: Vec<usize>,
     made: u64,
 }
 
@@ -290,23 +296,23 @@ fn caught<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(Error::Engine("a change failed".into())))
 }
 
-fn no(e: impl std::fmt::Display) -> Error { Error::Refused(e.to_string()) }
+pub(crate) fn no(e: impl std::fmt::Display) -> Error { Error::Refused(e.to_string()) }
 
 /// From view space to a page's own.
-struct Place<'a> { g: &'a Geometry, back: Affine }
+pub(crate) struct Place<'a> { pub g: &'a Geometry, back: Affine }
 impl<'a> Place<'a> {
-    fn on(geometry: &'a [Geometry], page: usize) -> Result<Self, Error> {
+    pub fn on(geometry: &'a [Geometry], page: usize) -> Result<Self, Error> {
         let g = geometry.get(page).ok_or(Error::NoPage(page))?;
         Ok(Place { g, back: g.to_view.inverse() })
     }
     fn pt(&self, p: Pt) -> [f64; 2] { let q = self.back * Point::new(p.0 as f64, p.1 as f64); [q.x, q.y] }
-    fn rect(&self, r: &Rect) -> [f64; 4] {
+    pub fn rect(&self, r: &Rect) -> [f64; 4] {
         let (a, b) = (self.pt((r.x0, r.y0)), self.pt((r.x1, r.y1)));
         [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
     }
     /// Top left, top right, bottom left, bottom right as shown, so a marked line on a turned page
     /// is underlined under its text.
-    fn quad(&self, r: &Rect) -> [f64; 8] {
+    pub fn quad(&self, r: &Rect) -> [f64; 8] {
         let c = [(r.x0, r.y0), (r.x1, r.y0), (r.x0, r.y1), (r.x1, r.y1)].map(|p| self.pt(p));
         [c[0][0], c[0][1], c[1][0], c[1][1], c[2][0], c[2][1], c[3][0], c[3][1]]
     }
@@ -336,7 +342,7 @@ impl Session {
     pub fn open(data: Arc<Vec<u8>>, password: Option<&str>) -> Result<Session, Error> {
         let doc = caught(|| cos::Document::open_with_password(data, password).map_err(no))?;
         crate::faces::provide();
-        Ok(Session { doc, undo: Vec::new(), redo: Vec::new(), password: password.map(str::to_string), rebuilt: false, made: 0 })
+        Ok(Session { doc, undo: Vec::new(), redo: Vec::new(), password: password.map(str::to_string), rebuilt: false, pictured: Vec::new(), made: 0 })
     }
 
     /// How many changes can be undone and redone.
@@ -347,16 +353,17 @@ impl Session {
     /// The file with its changes, and how much of its front is the base's, unchanged.
     pub fn write(&self) -> Result<(Vec<u8>, usize), Error> { caught(|| self.written()) }
 
-    fn written(&self) -> Result<(Vec<u8>, usize), Error> {
-        let base = self.doc.bytes();
-        if !self.doc.is_modified() && !self.doc.full_save_required() { return Ok((base.to_vec(), if self.rebuilt { 0 } else { base.len() })) }
+    fn written(&self) -> Result<(Vec<u8>, usize), Error> { self.written_of(&self.doc) }
+    pub(crate) fn written_of(&self, doc: &cos::Document) -> Result<(Vec<u8>, usize), Error> {
+        let base = doc.bytes();
+        if !doc.is_modified() && !doc.full_save_required() { return Ok((base.to_vec(), if self.rebuilt { 0 } else { base.len() })) }
         let o = cos::SaveOptions { mod_date: Some(now()), id_seed: seed(), drop_unlinked: true, object_streams: true, ..Default::default() };
-        let out = if self.doc.full_save_required() { cos::write_full(&self.doc, &o) } else { cos::write_incremental(&self.doc, &o) }.map_err(no)?;
+        let out = if doc.full_save_required() { cos::write_full(doc, &o) } else { cos::write_incremental(doc, &o) }.map_err(no)?;
         let kept = if !self.rebuilt && out.starts_with(base) { base.len() } else { 0 };
         Ok((out, kept))
     }
 
-    fn meta(&mut self) -> an::Meta { self.made += 1; an::Meta { date: Some(now()), id: format!("quiet-{:x}-{}", seed(), self.made) } }
+    pub(crate) fn meta(&mut self) -> an::Meta { self.made += 1; an::Meta { date: Some(now()), id: format!("quiet-{:x}-{}", seed(), self.made) } }
 
     /// Makes `edit`; `with` is the bytes that came with it (a picture, another file). A change that
     /// can't be made leaves the file as it was.
@@ -395,7 +402,7 @@ impl Session {
             Edit::Fill { .. } | Edit::ClearForm => p.fill_forms() || p.annotate(),
             Edit::Rotate { .. } | Edit::DeletePages(_) | Edit::MovePages { .. } | Edit::DuplicatePages(_) | Edit::InsertBlank { .. } | Edit::InsertFile { .. } | Edit::AddBookmark { .. } | Edit::RenameBookmark { .. } | Edit::DeleteBookmark(_) => p.assemble() || p.modify(),
             Edit::SetPassword(_) => p.owner,
-            Edit::CropPages { .. } | Edit::ResizePages { .. } | Edit::Header { .. } | Edit::Watermark { .. } | Edit::Background { .. } | Edit::RemovePrint { .. } | Edit::SetInfo(_) | Edit::AddField { .. } | Edit::DeleteField { .. } | Edit::SetField { .. } | Edit::FindFields(_) | Edit::Reword { .. } | Edit::Write { .. } | Edit::Image { .. } | Edit::PutImage { .. } => p.modify(),
+            Edit::CropPages { .. } | Edit::ResizePages { .. } | Edit::Header { .. } | Edit::Watermark { .. } | Edit::Background { .. } | Edit::RemovePrint { .. } | Edit::SetInfo(_) | Edit::AddField { .. } | Edit::DeleteField { .. } | Edit::SetField { .. } | Edit::FindFields(_) | Edit::Reword { .. } | Edit::Write { .. } | Edit::Image { .. } | Edit::PutImage { .. } | Edit::Redact(_) => p.modify(),
         };
         if ok { Ok(()) } else { Err(Error::Forbidden) }
     }
@@ -671,6 +678,8 @@ impl Session {
                 Touched::one(*page)
             }
 
+            Edit::Redact(areas) => { let (d, pages) = crate::blackout::apply(self, areas, geometry)?; self.doc = d; Touched::Pages(pages) }
+
             Edit::SetPassword(p) => {
                 match p {
                     Some(p) if !p.is_empty() => {
@@ -736,6 +745,7 @@ impl Session {
         About {
             info, prints: [Print::Header, Print::Watermark, Print::Background].into_iter().filter(|p| there.contains(&kind_of(*p))).collect(),
             header: ed::header_footers(&self.doc).pop().map(|h| h.settings).map(|h| Header { text: h.text, size: h.font_size as f32, color: h.color.map(|v| v as f32), start: h.start_number }),
+            locked: self.password.is_some(),
             version: String::from_utf8_lossy(self.doc.bytes().get(5..8).unwrap_or_default()).into_owned(),
         }
     }
@@ -772,6 +782,22 @@ impl Session {
                 options: f.options.iter().map(|o| o.1.clone()).collect(), selected: f.selected, value: f.value, tip: f.tooltip, name: f.name, kind,
             }
         }).collect()
+    }
+
+    /// The file attached by the annotation at `at`, and what it is called.
+    pub fn attached(&self, at: (usize, usize)) -> Result<(String, Vec<u8>), Error> {
+        let doc = &self.doc;
+        let page = pdfcraft_model::pages(doc).into_iter().nth(at.0).ok_or(Error::NoPage(at.0))?;
+        let all = page.dict.get(b"Annots").map(|a| doc.resolve(a)).ok_or(Error::Nothing)?;
+        let own = all.as_array().and_then(|a| a.get(at.1)).map(|a| doc.resolve(a)).ok_or(Error::Nothing)?;
+        let spec = own.as_dict().and_then(|d| d.get(b"FS")).map(|f| doc.resolve(f)).ok_or(Error::Nothing)?;
+        let spec = spec.as_dict().ok_or(Error::Nothing)?;
+        let name = [b"UF".as_slice(), b"F"].iter().find_map(|k| doc.resolve(spec.get(k)?).as_string().map(|s| s.to_text())).unwrap_or_default();
+        let files = spec.get(b"EF").map(|e| doc.resolve(e)).ok_or(Error::Nothing)?;
+        let file = files.as_dict().and_then(|d| [b"F".as_slice(), b"UF"].iter().find_map(|k| d.get(k))).map(|f| doc.resolve(f)).ok_or(Error::Nothing)?;
+        let cos::Object::Stream(s) = &*file else { return Err(Error::Nothing) };
+        // a small file can say it is a very large one
+        Ok((name, cos::DecodeBudget::new(1 << 30, usize::MAX).decode_strict(doc, s).map_err(no)?))
     }
 
     /// Pages `pages`, or all of them, as a file of their own.

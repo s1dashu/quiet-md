@@ -50,6 +50,7 @@ subsetter = { version = "0.2.6", default-features = false }
 skrifa = "0.44"
 pdfcraft-content = { path = "../../vendor/pdfcraft/content" }
 pdfcraft-model = { path = "../../vendor/pdfcraft/model" }
+pdfcraft-redact = { path = "../../vendor/pdfcraft/redact" }
 
 [lints]
 workspace = true

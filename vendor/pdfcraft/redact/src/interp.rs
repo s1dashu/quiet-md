@@ -826,6 +826,32 @@ impl Walk {
         }
         let b = bbox.unwrap_or_default();
         piece.changed = true;
+        // quiet: cut, not removed whole, where the shape can be followed (`cut`).
+        let o = op.op.as_slice();
+        let fills = matches!(o, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
+        let cut = if scope.covered(b) { None } else {
+            crate::cut::flat(&body, &self.gs.ctm).and_then(|mut subs| {
+                if matches!(o, b"s" | b"b" | b"b*") && let Some(s) = subs.last_mut() { s.closed = true }
+                let pad = path_box.map_or(0., |p| p[0] - b[0]).max(0.);
+                let filled = if fills || clips { Some(crate::cut::fill(&subs, scope.rects, &self.gs.ctm)?) } else { None };
+                let drawn = if strokes { Some(crate::cut::stroke(&subs, scope.rects, pad, &self.gs.ctm)?) } else { None };
+                Some((filled, drawn))
+            })
+        };
+        if let Some((filled, drawn)) = cut {
+            scope.report.paths_clipped += 1;
+            uses_patterns(&mut self.out, &self.gs, fills, strokes);
+            piece.ops.extend(pending);
+            let evenodd = matches!(o, b"f*" | b"B*" | b"b*");
+            if fills && let Some(f) = filled.as_ref().filter(|f| !f.is_empty()) { piece.ops.extend(f.iter().cloned()); piece.ops.push(Op::new(if evenodd { "f*" } else { "f" }, vec![])) }
+            if let Some(d) = drawn.filter(|d| !d.is_empty()) { piece.ops.extend(d); piece.ops.push(Op::new("S", vec![])) }
+            if clips {
+                match filled.filter(|f| !f.is_empty()) { Some(f) => piece.ops.extend(f), None => piece.ops.push(Op::new("re", vec![num(0.0); 4])) }
+                piece.ops.push(Op::new(if body.iter().any(|b| b.op.as_slice() == b"W*") { "W*" } else { "W" }, vec![]));
+                piece.ops.push(Op::new("n", vec![]));
+            }
+            return;
+        }
         scope.report.paths_removed += 1;
         if scope.covered(path_box.unwrap_or(b)) && clips {
             // Everything this clip lets through is under a mark, so an empty clip hides the same
@@ -838,8 +864,6 @@ impl Walk {
         } else {
             piece.ops.extend(pending);
         }
-        // Partial vector redaction must not retain underlying drawing commands
-        // behind clipping (F-008). Refuse partial clip retention and remove the path.
     }
 
     /// Content that saves the graphics state deeper than the stack is kept: Apply refuses the
@@ -1388,7 +1412,12 @@ fn xobject(
             }
             match image::clear(doc, s, &gs.ctm, scope.rects, &mut *scope.images) {
                 Ok(None) => None,
-                Ok(Some(new)) => {
+                Ok(Some((mut new, mask))) => {
+                    // quiet: its transparency, cleared too, comes with it
+                    if let Some((key, m)) = mask {
+                        let m = doc.add(Object::Stream(m));
+                        new.dict.set(key.to_vec(), Object::Ref(m));
+                    }
                     let nr = doc.add(Object::Stream(new));
                     let n = fresh_name(scope, xobjects);
                     xobjects.set(n.clone(), Object::Ref(nr));

@@ -326,6 +326,26 @@ impl PdfView {
         }).detach();
     }
 
+    /// The file attached at `at`, saved where it is asked for.
+    pub(super) fn save_attached(&mut self, at: super::edit::At, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.clone() else { return };
+        let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
+        let dir = self.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let work = cx.background_executor().spawn(async move { doc.attached(at) });
+        cx.spawn(async move |this, cx| {
+            let (name, bytes) = match work.await { Ok(f) => f, Err(e) => { let _ = this.update(cx, |v, cx| { log::info!("pdf attachment: {e}"); v.say(tr("这个附件读不出来", "The attached file can’t be read"), cx) }); return } };
+            // the name is the file's to say: only a name, never a way elsewhere
+            let name: String = name.rsplit(['/', '\\']).next().unwrap_or_default().chars().map(|c| if c.is_control() || ":*?\"<>|".contains(c) { ' ' } else { c }).take(120).collect();
+            let name = name.trim().trim_start_matches('.').to_string();
+            let name = if name.is_empty() { tr("附件", "Attachment").to_string() } else { name };
+            let to = match picked { Some(p) => Some(p), None => { let rx = cx.update(|cx| cx.prompt_for_new_path(&dir, Some(&name))); rx.await.ok().and_then(Result::ok).flatten() } };
+            let Some(to) = to else { return };
+            let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let done = cx.background_executor().spawn(async move { std::fs::write(&to, bytes).map_err(|e| e.to_string()) }).await;
+            let _ = this.update(cx, |v, cx| v.wrote(done, crate::localized_format!("已存为「{}」", "Saved as “{}”", name), cx));
+        }).detach();
+    }
+
     pub(super) fn wrote(&mut self, done: Result<(), String>, say: String, cx: &mut Context<Self>) {
         match done {
             Ok(()) => { let t = crate::design::Toast::new(crate::ui::ToastKind::Success, say); self.tell(cx, move |e, cx| e.toast_with(t, cx)) }
@@ -464,15 +484,17 @@ impl PdfView {
                 .child(row("pdf-s-split", "excalidraw/distribute-vertically", tr("拆成多个文件…", "Split into files…"), |v, w, cx| v.open_dialog(Kind::Split, w, cx), cx))
                 .child(MenuSeparator::new())
                 .child(row("pdf-s-content", "pdf-content", tr("编辑文字和图片", "Edit text and pictures"), |v, _, cx| v.edit_content(true, cx), cx))
+                .child(row("pdf-s-black", "pdf-blackout", tr("涂黑", "Black out"), |v, _, cx| v.black_out(true, cx), cx))
                 .child(row("pdf-s-form", "ft-check", tr("编辑表单", "Edit form"), |v, _, cx| v.make_form(true, cx), cx))
                 .when(self.has_form(), |l| l.child(row("pdf-s-form-clear", "eraser", tr("清空填写的内容", "Clear the form"), |v, _, cx| v.ask(Edit::ClearForm, vec![], None, false, cx), cx)))
                 .child(MenuSeparator::new())
+                .child(row("pdf-s-lock", "lock", tr("密码…", "Password…"), |v, w, cx| v.open_dialog(Kind::Password, w, cx), cx))
                 .child(row("pdf-s-info", "info", tr("文档信息…", "Document info…"), |v, w, cx| v.open_dialog(Kind::Info, w, cx), cx)),
             SideMenu::Bookmark(i) => list
                 .child(MenuItem::new("pdf-b-name").icon("pen-line").label(text("重命名")).on_click(cx.listener(move |v, _, window, cx| { v.side.menu = None; v.name_bookmark(i, window, cx) })))
                 .child(MenuItem::new("pdf-b-delete").icon("bin").label(text("删除")).destructive(true).on_click(cx.listener(move |v, _, _, cx| { v.side.menu = None; if let Some(p) = v.outline.path(i) { v.ask(Edit::DeleteBookmark(p), vec![], None, false, cx) } cx.notify() }))),
         };
-        let (rows, seps) = match self.side.menu.as_ref()?.1 { SideMenu::Pages => (9, 2), SideMenu::Insert | SideMenu::Bookmark(_) => (2, 0), SideMenu::File => (10 + self.has_form() as usize, 3) };
+        let (rows, seps) = match self.side.menu.as_ref()?.1 { SideMenu::Pages => (9, 2), SideMenu::Insert | SideMenu::Bookmark(_) => (2, 0), SideMenu::File => (12 + self.has_form() as usize, 3) };
         let (p, corner) = menu::hang(at, menu::Align::Start, Some(2. * menu::PAD + rows as f32 * menu::ROW_H + seps as f32 * menu::SEP_H));
         Some(deferred(anchored().position(p).anchor(corner).snap_to_window_with_margin(menu::margin())
             .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(list.fit(menu::room(p, corner))))).with_priority(crate::design::layer::MENU).into_any_element())

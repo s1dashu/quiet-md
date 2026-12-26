@@ -72,12 +72,12 @@ fn families() -> [(&'static str, &'static str); 6] {
 }
 
 /// Whether the change may leave a page's text other than it was.
-pub(super) fn rewrites(e: &Edit) -> bool { matches!(e, Edit::Reword { .. } | Edit::Write { .. }) }
+pub(super) fn rewrites(e: &Edit) -> bool { matches!(e, Edit::Reword { .. } | Edit::Write { .. } | Edit::Redact(_)) }
 
 /// Where in `p` the letter is that starts `rest` (the page's text from the pointer on), nearest to
 /// `share` of the way through: the page's text and the paragraph's break and space their lines each its way.
 fn caret_in(p: &str, rest: &str, share: f32) -> usize {
-    let solid = |s: &str, n: usize| s.char_indices().filter(|(_, c)| !c.is_whitespace()).take(n).map(|(i, c)| (i, c)).collect::<Vec<_>>();
+    let solid = |s: &str, n: usize| s.char_indices().filter(|(_, c)| !c.is_whitespace()).take(n).collect::<Vec<_>>();
     let (all, want) = (solid(p, usize::MAX), solid(rest, 10));
     let near = share * all.len() as f32;
     for n in (1..=want.len()).rev() {
@@ -117,6 +117,7 @@ impl PdfView {
     pub(super) fn edit_content(&mut self, on: bool, cx: &mut Context<Self>) {
         if on && !self.can_edit() { return self.say(tr("这个文件现在不能编辑", "This file can’t be edited now"), cx) }
         self.take_tool(None, cx);
+        self.black.on = false;
         self.make_form(false, cx);
         self.finish_content(cx);
         self.content = Content { look: std::mem::take(&mut self.content.look), ..Content::anew(on) };

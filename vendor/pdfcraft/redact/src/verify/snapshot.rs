@@ -497,3 +497,34 @@ fn joined(removed: &[Removed]) -> Vec<Line> {
     lines
 }
 
+
+/// quiet: what is still under `areas` (page and box, in the page's own space) in `doc`, a redacted
+/// file read back, each with why: letters, images, drawings, or something that can't be followed.
+/// `overlays` are the boxes' own streams, as `Report` has them, in `made`. Unlike `Snapshot`, it
+/// doesn't ask whether the words removed are said elsewhere: a name blacked out in one place may
+/// stand in another.
+pub fn remains(doc: &Document, areas: &[(usize, [f64; 4])], made: &Document, overlays: &[ObjRef]) -> Vec<(usize, String)> {
+    let mut boxes = HashSet::new();
+    for r in overlays {
+        if let Ok(o) = made.try_get(r.num) && let Object::Stream(s) = &*o && let Ok(d) = Ctx::new(HashSet::new()).decode(made, s) { boxes.insert(sha256(&[d])); }
+    }
+    let pages = pdfcraft_model::pages(doc);
+    let mut all: Vec<usize> = areas.iter().map(|a| a.0).collect();
+    all.sort_unstable();
+    all.dedup();
+    let mut out = Vec::new();
+    for pi in all {
+        let Some(page) = pages.get(pi) else { out.push((pi, "the page is missing".into())); continue };
+        let ctx = Ctx::new(boxes.clone());
+        let rects: Vec<[f64; 4]> = areas.iter().filter(|a| a.0 == pi).map(|a| a.1).collect();
+        match extract_page(doc, &page.dict, &ctx, &rects) {
+            Ok(e) => {
+                if e.shown_in.iter().any(|n| *n > 0) { out.push((pi, format!("{} letters", e.shown_in.iter().sum::<usize>()))) }
+                if e.unplaced > 0 { out.push((pi, "text that can't be placed".into())) }
+            }
+            Err(()) => out.push((pi, "text that can't be read".into())),
+        }
+        for (_, f) in check_geometry(doc, &page.dict, &rects, &ctx) { out.push((pi, format!("{f:?}"))) }
+    }
+    out
+}

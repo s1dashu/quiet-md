@@ -102,8 +102,9 @@ pub(crate) fn not_written(path: &Path) -> anyhow::Error {
 
 /// `path`, whose first `keep` bytes stay as they are, given `tail` after them in place of the rest,
 /// through a temporary file: a file of a hundred megabytes with a few kilobytes written after it is
-/// cloned where the disk can (APFS), not written out again. `base`: those first bytes, for when the
-/// file has to be made anew. Its times aside, what is said of the file (tags, permissions) stays.
+/// cloned where the disk can (APFS), not written out again. `base`: those first bytes, looked for in
+/// the file before it is trusted to have them (it may have been written whole since, otherwise), and
+/// written when it hasn't. Its times aside, what is said of the file (tags, permissions) stays.
 pub fn replace_tail(path: &Path, base: &[u8], tail: &[u8]) -> Result<()> {
     if held(path) { return Err(not_written(path)) }
     let mut tmp = path.as_os_str().to_owned();
@@ -111,7 +112,7 @@ pub fn replace_tail(path: &Path, base: &[u8], tail: &[u8]) -> Result<()> {
     let tmp = PathBuf::from(tmp);
     let write = || -> Result<()> {
         use std::io::{Seek, SeekFrom};
-        let cloned = std::fs::copy(path, &tmp).ok().filter(|n| *n >= base.len() as u64);
+        let cloned = std::fs::copy(path, &tmp).ok().filter(|n| *n >= base.len() as u64 && starts_with(&tmp, base).unwrap_or(false));
         let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&tmp)?;
         if cloned.is_some() { f.set_len(base.len() as u64)?; f.seek(SeekFrom::End(0))?; } else { f.set_len(0)?; f.write_all(base)?; }
         f.write_all(tail)?;
@@ -123,6 +124,29 @@ pub fn replace_tail(path: &Path, base: &[u8], tail: &[u8]) -> Result<()> {
     let r = write();
     if r.is_err() { let _ = std::fs::remove_file(&tmp); }
     r
+}
+
+fn starts_with(path: &Path, base: &[u8]) -> std::io::Result<bool> {
+    use std::io::Read;
+    let (mut f, mut buf) = (std::fs::File::open(path)?, vec![0; 1 << 20]);
+    for part in base.chunks(1 << 20) {
+        let b = &mut buf[..part.len()];
+        f.read_exact(b)?;
+        if b != part { return Ok(false) }
+    }
+    Ok(true)
+}
+
+#[test]
+fn a_file_written_whole_since_is_not_taken_for_the_old_one() {
+    let p = std::env::temp_dir().join(format!("quiet-tail-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&p, b"old start, old end").unwrap();
+    replace_tail(&p, b"old start", b", new end").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"old start, new end");
+    std::fs::write(&p, b"another file altogether").unwrap();
+    replace_tail(&p, b"old start", b", new end").unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"old start, new end");
+    std::fs::remove_file(&p).unwrap();
 }
 
 /// Replace a cache file through a temporary file, without syncing it to

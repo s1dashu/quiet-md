@@ -234,11 +234,88 @@ pub(crate) fn components(doc: &Document, s: &Stream) -> Option<usize> {
     })
 }
 
+/// quiet: draws an image's colours as the host's reader does, `w` × `h` pixels of RGB. PdfCraft
+/// removes an image it can't decode whole, a scanned page for one word on it; these it asks for.
+pub type Draw = fn(&Document, &Stream, usize, usize) -> Option<Vec<u8>>;
+static DRAW: std::sync::OnceLock<Draw> = std::sync::OnceLock::new();
+pub fn provide(draw: Draw) { let _ = DRAW.set(draw); }
+
+/// A cleared copy, and its `/SMask` or `/Mask`, cleared, when it had one a mark covers part of.
+pub(crate) type Cleared = (Stream, Option<(&'static [u8], Stream)>);
+
 /// `Ok(Some(copy))` with the covered pixels cleared, `Ok(None)` when no pixel intersects,
 /// `Err(())` when the image can't be cleared (the caller removes it).
 #[allow(clippy::result_unit_err)]
-pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Stream>, ()> {
-    decode_and_clear(doc, s, ctm, rects, budget).ok_or(())
+pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Cleared>, ()> {
+    let mut own = s.clone();
+    let mut mask = None;
+    for key in [b"SMask".as_slice(), b"Mask"] {
+        let Some(m) = s.dict.get(key) else { continue };
+        let m = crate::globals::followed(doc, m);
+        match &*m {
+            Object::Null => {}
+            // a second one, a colour that is seen through, or colours mixed with a ground already
+            Object::Stream(m) if mask.is_none() && !m.dict.contains(b"Matte") && !m.dict.contains(b"SMask") && !m.dict.contains(b"Mask") => {
+                mask = Some((if key == b"SMask" { b"SMask".as_slice() } else { b"Mask".as_slice() }, m.clone()));
+            }
+            _ => return Err(()),
+        }
+        own.dict.remove(key);
+    }
+    let base = match decode_and_clear(doc, &own, ctm, rects, budget) { Some(b) => b, None => foreign(doc, &own, ctm, rects, budget).ok_or(())? };
+    let Some(mut base) = base else { return Ok(None) };
+    let mask = match mask {
+        None => None,
+        Some((key, m)) => match decode_and_clear(doc, &m, ctm, rects, budget).ok_or(())? {
+            Some(m) => Some((key, m)),
+            // none of its (larger) pixels is under a mark: as it was
+            None => { if let Some(m) = s.dict.get(key) { base.dict.set(key.to_vec(), m.clone()) } None }
+        },
+    };
+    Ok(Some((base, mask)))
+}
+
+/// `clear` for an image only the host can draw: its colours as RGB.
+fn foreign(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Option<Stream>> {
+    let draw = DRAW.get()?;
+    if data_elsewhere(doc, s) || matches!(s.dict.get(b"ImageMask"), Some(Object::Bool(true))) { return None }
+    let (w, h) = (int_entry(doc, &s.dict, b"Width")?, int_entry(doc, &s.dict, b"Height")?);
+    if w <= 0 || h <= 0 || (w as u64).checked_mul(h as u64).is_none_or(|n| n > MAX_PIXELS) { return None }
+    let (w, h) = (w as usize, h as usize);
+    if !budget.pay_pixels((w * h) as u64) { return None }
+    let mut dict = Dict::new();
+    for (k, v) in [("Type", "XObject"), ("Subtype", "Image"), ("ColorSpace", "DeviceRGB")] { dict.set(k.as_bytes().to_vec(), Object::name(v)) }
+    for (k, v) in [("Width", w), ("Height", h), ("BitsPerComponent", 8)] { dict.set(k.as_bytes().to_vec(), Object::Int(v as i64)) }
+    for k in [b"Interpolate".as_slice(), b"OC", b"StructParent"] { if let Some(v) = s.dict.get(k) { dict.set(k.to_vec(), v.clone()) } }
+    let data = draw(doc, s, w, h).filter(|d| d.len() == w * h * 3)?;
+    // As if it had been stored plain all along.
+    let lossy = names_lossy(s);
+    let plain = Stream::from_raw(dict, data);
+    let mut whole = ImageBudget::new(doc);
+    let cleared = decode_and_clear(doc, &plain, ctm, rects, &mut whole)?;
+    let c = match cleared { Some(c) if lossy => c, c => return Some(c) };
+    let raw = whole.decode(doc, &c, w * h * 3 + 1).ok()?;
+    Some(Some(photo(c, &raw, w, h, 3)))
+}
+
+/// Whether the image was stored as a photograph is.
+fn names_lossy(s: &Stream) -> bool {
+    let last = match s.dict.get(b"Filter") { Some(Object::Array(a)) => a.last().and_then(Object::as_name), Some(f) => f.as_name(), None => None };
+    last.is_some_and(|n| matches!(n, b"DCTDecode" | b"DCT" | b"JPXDecode"))
+}
+
+/// quiet: cleared samples of what was a photograph, as one again where that is smaller: stored
+/// plain, one word gone would make a scanned page ten times as large. Black before it is coded, so
+/// nothing of what was there is in the code.
+fn photo(plain: Stream, data: &[u8], w: usize, h: usize, ncomp: usize) -> Stream {
+    let mut out = Vec::new();
+    let colour = if ncomp == 1 { ::image::ExtendedColorType::L8 } else { ::image::ExtendedColorType::Rgb8 };
+    let (Ok(w), Ok(h)) = (u32::try_from(w), u32::try_from(h)) else { return plain };
+    if ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode(data, w, h, colour).is_err() || out.len() >= plain.raw.len() { return plain }
+    let mut dict = plain.dict.clone();
+    dict.remove(b"DecodeParms");
+    dict.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+    Stream::from_raw(dict, out)
 }
 
 /// What the stream's filter chain says about the codecs this path can clear. `None` when the
@@ -404,7 +481,8 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     // Parameters for data in another file mean nothing without `/F`, but may name a dictionary.
     dict.remove(b"FFilter");
     dict.remove(b"FDecodeParms");
-    Some(Some(smallest(dict, &data, w, h, ncomp == 1 && bpc == 1, is_jbig2)))
+    let plain = smallest(dict, &data, w, h, ncomp == 1 && bpc == 1, is_jbig2);
+    Some(Some(if is_dct { photo(plain, &data, w, h, ncomp) } else { plain }))
 }
 
 /// Whether `s`'s data is in another file, which a reader may draw instead of what is here: a `/F`

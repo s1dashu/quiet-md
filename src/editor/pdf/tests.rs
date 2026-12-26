@@ -441,7 +441,7 @@ fn pages_are_arranged_in_the_panel(cx: &mut TestAppContext) {
     draw(&mut cx);
     // the middle of page `n`'s cell
     let cell = |cx: &mut VisualTestContext, n: usize, dx: f32| cx.update(|_, cx| v.read(cx).cell_middle(n) + point(px(dx), px(0.)));
-    let words = |cx: &mut VisualTestContext| cx.update(|_, cx| { let v = v.read(cx); let d = v.doc.clone().unwrap(); (0..d.pages().len()).map(|n| d.text(n).unwrap().text.chars().filter(|c| c.is_ascii_digit()).next().unwrap_or('-')).collect::<String>() });
+    let words = |cx: &mut VisualTestContext| cx.update(|_, cx| { let v = v.read(cx); let d = v.doc.clone().unwrap(); (0..d.pages().len()).map(|n| d.text(n).unwrap().text.chars().find(|c| c.is_ascii_digit()).unwrap_or('-')).collect::<String>() });
     assert_eq!(words(&mut cx), "123456");
     cx.update(|_, cx| assert!(v.read(cx).cache.thumbs.len() >= 6, "each has its picture"));
     // pages 2 and 3, by their cells, dragged after page 5
@@ -610,4 +610,44 @@ fn the_page_s_own_words_and_pictures_are_changed(cx: &mut TestAppContext) {
     // esc leaves
     cx.simulate_keystrokes("escape");
     cx.update(|_, cx| assert!(!v.read(cx).content.on));
+}
+
+#[gpui::test]
+fn words_are_blacked_out_for_good(cx: &mut TestAppContext) {
+    let (_d, p) = Dir::with(&book(&pages(3)));
+    let (_, v, mut cx) = open(cx, &p, 1200.);
+    use quiet_pdf::Reader as _;
+    let held = |p: &Path, n: usize| quiet_pdf::worker::Local::open(std::fs::read(p).unwrap(), None, quiet_pdf::Options::default()).unwrap().text(n).unwrap().text;
+    let was = held(&p, 0);
+    let word = was.split_whitespace().next().unwrap().to_string();
+    v.update(&mut cx, |v, cx| v.black_out(true, cx));
+    draw(&mut cx);
+    cx.update(|window, cx| v.update(cx, |v, cx| v.open_find(window, cx)));
+    let field = cx.update(|_, cx| v.read(cx).find.as_ref().unwrap().field.clone());
+    field.update(&mut cx, |f, cx| { f.set_text(&word, cx); cx.emit(crate::input::TextFieldEvent::Changed) });
+    draw(&mut cx);
+    v.update(&mut cx, |v, cx| v.black_hits(cx));
+    draw(&mut cx);
+    let n = cx.update(|_, cx| v.read(cx).black.areas.len());
+    assert!(n > 0);
+    // chosen twice it is there once; the last taken back, and chosen again
+    v.update(&mut cx, |v, cx| v.black_hits(cx));
+    draw(&mut cx);
+    assert_eq!(cx.update(|_, cx| v.read(cx).black.areas.len()), n);
+    cx.dispatch_action(super::k::Undo);
+    draw(&mut cx);
+    cx.update(|_, cx| { let v = v.read(cx); assert_eq!((v.black.areas.len(), v.edit.undo), (n - 1, 0)) });
+    v.update(&mut cx, |v, cx| v.black_hits(cx));
+    draw(&mut cx);
+    assert_eq!(held(&p, 0), was, "nothing is changed yet");
+    cx.update(|window, cx| v.update(cx, |v, cx| v.apply_black(window, cx)));
+    draw(&mut cx);
+    v.update(&mut cx, |v, cx| v.save_now(cx));
+    draw(&mut cx);
+    assert!(!held(&p, 0).contains(&word) && !cx.update(|_, cx| v.read(cx).black.on));
+    v.update(&mut cx, |v, cx| v.step_edit(true, cx));
+    draw(&mut cx);
+    v.update(&mut cx, |v, cx| v.save_now(cx));
+    draw(&mut cx);
+    assert_eq!(held(&p, 0), was);
 }

@@ -27,10 +27,11 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 pub mod codes;
 mod xfa;
+mod cut;
 mod elsewhere;
 mod globals;
 mod identification;
-mod image;
+pub mod image;
 mod interp;
 mod metadata;
 mod overlay;
@@ -48,7 +49,7 @@ pub use elsewhere::Elsewhere;
 pub use identification::{Claim, Identification};
 use interp::{Mode, Scope, process};
 pub use pattern_guard::PatternProblem;
-pub use verify::{Proof, ProofOptions, Snapshot};
+pub use verify::{Proof, ProofOptions, Snapshot, remains};
 
 pub type Rgb = [f64; 3];
 

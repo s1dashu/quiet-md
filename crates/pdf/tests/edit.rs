@@ -494,3 +494,139 @@ fn real() {
         println!("{name}: {mb:.0} MB, {} pages; open, add, add, turn, move {ms:?} ms; {marks:?} marks in {look} ms; {:?}; tail {} KB", c.pages().len(), bad.into_iter().flatten().collect::<Vec<_>>(), c.bytes().unwrap().tail.len() / 1000);
     }
 }
+
+/// The file with every stream opened up, to look for what should not be in it.
+fn unpacked(b: &[u8]) -> Vec<u8> {
+    let mut out = b.to_vec();
+    let mut at = 0;
+    while let Some(i) = b[at..].windows(6).position(|w| w == b"stream").map(|i| at + i) {
+        at = i + 6;
+        if i >= 3 && &b[i - 3..i] == b"end" { continue }
+        let from = at + if b[at..].starts_with(b"\r\n") { 2 } else { 1 };
+        if let Ok(d) = miniz_oxide::inflate::decompress_to_vec_zlib(&b[from..]) { out.extend(d) }
+        else if let Err(e) = miniz_oxide::inflate::decompress_to_vec_zlib(&b[from..]) { out.extend(e.output) }
+    }
+    out
+}
+
+#[test]
+fn what_is_blacked_out_is_gone_from_the_file() {
+    let has = |b: &[u8], w: &[u8]| unpacked(b).windows(w.len()).any(|x| x == w);
+    for lock in [None, Some("pw")] {
+        let c = open(hello(false));
+        c.edit(&Edit::SetInfo(vec![("Title".into(), "All about Quiet things".into())]), &[]).unwrap();
+        let mut png = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba(if x < 20 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        c.edit(&Edit::PutImage { page: 0, rect: r(100., 400., 180., 440.) }, png.get_ref()).unwrap();
+        c.edit(&Edit::Write { page: 0, rect: r(100., 300., 400., 340.), text: "Pay to account 6222-0007 before Friday".into(), set: Type { size: Some(12.), family: Some("Arial".into()), ..Type::default() } }, &[]).unwrap();
+        add(&c, 0, Shape::Note((150., 305.)), RED, "a secret note");
+        if lock.is_some() { c.edit(&Edit::SetPassword(lock.map(String::from)), &[]).unwrap(); }
+        let before = saved(&c);
+        let t = c.text(0).unwrap();
+        let words: Vec<Rect> = ["6222-0007", "quiet"].iter().flat_map(|w| t.rects(t.find(w)[0].clone())).collect();
+        let was = t.text.clone();
+        let e = c.edit(&Edit::Redact(vec![(0, words.iter().copied().chain([r(98., 398., 140., 442.), r(140., 296., 180., 330.)]).collect())]), &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(e.touched, Touched::Pages(vec![0]));
+        let after = saved(&c);
+        assert!(!after.starts_with(&before[..before.len().min(400)]) || lock.is_some(), "written anew");
+        let now = c.text(0).unwrap().text;
+        assert!(!now.contains("6222") && !now.to_lowercase().contains("quiet"), "{now:?}");
+        assert!(now.contains("before Friday") && was.contains("6222-0007"), "what is beside it stays: {now:?}");
+        assert!(words.iter().all(|w| ink(&c, 0, *w, Some([0, 0, 0])) > 20), "black where it was");
+        assert_eq!(ink(&c, 0, r(100., 400., 138., 440.), Some([255, 0, 0])), 0);
+        assert!(ink(&c, 0, r(144., 402., 178., 438.), Some([0, 0, 255])) > 900, "the rest of the picture stays");
+        assert_eq!(c.marks().unwrap().len(), 0, "the note under it goes too");
+        assert!(c.about().unwrap().info.iter().all(|i| !i.1.contains("Quiet")), "{:?}", c.about().unwrap().info);
+        if lock.is_none() {
+            assert!(has(&before, b"a secret note") && !has(&after, b"a secret note"));
+            assert!(!has(&after, b"All about Quiet") && !has(&after, b"6222"));
+        } else {
+            assert_eq!(open_with(after.clone(), None).err(), Some(Error::Password));
+            assert!(open_with(after, lock).is_ok());
+        }
+        // Until the file is closed it can be taken back.
+        c.step(true).unwrap().unwrap();
+        assert_eq!(c.text(0).unwrap().text, was);
+    }
+    let c = open(hello(false));
+    assert!(c.edit(&Edit::Redact(vec![(0, vec![r(10., 10., 10., 40.)])]), &[]).is_err());
+    assert_eq!(c.edit(&Edit::Redact(vec![(0, vec![])]), &[]).err(), Some(Error::Nothing));
+}
+
+/// A page's ground and a line across it are cut, not taken; the page is still a page.
+#[test]
+fn drawings_are_cut_where_they_are_blacked_out() {
+    let page = b"0.2 0.4 1 rg 0 0 612 792 re f 1 0 0 RG 4 w 0 500 m 612 500 l S 0 0.6 0 rg 100 100 m 100 200 200 300 300 100 c h f";
+    let c = open(file(&doc(&[(page, "")], "", vec![], ""), false));
+    let (at, bump) = (r(200., 280., 300., 300.), r(150., 600., 220., 640.));
+    let e = c.edit(&Edit::Redact(vec![(0, vec![at, bump])]), &[]).unwrap();
+    assert!(e.pictured.is_empty());
+    assert!(ink(&c, 0, at, Some([0, 0, 0])) > 1900 && ink(&c, 0, bump, Some([0, 0, 0])) > 2700);
+    assert_eq!(ink(&c, 0, r(0., 290., 190., 294.), Some([255, 0, 0])), 760, "the line goes on to the left");
+    assert!(ink(&c, 0, r(310., 290., 600., 294.), Some([255, 0, 0])) == 1160 && ink(&c, 0, r(0., 0., 612., 270.), Some([51, 102, 255])) == 612 * 270);
+    assert!(ink(&c, 0, r(230., 600., 280., 680.), Some([0, 153, 0])) > 500, "the rest of the shape");
+}
+
+/// Written whole, and changed again after: what is to be saved is the file as it is, each time.
+#[test]
+fn changes_after_the_file_was_written_whole() {
+    for whole in [Edit::Redact(vec![(0, vec![r(10., 700., 40., 740.)])]), Edit::SetPassword(Some("abc".into()))] {
+        let locked = matches!(whole, Edit::SetPassword(_));
+        let was = hello(false);
+        let c = open(was.clone());
+        let saved = |c: &Client, pass: Option<&str>| { let n = open_with(c.bytes().unwrap().parts().concat(), pass).unwrap(); (n.marks().unwrap().len(), n.text(0).unwrap().text) };
+        c.edit(&whole, &[]).unwrap();
+        let pass = locked.then_some("abc");
+        let text = saved(&c, pass).1;
+        c.edit(&Edit::Add { page: 0, shape: Shape::Note((100., 300.)), look: RED, text: "x".into() }, &[]).unwrap();
+        assert_eq!(saved(&c, pass), (1, text.clone()));
+        c.step(true).unwrap();
+        assert_eq!(saved(&c, pass), (0, text));
+        c.step(true).unwrap();
+        assert_eq!(c.bytes().unwrap().parts().concat(), was);
+    }
+}
+
+#[test]
+fn an_attached_file_comes_out_again() {
+    let c = open(hello(false));
+    c.edit(&Edit::Add { page: 0, shape: Shape::File { at: (100., 300.), name: "账单 a.txt".into() }, look: RED, text: String::new() }, b"what is in it").unwrap();
+    let m = &c.marks().unwrap()[0];
+    assert_eq!(c.attached((m.page, m.index)).unwrap(), ("账单 a.txt".into(), b"what is in it".to_vec()));
+    assert!(c.attached((0, 9)).is_err());
+}
+
+/// Three words in the middle of each of the first pages of real files, blacked out.
+#[test]
+#[ignore]
+fn blacked_out_real() {
+    let only = std::env::var("FDL_ONLY").unwrap_or_default();
+    for f in std::fs::read_dir(std::env::var("FDL_PDF_REAL").unwrap()).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "pdf") && p.to_string_lossy().contains(&only)) {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let Ok(c) = open_with(std::fs::read(&f).unwrap(), None) else { println!("{name}: closed"); continue };
+        for p in [0, 1, 4] {
+            let Ok(t) = c.text(p) else { continue };
+            let g = t.glyphs.len();
+            let area: Vec<Rect> = if g > 40 { t.rects(t.glyphs[g / 2].start as usize..t.glyphs[g / 2 + 12].start as usize) } else { vec![r(100., 100., 200., 160.)] };
+            let before = c.render(&RenderRequest::page(p, 1.), None).unwrap();
+            let next = c.render(&RenderRequest::page(p + 1, 1.), None).ok();
+            let size = saved(&c).len();
+            let at = std::time::Instant::now();
+            let e = c.edit(&Edit::Redact(vec![(p, area.clone())]), &[]);
+            let took = at.elapsed();
+            match e {
+                Ok(e) => {
+                    let how = if e.pictured.is_empty() { "" } else { " AS A PICTURE" };
+                    if c.render(&RenderRequest::page(p + 1, 1.), None).ok() != next { println!("{name} p{p}: THE NEXT PAGE CHANGED") }
+                    let grown = (saved(&c).len() as i64 - size as i64) / 1024;
+                    let after = c.render(&RenderRequest::page(p, 1.), None).unwrap();
+                    if let Ok(d) = std::env::var("FDL_OUT") { for (n, b) in [("a", &before), ("b", &after)] { image::RgbaImage::from_raw(b.width, b.height, b.rgba.clone()).unwrap().save(format!("{d}/{name}-{p}{n}.png")).unwrap() } }
+                    let other = (0..before.rgba.len() / 4).filter(|i| before.rgba[i * 4..i * 4 + 3].iter().zip(&after.rgba[i * 4..]).any(|(a, b)| a.abs_diff(*b) > 24)).filter(|i| { let (x, y) = ((*i as u32 % before.width) as f32, (*i as u32 / before.width) as f32); !area.iter().any(|r| x > r.x0 - 2. && x < r.x1 + 2. && y > r.y0 - 2. && y < r.y1 + 2.) }).count();
+                    println!("{name} p{p}: {took:.1?}, {} boxes, {other} other pixels changed, {grown:+} KB{how}", area.len());
+                    c.step(true).unwrap();
+                }
+                Err(e) => println!("{name} p{p}: {took:.1?} REFUSED {}", e.to_string().chars().take(700).collect::<String>()),
+            }
+        }
+    }
+}

@@ -466,9 +466,7 @@ fn draw(s: &Sheet, gone: &HashSet<usize>, letters: &[Letter], slid: &[(usize, Ve
         flush(&mut bytes, &mut parts);
         if skip != 0. { parts.push(num(round(skip))) }
         let runs = by.remove(&i).unwrap_or_default();
-        if runs.is_empty() || any {
-            if !parts.is_empty() { out.push(Op::new("TJ", vec![Object::Array(parts)])) }
-        }
+        if (runs.is_empty() || any) && !parts.is_empty() { out.push(Op::new("TJ", vec![Object::Array(parts)])) }
         let mut here = false;
         for r in &runs {
             let (ops, bbox) = stretch(s, st, r, look, faces, names)?;

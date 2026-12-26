@@ -13,7 +13,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Kind { Header, Watermark, Background, Size, Crop, Split, Info }
+pub(super) enum Kind { Header, Watermark, Background, Size, Crop, Split, Info, Password }
 
 pub(super) struct Asking {
     pub kind: Kind,
@@ -98,12 +98,13 @@ impl PdfView {
             Kind::Size => vec![("210".into(), tr("宽", "Width")), ("297".into(), tr("高", "Height")), (pages, all)],
             Kind::Crop => (0..4).map(|_| ("0".into(), "0")).chain([(pages, all)]).collect(),
             Kind::Split => vec![("10".into(), "10"), (String::new(), eg)],
+            Kind::Password => vec![(String::new(), ""), (String::new(), "")],
             Kind::Info => vec![(info("Title"), tr("没有标题", "No title")), (info("Author"), ""), (info("Subject"), ""), (info("Keywords"), "")],
         };
         let mut fields = vec![];
         let mut _subs = vec![];
         for (i, (t, hint)) in words.into_iter().enumerate() {
-            let f = cx.new(|cx| { let mut f = TextField::new(hint, cx); f.max_len = Some(2000); f.set_text(&t, cx); f });
+            let f = cx.new(|cx| { let mut f = TextField::new(hint, cx); f.max_len = Some(if kind == Kind::Password { 127 } else { 2000 }); f.masked = kind == Kind::Password; f.set_text(&t, cx); f });
             _subs.push(cx.subscribe_in(&f, window, move |v, _, ev: &TextFieldEvent, window, cx| {
                 match ev {
                     TextFieldEvent::Submit => v.answer(window, cx),
@@ -117,7 +118,7 @@ impl PdfView {
         let mut focus = DialogFocus::new(cx);
         focus.sync(true, window, cx);
         // its first words typed at once, where there are any to type
-        let first = match kind { Kind::Header => Some(4), Kind::Watermark | Kind::Info => Some(0), _ => None };
+        let first = match kind { Kind::Header => Some(4), Kind::Watermark | Kind::Info | Kind::Password => Some(0), _ => None };
         if let Some(f) = first.and_then(|i| fields.get(i)) { let h = f.focus_handle(cx); window.focus(&h, cx); }
         let color = match kind { Kind::Header => was.map_or(INKS[0], |h| h.color), Kind::Background => ground(0), _ => INKS[1] };
         self.asking = Some(Asking { kind, about, fields, _subs, pick: if kind == Kind::Size { 1 } else { 0 }, turn: true, behind: false, strength: 1, color, line: 4, wrong: None, focus, page: Default::default(), side: None });
@@ -172,6 +173,13 @@ impl PdfView {
                 let small = self.doc.as_ref().is_some_and(|d| pages.iter().filter_map(|p| d.pages().get(*p).cloned()).any(|p| p.width - m.left - m.right < 20. || p.height - m.top - m.bottom < 20.));
                 if small { wrong!(tr("裁掉这么多，页面就没有了", "Nothing would be left of the page")) }
                 Edit::CropPages { pages, margins: m }
+            }
+            Kind::Password => {
+                // as typed: a space at an end is part of it
+                let p: Vec<String> = a.fields.iter().map(|f| f.read(cx).text.to_string()).collect();
+                if p[0].is_empty() { wrong!(tr("先输入密码", "Enter a password first")) }
+                if p[0] != p[1] { wrong!(tr("两次输入的不一样", "The two don’t match")) }
+                Edit::SetPassword(Some(p[0].clone()))
             }
             Kind::Info => {
                 let all: Vec<(String, String)> = ["Title", "Author", "Subject", "Keywords"].into_iter().zip(&t).filter(|(k, v)| a.about.info.iter().find(|i| i.0 == **k).map_or("", |i| i.1.as_str()) != v.as_str()).map(|(k, v)| (k.to_string(), v.clone())).collect();
@@ -336,6 +344,15 @@ impl PdfView {
                 }
                 (tr("拆成多个文件", "Split into files"), tr("选择文件夹", "Choose a folder"), b)
             }
+            Kind::Password => {
+                wide = 420.;
+                let locked = a.about.locked;
+                (if locked { tr("修改密码", "Change the password") } else { tr("设置密码", "Set a password") }, if locked { tr("修改", "Change") } else { tr("设置", "Set") }, vec![
+                    group(if locked { tr("新密码", "New password") } else { tr("密码", "Password") }, field(0, cx).into_any_element()),
+                    group(tr("再输入一次", "Again"), field(1, cx).into_any_element()),
+                    small(tr("以后每次打开这个文件都要输入密码。Quiet 不保存密码，忘了就打不开了。", "The file asks for it every time it is opened. Quiet doesn’t keep it: without it the file can’t be opened.")).into_any_element(),
+                ])
+            }
             Kind::Info => {
                 let info = |k: &str| a.about.info.iter().find(|i| i.0 == k).map(|i| i.1.clone());
                 let mut facts: Vec<(&str, String)> = vec![(tr("页数", "Pages"), count.to_string())];
@@ -355,6 +372,7 @@ impl PdfView {
         let there = match a.kind { Kind::Header => Some(Print::Header), Kind::Watermark => Some(Print::Watermark), Kind::Background => Some(Print::Background), _ => None }.filter(|p| a.about.prints.contains(p));
         let mut buttons = vec![];
         if let Some(p) = there { buttons.push(Button::outline("pdf-ask-remove").label(tr("去掉现有的", "Remove the one there")).on_click(cx.listener(move |v, _, window, cx| { v.end_dialog(window, cx); v.remove_print(p, cx) })).into_any_element()) }
+        if a.kind == Kind::Password && a.about.locked { buttons.push(Button::outline("pdf-ask-unlock").label(tr("去掉密码", "Remove the password")).on_click(cx.listener(|v, _, window, cx| { v.end_dialog(window, cx); v.ask(Edit::SetPassword(None), vec![], None, false, cx) })).into_any_element()) }
         buttons.push(Button::outline("pdf-ask-no").label(text("取消")).on_click(cx.listener(|v, _, window, cx| v.end_dialog(window, cx))).into_any_element());
         buttons.push(Button::primary("pdf-ask-yes").label(ok.to_string()).on_click(cx.listener(|v, _, window, cx| v.answer(window, cx))).into_any_element());
         let (esc, enter) = (me.clone(), me);

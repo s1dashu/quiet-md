@@ -32,6 +32,8 @@
 mod bidi;
 mod budget;
 #[cfg(not(target_family = "wasm"))]
+mod blackout;
+#[cfg(not(target_family = "wasm"))]
 pub mod edit;
 #[cfg(not(target_family = "wasm"))]
 mod faces;
@@ -179,6 +181,8 @@ pub enum Error {
     Unsupported(String),
     /// A change that can't be made here, and why.
     Refused(String),
+    /// Something taken out for good was still found in the file: the change wasn't made. Where.
+    Remains(String),
     /// Looked for, and none found.
     Nothing,
     /// The file's owner doesn't let it be changed this way without the owner's password.
@@ -321,6 +325,9 @@ pub trait Reader: Send + Sync {
     /// Some of the pages as a file of their own.
     #[cfg(not(target_family = "wasm"))]
     fn extract(&self, _pages: &[usize]) -> Result<Vec<u8>, Error> { Err(Error::Unsupported("taking pages out outside a worker".into())) }
+    /// The file an annotation has attached to the page, and its name.
+    #[cfg(not(target_family = "wasm"))]
+    fn attached(&self, _at: (usize, usize)) -> Result<(String, Vec<u8>), Error> { Err(Error::Unsupported("taking a file out outside a worker".into())) }
     /// The file as it is now, to be saved.
     #[cfg(not(target_family = "wasm"))]
     fn bytes(&self) -> Option<Bytes> { None }
@@ -335,6 +342,9 @@ pub struct Edited {
     /// How many changes can be undone and redone.
     pub undo: usize,
     pub redo: usize,
+    /// Pages that had to become pictures of themselves for something to be taken out of them.
+    #[serde(default)]
+    pub pictured: Vec<usize>,
 }
 
 /// A file as the one it was opened as and what was written after it (all of it in `tail` when it was

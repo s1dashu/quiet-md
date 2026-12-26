@@ -6,7 +6,7 @@ use crate::design::input::TextFieldEvent;
 use crate::design::tooltip::TipExt;
 use crate::editor_theme::Theme;
 use crate::input::TextField;
-use gpui::*;
+use gpui::{prelude::FluentBuilder, *};
 use quiet_pdf::TextPage;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
@@ -191,6 +191,7 @@ impl PdfView {
             .child(crate::editor_ui::icon("search", 14., Theme::text_placeholder()))
             .child(div().flex_1().min_w_0().child(f.field.clone()))
             .child(div().flex_none().text_size(px(12.)).text_color(Theme::text_caption()).child(said))
+            .when(self.black.on, |d| d.child(Button::outline("pdf-find-black").sized(ButtonSize::Xs).label(crate::l10n::tr("全部选中", "Choose all")).disabled(none).on_click(cx.listener(|v, _, _, cx| v.black_hits(cx)))))
             .child(step("pdf-find-prev", "chevron-left", "上一处", "Shift + Enter", false)).child(step("pdf-find-next", "chevron-right", "下一处", "Enter", true))
             .child(Button::ghost("pdf-find-close").sized(ButtonSize::Xs).icon("x").on_click(cx.listener(|v, _, window, cx| v.close_find(window, cx))))).into_any_element())
     }

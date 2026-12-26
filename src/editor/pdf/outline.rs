@@ -44,6 +44,7 @@ impl Outline {
     pub fn title(&self, i: usize) -> Option<SharedString> { self.all.get(i).map(|e| e.title.clone()) }
     pub fn path(&self, i: usize) -> Option<Vec<usize>> { self.all.get(i).map(|e| e.path.clone()) }
     /// The pages the top headings are on, and their words.
+    pub fn titles(&self) -> impl Iterator<Item = &str> { self.all.iter().map(|e| e.title.as_ref()) }
     pub fn top_level(&self) -> Vec<(usize, String)> { self.all.iter().filter(|e| e.level == 0).filter_map(|e| Some((e.at?.0, e.title.to_string()))).collect() }
 }
 

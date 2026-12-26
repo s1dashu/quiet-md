@@ -1311,6 +1311,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-xml"
+version = "0.23.1"
+dependencies = [
+ "quick-xml 0.41.0",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6065,6 +6074,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdfcraft-redact"
+version = "0.23.1"
+dependencies = [
+ "aho-corasick",
+ "craft-pdf",
+ "craft-stream-codecs",
+ "craft-xml",
+ "image",
+ "pdfcraft-annot",
+ "pdfcraft-content",
+ "pdfcraft-cos",
+ "pdfcraft-edit",
+ "pdfcraft-fonts",
+ "pdfcraft-forms",
+ "pdfcraft-geom",
+ "pdfcraft-model",
+ "regex",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "pele-rs"
 version = "0.6.0"
 
@@ -6705,6 +6737,7 @@ dependencies = [
  "pdfcraft-forms",
  "pdfcraft-model",
  "pdfcraft-organize",
+ "pdfcraft-redact",
  "pic-scale",
  "rustc-hash 2.1.3",
  "serde",

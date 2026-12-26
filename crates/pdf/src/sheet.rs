@@ -277,7 +277,7 @@ fn type1(doc: &Document, font: &Dict) -> Option<std::collections::HashSet<String
     let hex: Vec<u8>;
     if rest.iter().take(8).all(u8::is_ascii_hexdigit) {
         let d: Vec<u8> = rest.iter().filter_map(|b| (*b as char).to_digit(16).map(|v| v as u8)).collect();
-        hex = d.chunks_exact(2).map(|p| p[0] << 4 | p[1]).collect();
+        hex = d.as_chunks::<2>().0.iter().map(|p| p[0] << 4 | p[1]).collect();
         rest = &hex;
     }
     let mut r = 55665u16;
@@ -350,7 +350,7 @@ fn bullet(items: &[(String, Option<usize>)]) -> bool {
         Some(a) if a.is_ascii_digit() || "一二三四五六七八九十".contains(a) => {
             let r: String = c.collect();
             let r = r.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || "一二三四五六七八九十".contains(c));
-            r.starts_with(['、', ')', '）']) || (r.starts_with(' ') && head.contains('.') && !head.starts_with(|c: char| c == '0'))
+            r.starts_with(['、', ')', '）']) || (r.starts_with(' ') && head.contains('.') && !head.starts_with('0'))
         }
         Some('第') => { let r: String = c.collect(); r.chars().take(5).any(|c| "章节条部篇".contains(c)) }
         _ => false,

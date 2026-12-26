@@ -62,6 +62,7 @@ fn stamps() -> [&'static str; 5] { [tr("已批准", "APPROVED"), tr("草稿", "D
 impl PdfView {
     /// The bar of tools, and under it how the one in hand draws.
     pub(super) fn tool_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.black.on { return self.black_bar(cx) }
         if self.content.on { return self.content_bar(cx) }
         if self.forms.on { return self.form_bar(cx) }
         if !self.edit.on { return None }
@@ -167,6 +168,7 @@ impl PdfView {
         let mut more = vec![];
         let callout = m.kind == "FreeText" && !m.points.is_empty();
         if m.kind != "FreeText" || callout { more.push(tool("pdf-p-note", "comment", true, if m.text.is_some() { tr("查看批注", "Show comment") } else { tr("写批注", "Add a comment") }).on_click(cx.listener(move |v, _, window, cx| v.open_card(Of::Mark(at), window, cx))).into_any_element()) }
+        if m.kind == "FileAttachment" { more.push(tool("pdf-p-save", "export", false, tr("把附件另存出来", "Save the attached file")).on_click(cx.listener(move |v, _, _, cx| v.save_attached(at, cx))).into_any_element()) }
         more.push(tool("pdf-p-delete", "bin", false, text("删除")).on_click(cx.listener(|v, _, _, cx| { v.remove_picked(cx); })).into_any_element());
         let bar = match edit::style_of(m).filter(|_| m.restylable && !m.locked) {
             Some(st) => {
@@ -554,6 +556,7 @@ pub(super) fn paint_seen(what: &Seen, at: Point<Pixels>, k: f32, pictures: &[(su
     let p = |q: &Pt| at + point(px(q.0 * k), px(q.1 * k));
     let b = |r: &Rect| Bounds::from_corners(p(&(r.x0, r.y0)), p(&(r.x1, r.y1)));
     match what {
+        Seen::Black(all) => for r in all { window.paint_quad(fill(b(r), gpui::black())) },
         Seen::Moved { from, to } => {
             // the page's own picture of it, there: the same pixels, whatever it is
             let (w, h) = ((from.x1 - from.x0).max(0.1), (from.y1 - from.y0).max(0.1));

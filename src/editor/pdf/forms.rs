@@ -75,7 +75,7 @@ fn calc_pick(c: &Calc) -> usize { match c { Calc::None => 0, Calc::Of(Op::Sum, _
 fn names(s: &str) -> Vec<String> { s.split([',', '，', '、', '\n']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect() }
 
 /// The changes after which the fields are read again.
-pub(super) fn touches(e: &Edit) -> bool { matches!(e, Edit::Fill { .. } | Edit::ClearForm | Edit::AddField { .. } | Edit::SetField { .. } | Edit::DeleteField { .. } | Edit::FindFields(_)) }
+pub(super) fn touches(e: &Edit) -> bool { matches!(e, Edit::Fill { .. } | Edit::ClearForm | Edit::AddField { .. } | Edit::SetField { .. } | Edit::DeleteField { .. } | Edit::FindFields(_) | Edit::Redact(_)) }
 
 impl Forms { pub(super) fn anew(on: bool) -> Self { Forms { on, ..Default::default() } } }
 
@@ -100,9 +100,8 @@ impl PdfView {
                 self.forms.picked = now.iter().find(|i| !old.contains(i)).cloned();
                 if self.forms.tool == Some(New::Radio) { self.forms.group = self.forms.picked.as_ref().map(|p| p.0.clone()) }
             }
-            Some(Edit::SetField { name, props: Props { name: Some(n), .. } }) => if let Some(p) = self.forms.picked.as_mut().filter(|p| p.0 == *name) {
-                if let Some(to) = now.iter().find(|i| i.0 == *n || i.0.ends_with(&format!(".{n}"))) { p.0 = to.0.clone() }
-            },
+            Some(Edit::SetField { name, props: Props { name: Some(n), .. } }) => if let Some(p) = self.forms.picked.as_mut().filter(|p| p.0 == *name)
+                && let Some(to) = now.iter().find(|i| i.0 == *n || i.0.ends_with(&format!(".{n}"))) { p.0 = to.0.clone() },
             Some(Edit::FindFields(_)) => { let n = now.len().saturating_sub(old.len()); let s = crate::localized_count!(n, "找到 {n} 处可以填写的地方", "Found {n} place to fill in", "Found {n} places to fill in"); self.tell(cx, move |e, cx| e.toast(&s, cx)) }
             _ => {}
         }
@@ -227,6 +226,7 @@ impl PdfView {
     pub(super) fn make_form(&mut self, on: bool, cx: &mut Context<Self>) {
         self.take_tool(None, cx);
         self.end_typing(cx);
+        if on { self.black.on = false }
         if on && self.content.on { self.edit_content(false, cx) }
         self.forms.on = on;
         (self.forms.tool, self.forms.picked, self.forms.at, self.forms.choosing, self.forms.act, self.forms.group) = (None, None, None, None, None, None);

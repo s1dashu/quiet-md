@@ -12,5 +12,8 @@ encrypted files, incremental and full saves), annotations, pages, forms, page co
   - spot-colour conversion is left out, and an XFA form being redacted just loses its packets (`redact/src/xfa.rs`).
   - words in Han and Hangul are drawn with the host's faces, a line broken between Chinese and Japanese characters
     (`fonts/src/shaping.rs`, `shaped_text.rs`, `lib.rs`), in added text, headers and watermarks too (`edit/src`);
-  - notes, attached files and callouts stand upright on a turned page (`annot/src/{create,draw,appearance}.rs`).
+  - notes, attached files and callouts stand upright on a turned page (`annot/src/{create,draw,appearance}.rs`);
+  - redaction takes out only what the boxes cover (`redact/src`): of a picture its pixels there, one it can't decode
+    drawn by the host (`image.rs`, `provide`), of a drawing the part inside, cut (`cut.rs`, `interp.rs`); and
+    `verify::snapshot::remains` looks for what is left under the boxes instead of for the same words anywhere.
 - A workspace of its own: `cargo check` here. Not linted or formatted as ours.

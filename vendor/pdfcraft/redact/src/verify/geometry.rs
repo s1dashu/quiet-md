@@ -224,8 +224,13 @@ impl Geo<'_> {
         if o != b"n"
             && let Some(b) = bbox
         {
+            // quiet: by the path itself, not the box around it: what is cut out of a page's ground
+            // leaves the ground's box where it was.
+            let fills = matches!(o, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
+            let mut subs = sub.to_vec();
+            if matches!(o, b"s" | b"b" | b"b*") && let Some(s) = subs.last_mut() && let Some(p) = s.first().copied() { s.push(p) }
             for i in self.touching(b) {
-                if self.unclipped(i, b, gs) {
+                if self.unclipped(i, b, gs) && self.regions.get(i).is_some_and(|r| crate::cut::touches(&subs, fills, *r)) {
                     self.report(i, Finding::Path);
                 }
             }
@@ -394,7 +399,12 @@ fn extend_path(op: &pdfcraft_content::Op, ctm: &Matrix, sub: &mut Vec<Vec<(f64, 
         }
         b"re" => {
             if let Some([x, y, w, h]) = op.nums::<4>() {
-                sub.push(vec![at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h)]);
+                sub.push(vec![at(x, y), at(x + w, y), at(x + w, y + h), at(x, y + h), at(x, y)]);
+            }
+        }
+        b"h" => {
+            if let Some(cur) = sub.last_mut() && let Some(p) = cur.first().copied() && cur.last() != Some(&p) {
+                cur.push(p);
             }
         }
         b"W" => *clip = Some(false),
@@ -453,6 +463,9 @@ pub(super) fn image_cleared(doc: &Document, ctx: &Ctx, s: &Stream, ctm: &Matrix,
     // A fax or JBIG2 copy is decoded below, as the writer stores a cleared one-bit image that way;
     // any other image codec still holds encoded pixels: nothing was cleared.
     let bilevel_codec = bilevel_codec(&s.dict);
+    if filter_names(&s.dict).iter().map(Vec::as_slice).eq([b"DCTDecode".as_slice()]) {
+        return photo_cleared(s, ctm, region);
+    }
     if image_codec(&s.dict) && !bilevel_codec {
         return Ok(false);
     }
@@ -538,4 +551,19 @@ pub(super) fn image_cleared(doc: &Document, ctx: &Ctx, s: &Stream, ctm: &Matrix,
         }
     }
     Ok(true)
+}
+
+/// quiet: `image_cleared` for a photograph coded again after it was cleared (`image::photo`): as
+/// black as that leaves it, beside what stays.
+fn photo_cleared(s: &Stream, ctm: &Matrix, region: [f64; 4]) -> Result<bool, ()> {
+    let mut reader = ::image::ImageReader::with_format(std::io::Cursor::new(&s.raw[..]), ::image::ImageFormat::Jpeg);
+    let mut limits = ::image::Limits::default();
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(65_535), Some(65_535), Some(MAX_PIXELS * 4));
+    reader.limits(limits);
+    let im = reader.decode().map_err(|_| ())?.into_rgb8();
+    let (w, h) = (im.width() as f64, im.height() as f64);
+    Ok(im.enumerate_pixels().all(|(i, j, p)| {
+        let (x, y) = ctm.apply((i as f64 + 0.5) / w, 1.0 - (j as f64 + 0.5) / h);
+        x < region[0] || x > region[2] || y < region[1] || y > region[3] || p.0.iter().all(|v| *v <= 72)
+    }))
 }
