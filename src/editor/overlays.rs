@@ -2089,14 +2089,13 @@ impl Editor {
             bar = bar.child(sep()).child(
                 Button::ghost("ttb-del")
                     .sized(ButtonSize::Sm)
-                    .tip_above(label, None)
-                    .child(icon("bin", 16., if self.tables.danger { color::destructive() } else { color::foreground() }))
-                    .on_hover(cx.listener(|e, hovered: &bool, _, cx| {
+                    .tip_above_with(label, None, cx.listener(|e, hovered: &bool, _, cx| {
                         if e.tables.danger != *hovered {
                             e.tables.danger = *hovered;
                             cx.notify();
                         }
                     }))
+                    .child(icon("bin", 16., if self.tables.danger { color::destructive() } else { color::foreground() }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|e, _, window, cx| {
