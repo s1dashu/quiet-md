@@ -13,7 +13,7 @@ use crate::l10n::{text, tr};
 use gpui::{prelude::FluentBuilder, *};
 use quiet_pdf::Rect;
 use quiet_pdf::clip::Thing;
-use quiet_pdf::edit::{Alter, Edit, Look, Pt, Shape, Type};
+use quiet_pdf::edit::{Alter, Edit, Image, Look, Paragraph, Pt, Shape, Type};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,10 +29,10 @@ impl<K: PartialEq, T> More<K, T> {
 }
 
 /// What was copied last, and what the clipboard has of it: another copy since, and it isn't this.
-struct Clip { bytes: Arc<Vec<u8>>, path: PathBuf, page: usize, rect: Rect, marks: usize, words: Vec<(String, Rect)>, pictures: Vec<Rect>, /// As it looks.
+struct Clip { bytes: Arc<Vec<u8>>, path: PathBuf, page: usize, rect: Rect, marks: usize, words: Vec<Paragraph>, pictures: Vec<Image>, /// As it looks.
     piece: Option<Piece>, said: (String, usize), times: usize }
 /// A copy as it is asked for: the same without the file's part.
-struct Taken { page: usize, things: Vec<Thing>, rect: Rect, marks: usize, words: Vec<(String, Rect)>, pictures: Vec<Rect>, text: String, piece: Option<Piece> }
+struct Taken { page: usize, things: Vec<Thing>, rect: Rect, marks: usize, words: Vec<Paragraph>, pictures: Vec<Image>, text: String, piece: Option<Piece> }
 
 thread_local! { static CLIP: RefCell<Option<Clip>> = const { RefCell::new(None) }; }
 
@@ -117,13 +117,13 @@ impl PdfView {
             let page = all.first()?.page;
             let c = self.contents_fresh(page)?;
             for p in &all { match p.what {
-                What::Words(at) => { let w = c.words.get(at)?; things.push(Thing::Words { at, was: w.text.clone() }); words.push((w.text.clone(), w.rect)) }
-                What::Picture(i) => { let w = c.images.get(i)?; things.push(Thing::Image(w.at)); pictures.push(w.rect) }
+                What::Words(at) => { let w = c.words.get(at)?; things.push(Thing::Words { at, was: w.text.clone() }); words.push(w.clone()) }
+                What::Picture(i) => { let w = c.images.get(i)?; things.push(Thing::Image(w.at)); pictures.push(w.clone()) }
             } }
             // read out from the top
-            let mut lines = words.clone();
-            lines.sort_by(|a, b| a.1.y0.total_cmp(&b.1.y0));
-            said.extend(lines.into_iter().map(|w| w.0));
+            let mut lines: Vec<&Paragraph> = words.iter().collect();
+            lines.sort_by(|a, b| a.rect.y0.total_cmp(&b.rect.y0));
+            said.extend(lines.into_iter().map(|w| w.text.clone()));
             (page, all.iter().map(|p| p.rect).collect::<Vec<_>>())
         } else {
             let all = self.marks_picked();
@@ -232,7 +232,7 @@ impl PdfView {
         let hold = |a: f32, b: f32, by: f32, most: f32| if b - a >= most { -a } else { by.clamp(-a, most - b) };
         let by = (hold(r.x0, r.x1, by.0, s.w / s.k), hold(r.y0, r.y1, by.1, s.h / s.k));
         (self.sel, self.edit.picked) = (None, None);
-        if c.marks == 0 { self.content_wanted(n, c.words.iter().map(|w| (w.0.clone(), shifted(&w.1, by))).collect(), c.pictures.iter().map(|r| shifted(r, by)).collect()) }
+        if c.marks == 0 { self.put_ahead(n, c.words.iter().map(|w| Paragraph { rect: shifted(&w.rect, by), ..w.clone() }).collect(), c.pictures.iter().map(|i| Image { at: usize::MAX, rect: shifted(&i.rect, by), ..i.clone() }).collect()) }
         let seen = c.piece.as_ref().map(|l| (n, Seen::Sheet(Piece { at: shifted(&l.at, by), im: l.im.clone() })));
         self.ask(Edit::Paste { page: n, by }, c.bytes.to_vec(), seen, c.marks > 0, cx);
     }

@@ -188,6 +188,18 @@ impl PdfView {
         self.content.crop = None;
         self.content.want = Some((n, words.into_iter().map(|w| Want::Words(w.0, w.1)).chain(pictures.into_iter().map(Want::Picture)).collect()));
     }
+    /// Put on page `n`, as they were read elsewhere: there and picked from now on.
+    pub(super) fn put_ahead(&mut self, n: usize, words: Vec<Paragraph>, pictures: Vec<Image>) {
+        self.content_wanted(n, words.iter().map(|w| (w.text.clone(), w.rect)).collect(), pictures.iter().map(|i| i.rect).collect());
+        if !self.can_edit() { return }
+        let Some(c) = self.content.pages.get_mut(&n) else { return };
+        let c = Arc::make_mut(&mut c.1);
+        let (w, i) = (c.words.len(), c.images.len());
+        c.words.extend(words);
+        c.images.extend(pictures);
+        let all = c.words.iter().enumerate().skip(w).map(|(i, w)| (What::Words(i), w.rect)).chain(c.images.iter().enumerate().skip(i).map(|(i, w)| (What::Picture(i), w.rect))).map(|(what, rect)| Picked { page: n, what, rect }).collect();
+        self.pick_these(all);
+    }
     /// All of a page's: of the one something is picked on, or the one being read.
     pub(super) fn pick_contents(&mut self, cx: &mut Context<Self>) {
         let (_, top, _, vh) = self.window_on();

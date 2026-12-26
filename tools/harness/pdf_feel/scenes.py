@@ -3,7 +3,8 @@ from pathlib import Path
 here = Path(__file__).resolve().parent
 OPEN = 'click 873 764\nwait 400\n'
 CONTENT = OPEN + 'click 523 76\nwait 900\n'
-PIC, GREEN = 'click 600 330\nwait 700\n', 'click 700 220\nwait 700\n'
+PIC, GREEN = 'click 600 330\nwait 700\n', 'mods shift\nclick 700 220\nmods\nwait 700\n'  # one click on words types in them
+BOTH = 'mods shift\nclick 700 220\nmods\nwait 900\n'
 def pull(x, y, to, ms=450): return f'down {x} {y}\npull {to[0]} {to[1]} {ms}\nup {to[0]} {to[1]}\n'
 def tool(x): return OPEN + f'click {x} 76\nwait 300\n'
 def menu(x, y): return f'click {x} {y}\nwait 300\n'
@@ -38,10 +39,26 @@ SCENES = {
     'words-narrower': words(pull(1093, 223, (820, 223), 700) + 'wait 900\n'),
     'words-colour': dict(watch=['blue'], before=CONTENT + GREEN, do='click 830 158\nwait 900\n'),
     'words-bold': words('click 648 158\nwait 900\n'),
-    'words-type': words('dclick 700 220\nwait 500\ntype Quite \nwait 400\nclick 950 600\nwait 900\n', late=False),
-    'words-open-close': words('dclick 700 220\nwait 600\nkey escape\nwait 900\n', late=False),
+    'words-type': dict(watch=['green', 'blue'], before=CONTENT, do='click 700 220\nwait 500\ntype Quite \nwait 400\nclick 950 600\nwait 900\n', late=False),
+    'words-open-close': dict(watch=['green', 'blue'], before=CONTENT, do='click 700 220\nwait 600\nkey escape\nwait 900\n', late=False),
     'words-delete-undo': dict(watch=[], before=CONTENT + GREEN, do='key backspace\nwait 700\nkey cmd-z\nwait 900\n'),
     'words-add': dict(watch=['blue'], before=CONTENT + 'click 694 76\nwait 200\n', do='click 600 600\nwait 300\ntype New words here\nwait 300\nclick 950 680\nwait 900\n', late=False),
+    'words-drag-unpicked': dict(watch=['green', 'blue'], drag='green', before=CONTENT, do='move 700 220\nwait 60\n' + pull(700, 220, (720, 600)) + 'wait 900\n'),
+    # several at once, copied, and by the right button
+    'several-drag': pic(BOTH + pull(600, 330, (700, 520)) + 'wait 1200\n', stray=False),
+    'several-nudge': pic(BOTH + 'key right\nkey right\nkey down\nwait 1200\n', stray=False),
+    'several-delete-undo': dict(watch=[], before=CONTENT + PIC, do=BOTH + 'key backspace\nwait 700\nkey cmd-z\nwait 900\n', stray=False),
+    'several-band': dict(watch=['blue'], before=CONTENT, do=pull(425, 200, (900, 440), 600) + 'wait 900\n', stray=False),
+    'content-all': dict(watch=['blue'], before=CONTENT, do='key cmd-a\nwait 900\n'),
+    'picture-copy-paste': pic('key cmd-c\nwait 500\nkey cmd-v\nwait 1200\n', stray=False),
+    'picture-twice-drag': pic('key cmd-d\nwait 900\n' + pull(618, 348, (800, 600)) + 'wait 900\n', stray=False),
+    'picture-cut-paste': dict(watch=[], before=CONTENT + PIC, do='key cmd-x\nwait 700\nkey cmd-v\nwait 1200\n', stray=False),
+    'words-copy-paste': words('key cmd-c\nwait 500\nkey cmd-v\nwait 1200\n', stray=False),
+    'picture-menu': dict(watch=['blue'], before=CONTENT, do='rclick 600 330\nwait 900\n'),
+    'words-menu': dict(watch=['blue'], before=CONTENT, do='rclick 700 220\nwait 900\n'),
+    'mark-menu': dict(watch=['red'], before=tool(742) + menu(780, 112) + pull(700, 560, (900, 680)) + 'wait 900\nkey escape\nwait 300\n', do='rclick 701 600\nwait 900\n', stray=False),
+    'mark-copy-paste': dict(watch=['red'], before=tool(742) + menu(780, 112) + pull(700, 560, (900, 680)) + 'wait 900\n', do='key cmd-c\nwait 400\nkey cmd-v\nwait 900\n'),
+    'mark-several-drag': dict(watch=['red'], before=tool(742) + menu(780, 112) + pull(700, 560, (900, 680)) + 'wait 900\nkey cmd-d\nwait 900\nkey cmd-a\nwait 500\n', do=pull(701, 600, (600, 560)) + 'wait 900\n'),
     # annotations
     'mark-shape': dict(watch=['red'], before=tool(742) + menu(780, 112), do=pull(700, 560, (900, 680)) + 'wait 900\n'),
     'mark-shape-drag': dict(watch=['red'], drag='red', before=tool(742) + menu(780, 112) + pull(700, 560, (900, 680)) + 'wait 900\n', do=pull(701, 590, (760, 570)) + 'wait 900\n'),
@@ -50,10 +67,10 @@ SCENES = {
     'mark-shape-delete-undo': dict(watch=[], before=tool(742) + menu(780, 112) + pull(700, 560, (900, 680)) + 'wait 900\n', do='key backspace\nwait 700\nkey cmd-z\nwait 900\n'),
     'mark-pen': dict(watch=['red'], before=tool(677), do=pull(600, 560, (700, 640), 300) + pull(720, 560, (800, 640), 300) + pull(820, 560, (900, 640), 300) + 'wait 1300\n'),
     'mark-highlight': dict(watch=['yellow'], once=(920, 890, 1810, 940), before=tool(560) + menu(600, 111), do=pull(470, 452, (900, 452)) + 'wait 900\n'),
-    'mark-chosen': dict(watch=[], once=(920, 890, 1810, 940), before=OPEN + pull(470, 452, (900, 452)) + 'wait 900\n', do='click 553 420\nwait 1200\n'),
-    'mark-chosen-under': dict(watch=[], once=(920, 890, 1810, 940), before=OPEN + pull(470, 452, (900, 452)) + 'wait 900\n', do='click 674 420\nwait 1200\n'),
-    'mark-chosen-strike': dict(watch=[], once=(920, 890, 1810, 940), before=OPEN + pull(470, 452, (900, 452)) + 'wait 900\n', do='click 706 420\nwait 1200\n'),
-    'mark-chosen-lines': dict(watch=[], once=(920, 890, 2200, 990), before=OPEN + pull(470, 452, (900, 480)) + 'wait 900\n', do='click 553 420\nwait 1200\n'),
+    'mark-chosen': dict(watch=[], once=(920, 890, 1810, 940), before=OPEN + pull(470, 452, (900, 452)) + 'wait 900\n', do='click 540 420\nwait 1200\n'),
+    'mark-chosen-under': dict(watch=[], once=(920, 890, 1810, 940), before=OPEN + pull(470, 452, (900, 452)) + 'wait 900\n', do='click 690 420\nwait 1200\n'),
+    'mark-chosen-strike': dict(watch=[], once=(920, 890, 1810, 940), before=OPEN + pull(470, 452, (900, 452)) + 'wait 900\n', do='click 722 420\nwait 1200\n'),
+    'mark-chosen-lines': dict(watch=[], once=(920, 890, 2200, 990), before=OPEN + pull(470, 452, (900, 480)) + 'wait 900\n', do='click 620 420\nwait 1200\n'),
     'mark-note': dict(watch=[], before=tool(613), do='click 800 600\nwait 500\ntype A note\nwait 200\nkey cmd-enter\nwait 900\n', late=False),
     'mark-text': dict(watch=[], before=tool(645), do='click 700 600\nwait 400\ntype Some words\nwait 300\nclick 1000 690\nwait 900\n', late=False),
     'mark-stamp': dict(watch=['red'], before=tool(856) + menu(902, 111), do='move 700 600\nwait 200\nclick 700 600\nwait 900\n'),

@@ -399,7 +399,8 @@ pub(crate) fn paragraphs(sheets: &[Sheet], g: &Geometry) -> Vec<Para> {
             let c = g.raw.bbox().center();
             // Read by a scanner and laid unseen over the picture, cut away, or standing on its side.
             !twins.contains(i) && st.tr < 3 && !g.raw.vertical && g.raw.dir.x > 0.999 && g.raw.em > 0.5 && g.raw.em < 2000. 
-                && st.clips.iter().all(|(_, r)| r.inflate(1., 1.).contains(c))
+                // (past the page's edge, `clips[0]`, is another matter: below)
+                && st.clips.iter().skip(1).all(|(_, r)| r.inflate(1., 1.).contains(c))
         }).collect();
         let owns: std::collections::BTreeSet<i64> = seen.iter().map(|i| s.glyphs[*i].own).collect();
         for own in owns {
@@ -408,6 +409,8 @@ pub(crate) fn paragraphs(sheets: &[Sheet], g: &Geometry) -> Vec<Para> {
         for l in lines(&raws) {
             let ink = |k: &usize| !raws[*k].text.trim().is_empty();
             let (Some(a), Some(b)) = (l.glyphs.iter().position(ink), l.glyphs.iter().rposition(ink)) else { continue };
+            // A line half off the page is whole all the same; one that is all off it is nobody's, unless it was put there.
+            if own == 0 && !l.glyphs[a..=b].iter().any(|k| s.shows[&s.glyphs[seen[*k]].op].state.clips.first().is_none_or(|(_, r)| r.inflate(1., 1.).contains(raws[*k].bbox().center()))) { continue }
             let mut items: Vec<(String, Option<usize>)> = vec![];
             let mut prev: Option<&Raw> = None;
             for k in &l.glyphs[a..=b] {

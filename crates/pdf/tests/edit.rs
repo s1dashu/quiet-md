@@ -758,3 +758,18 @@ fn words_put_over_others_stay_themselves() {
     c.edit(&Edit::Reword { page: 0, at, was: w.text.clone(), text: format!("{} more", w.text), set: Type::default(), to: None }, &[]).unwrap();
     assert_eq!(texts(&c).iter().filter(|t| **t == format!("{} more", w.text)).count(), 1, "{:?}", texts(&c));
 }
+
+/// Moved half off the page, it is the same paragraph, and comes back whole.
+#[test]
+fn words_half_off_the_page() {
+    let c = open(hello(false));
+    let w = c.contents(0).unwrap().words[0].clone();
+    let mut at = r(560., 300., 560. + w.rect.width(), 300. + w.rect.height());
+    for _ in 0..2 {
+        let i = c.contents(0).unwrap().words.iter().position(|p| p.text == w.text).unwrap();
+        c.edit(&Edit::Reword { page: 0, at: i, was: w.text.clone(), text: w.text.clone(), set: Type::default(), to: Some(at) }, &[]).unwrap();
+        let now = c.contents(0).unwrap().words.into_iter().find(|p| p.text == w.text).expect("still all of it");
+        assert!((now.rect.x0 - at.x0).abs() < 0.5 && (now.rect.width() - w.rect.width()).abs() < 0.5, "{:?}", now.rect);
+        at = w.rect;
+    }
+}

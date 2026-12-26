@@ -15,6 +15,7 @@ each frame says where it is. Found in every scenario:
   blink   the frame, handles or bar around it go and come back (not while the button is held)
   stray   something that nobody touched changed and changed back
   twice   what a click or a release changed changes again, by itself, to something else (scenes with `once`)
+  nothing it did not change at all (scenes with `once`)
 """
 import json, os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -176,6 +177,7 @@ def look(name, sc, work):
         done = max(p[0] for p in ptr if p[3] in ('click', 'up'))
         first = next((i for i in range(1, len(fr)) if t[i] > done and not same[i] and (np.abs(small[i] - small[i - 1]).max(2) > 12).sum() > 30), None)
         x0, y0, x1, y1 = (v // Z for v in sc['once'])
+        if not any((np.abs(f[y0:y1, x0:x1].astype(np.int16) - fr[0][y0:y1, x0:x1]).max(2) > 12).sum() > 20 for f in fr[-1:]): found.append(('nothing', 'page', done, 'the click did nothing there: is it still where it was?', (0, len(fr) - 1)))
         for i in range((first or len(fr)) + 1, len(fr)):
             if same[i]: continue
             d = np.abs(fr[i][y0:y1, x0:x1].astype(np.int16) - fr[i - 1][y0:y1, x0:x1]).max(2) > 12
