@@ -57,7 +57,7 @@ quiet ls [FOLDER] [-r] [--kind doc|md|board|table|folder] [--sort path|place|mod
 quiet find WORDS… [--in FOLDER] [--limit N]    documents holding every word, best first, with matching blocks
 quiet outline DOC                              headings with refs and section sizes; rev
 quiet read DOC[#REF] [--section|--no-heading] [--as md|text|xml|json] [--max-chars N]   the body (the title is the document's name); 40000 chars by default, 0: all
-quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
+quiet blocks DOC[#REF] [--section] [--kind K] [--grep TEXT] [--done|--undone]
 quiet links DOC                                @mentions out of DOC and into it
 quiet path DOC|FOLDER [--relative]             the file or folder on disk (what Quiet's 复制路径 copies); every command takes it back as DOC
 quiet check                                    unreadable files, broken links, empty pages, unused assets

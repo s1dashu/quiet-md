@@ -10,7 +10,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet find WORDS… [--in FOLDER] [--limit N]
   quiet outline DOC                      headings with refs and sizes
   quiet read DOC[#REF] [--section] [--as md|text|xml|json] [--max-chars N]
-  quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
+  quiet blocks DOC[#REF] [--section] [--kind K] [--grep TEXT] [--done|--undone]
   quiet links DOC                        mentions out of and into DOC
   quiet path DOC|FOLDER [--relative]     where it is on disk (Quiet's 复制路径)
   quiet check                            broken links, unreadable files, unused assets
@@ -135,11 +135,12 @@ Markdown, plain text, DocxXML or JSON blocks. Prints at most 40000
 characters unless --max-chars says otherwise (0: everything).
 
   quiet read 周报#'本周进展' --section"),
-    (&["blocks"], "quiet blocks DOC[#REF] [--kind K] [--grep TEXT] [--done|--undone]
+    (&["blocks"], "quiet blocks DOC[#REF] [--section] [--kind K] [--grep TEXT] [--done|--undone]
 
 Blocks with ref, kind and text, filtered: --kind text|h1…h9|heading|bullet|
 ordered|todo|code|quote|callout|table|image|board|datatable…, --grep (any
-case), --done / --undone for todos. With #REF, only that block and its children.
+case), --done / --undone for todos. With #REF, only that block and its children;
+--section: the heading and its whole section, as `read --section` picks it.
 A heading also carries level and seq_auto (whether it numbers itself). Blocks
 in a table's cells follow the table, with no ref of their own: the table's ref
 and their row and column (from 1) instead.
