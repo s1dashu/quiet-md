@@ -1,0 +1,4 @@
+# A workspace of its own, so `cargo check` here works on these crates alone; the app takes them by path.
+[workspace]
+resolver = "3"
+members = ["annot", "content", "cos", "craft-pdf", "craft-stream-codecs", "craft-xml", "edit", "fonts", "forms", "geom", "model", "organize", "redact"]

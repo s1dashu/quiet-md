@@ -1,0 +1,17 @@
+[package]
+name = "pdfcraft-fonts"
+version = "0.23.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+pdfcraft-cos = { path = "../cos" }
+craft-pdf = { path = "../craft-pdf" }
+skrifa = "0.44"
+harfrust = "0.12"
+unicode-bidi = "0.3"

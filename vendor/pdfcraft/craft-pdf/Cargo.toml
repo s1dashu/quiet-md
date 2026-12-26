@@ -1,0 +1,22 @@
+[package]
+name = "craft-pdf"
+version = "0.23.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+hayro-syntax = "=0.10.0"
+craft-stream-codecs = { path = "../craft-stream-codecs" }
+thiserror = "2"
+flate2 = "1.1"
+aes = "0.9"
+md-5 = "0.11"
+sha2 = "0.11"
+stringprep = "0.1"
+zeroize = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

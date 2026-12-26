@@ -1,0 +1,17 @@
+[package]
+name = "pdfcraft-annot"
+version = "0.23.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+pdfcraft-cos = { path = "../cos" }
+pdfcraft-fonts = { path = "../fonts" }
+pdfcraft-geom = { path = "../geom" }
+pdfcraft-model = { path = "../model" }
+thiserror = "2"

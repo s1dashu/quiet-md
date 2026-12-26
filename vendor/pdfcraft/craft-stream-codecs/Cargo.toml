@@ -1,0 +1,16 @@
+[package]
+name = "craft-stream-codecs"
+version = "0.23.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+fax = "0.2.7"
+hayro-ccitt = "0.6"
+hayro-jbig2 = "0.5"
+thiserror = "2"

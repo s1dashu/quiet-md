@@ -1,0 +1,22 @@
+[package]
+name = "pdfcraft-edit"
+version = "0.23.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+pdfcraft-annot = { path = "../annot" }
+pdfcraft-content = { path = "../content" }
+pdfcraft-cos = { path = "../cos" }
+pdfcraft-model = { path = "../model" }
+pdfcraft-fonts = { path = "../fonts" }
+thiserror = "2"
+sha2 = "0.11"
+kurbo = "0.13.1"
+unicode-bidi = "0.3"
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }

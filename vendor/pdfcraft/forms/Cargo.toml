@@ -1,0 +1,17 @@
+[package]
+name = "pdfcraft-forms"
+version = "0.23.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+pdfcraft-content = { path = "../content" }
+pdfcraft-cos = { path = "../cos" }
+pdfcraft-model = { path = "../model" }
+pdfcraft-fonts = { path = "../fonts" }
+thiserror = "2"

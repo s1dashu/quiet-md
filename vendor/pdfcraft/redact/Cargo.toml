@@ -1,0 +1,30 @@
+[package]
+name = "pdfcraft-redact"
+version = "0.23.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+test = false
+
+[dependencies]
+pdfcraft-annot = { path = "../annot" }
+pdfcraft-content = { path = "../content" }
+pdfcraft-cos = { path = "../cos" }
+pdfcraft-model = { path = "../model" }
+pdfcraft-fonts = { path = "../fonts" }
+pdfcraft-geom = { path = "../geom" }
+pdfcraft-forms = { path = "../forms" }
+pdfcraft-edit = { path = "../edit" }
+
+craft-stream-codecs = { path = "../craft-stream-codecs" }
+craft-pdf = { path = "../craft-pdf" }
+craft-xml = { path = "../craft-xml" }
+aho-corasick = "1"
+regex = "1"
+thiserror = "2"
+sha2 = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+unicode-normalization = "0.1"
