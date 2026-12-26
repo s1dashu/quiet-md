@@ -37,6 +37,9 @@ pub fn thai_message(e: GlyphError, text: &str) -> String {
     }
 }
 
+/// quiet: `c` is drawn from one of the host's faces, the standard font lacking it.
+pub fn faced(c: char) -> bool { is_thai(c) || latin_fallback(c) }
+
 /// Whether a generated appearance draws `c` from the bundled Inter face rather than the standard
 /// font: a Latin, Greek or Cyrillic character WinAnsiEncoding lacks (`Γ`, `ř`, `ж`) that the face
 /// has. Line breaks and Thai never are.
@@ -136,6 +139,8 @@ pub enum Piece {
 /// the standard font. Thai runs left to right, so the pieces are in typing order.
 /// [`GlyphError::NoFont`] when there's Thai and this build has no Thai face.
 pub fn thai_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
+    // quiet: and whatever else the standard font lacks and the host has a face for.
+    if line.chars().any(latin_fallback) { return fallback_pieces(line, true, true) }
     let mut runs: Vec<(bool, String)> = Vec::new();
     for c in line.chars() {
         match runs.last_mut() {
@@ -149,6 +154,7 @@ pub fn thai_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
 /// The width of `text` at `size`: its Thai shaped, the rest measured by `latin`. Text the Thai
 /// face can't shape is measured by `latin` as a whole (drawing then reports why).
 pub fn thai_width(text: &str, size: f64, latin: impl Fn(&str, f64) -> f64) -> f64 {
+    if text.chars().any(latin_fallback) { return fallback_width(text, size, true, true, latin) }
     if !text.chars().any(is_thai) {
         return latin(text, size);
     }
@@ -394,7 +400,7 @@ impl ShapedFonts {
 /// appearance. Thai the face can't draw, and every line when a glyph can't be read, is left to the
 /// standard font, whose encoder writes `?` for it; [`first_undrawable`] reports that.
 pub fn appearance_lines(lines: &[String], fonts: &mut Dict) -> (Vec<Vec<Piece>>, ShapedFonts) {
-    fallback_appearance_lines(lines, true, false, fonts)
+    fallback_appearance_lines(lines, true, true, fonts)
 }
 
 /// [`appearance_lines`] with the pieces [`fallback_pieces`] splits each line into: its Thai with
@@ -444,7 +450,7 @@ pub fn first_undrawable(s: &str) -> Option<char> {
 /// [`first_undrawable`] for one line drawn as it is: a line break in it counts.
 pub fn first_undrawable_in_line(line: &str) -> Option<char> {
     let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
-    line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
+    line.chars().find(|c| if is_thai(*c) { thai_fails } else if latin_fallback(*c) { false } else { !crate::win_ansi_encodable(*c) })
 }
 
 /// Why the Thai in `text` can't be drawn ([`thai_message`]): this build has no Thai face, or the
@@ -524,6 +530,7 @@ fn type3_font(clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32
                 ShapedScript::Hebrew => "Hebrew",
                 ShapedScript::Thai => "Thai",
                 ShapedScript::Latin => "Inter",
+                ShapedScript::Han | ShapedScript::Hangul => "CJK",
             },
             |f| f.family,
         ),

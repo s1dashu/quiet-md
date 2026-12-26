@@ -61,7 +61,8 @@ fn shapes_on_a_straight_and_a_turned_page() {
             (Shape::Line { from: (100., 100.), to: (200., 160.), arrow: true }, "Line"),
             (Shape::Ink(vec![vec![(100., 100.), (150., 160.), (200., 100.)]]), "Ink"), (Shape::Signature(vec![vec![(100., 100.), (150., 160.), (200., 100.)]]), "Ink"),
             (Shape::Marker(vec![vec![(100., 130.), (200., 130.)]]), "Ink"), (Shape::Tick(Tick::Check, area), "Stamp"),
-            (Shape::Text { rect: area, size: 20. }, "FreeText"), (Shape::Note((100., 100.)), "Text"),
+            (Shape::Text { rect: area, size: 20. }, "FreeText"), (Shape::Callout { rect: area, point: (90., 180.), size: 20. }, "FreeText"),
+            (Shape::Stamp { at: (150., 130.), height: 30., words: "OK 已批准".into() }, "Stamp"), (Shape::File { at: (100., 100.), name: "a.txt".into() }, "FileAttachment"), (Shape::Note((100., 100.)), "Text"),
         ];
         for (shape, kind) in shapes {
             let clean = ink(&c, p, area, None);
@@ -70,8 +71,8 @@ fn shapes_on_a_straight_and_a_turned_page() {
             assert!(ink(&c, p, area, None) > clean + 20, "page {p} {shape:?} isn't drawn");
             let m = c.marks().unwrap().into_iter().rfind(|m| m.page == p).unwrap();
             assert_eq!(m.kind, kind, "{shape:?}");
-            if kind == "Text" { assert!(near(&m.rect, &r(100., 100., 120., 120.), 0.1), "{:?}", m.rect) }
-            assert!(kind == "Text" || near(&m.rect, &area, 32.), "page {p} {shape:?}: {:?}", m.rect);
+            if matches!(kind, "Text" | "FileAttachment") { assert!(near(&m.rect, &r(100., 100., 120., 120.), 0.1), "{:?}", m.rect) }
+            assert!(matches!(kind, "Text" | "FileAttachment") || near(&m.rect, &area, 40.), "page {p} {shape:?}: {:?}", m.rect);
             c.step(true).unwrap().unwrap();
         }
     }
@@ -114,6 +115,25 @@ fn an_annotation_is_changed_moved_answered_and_taken_away() {
     let before = ink(&c, 0, r(90., 480., 310., 520.), None);
     c.edit(&Edit::Erase { at, path: vec![(200., 480.), (200., 520.)], radius: 15. }, &[]).unwrap();
     assert!(ink(&c, 0, r(190., 490., 210., 510.), None) == 0 && ink(&c, 0, r(90., 480., 310., 520.), None) > before / 2);
+}
+
+#[test]
+fn a_text_box_is_as_tall_as_its_words() {
+    let c = open(hello(false));
+    let height = || { let m = &c.marks().unwrap()[0]; (m.rect.y0, m.rect.y1 - m.rect.y0) };
+    add(&c, 0, Shape::Text { rect: r(100., 300., 200., 310.), size: 10. }, RED, "一行");
+    let (top, one) = height();
+    let at = (0, c.marks().unwrap()[0].index);
+    c.edit(&Edit::SetText { at, text: "一二三四五六七八九十，一二三四五六七八九十。".into() }, &[]).unwrap();
+    let (y, three) = height();
+    assert!((y - top).abs() < 0.1 && (three - one - 24.).abs() < 0.6, "{one} then {three}");
+    c.edit(&Edit::Restyle { at, color: None, opacity: None, width: None, fill: None, size: Some(20.) }, &[]).unwrap();
+    assert!(height().1 > three * 2.);
+    c.edit(&Edit::SetText { at, text: "短".into() }, &[]).unwrap();
+    assert!(height().1 < 32.);
+    // And its Chinese is Chinese: read back as words, no two characters drawn alike.
+    c.edit(&Edit::SetText { at, text: "中文 Ж 한국".into() }, &[]).unwrap();
+    assert!(c.marks().unwrap()[0].text.as_deref() == Some("中文 Ж 한국"));
 }
 
 #[test]
@@ -240,4 +260,57 @@ fn changes_outlive_the_worker() {
     assert_eq!((c.pages().len(), order(&c).as_str(), c.marks().unwrap().len()), (1, "1", 1));
     add(&c, 0, Shape::Note((50., 50.)), RED, "after");
     assert_eq!(open(saved(&c)).marks().unwrap().len(), 2);
+}
+
+/// Every shape on one page, for eyes: `FDL_PDF_SHEET=<folder> cargo test -p quiet_pdf --test edit sheet -- --ignored`.
+#[test]
+#[ignore]
+fn sheet() {
+    let dir = std::path::PathBuf::from(std::env::var("FDL_PDF_SHEET").unwrap());
+    for (name, turn) in [("straight", 0), ("turned", 90)] {
+        let c = open(hello(false));
+        if turn != 0 { c.edit(&Edit::Rotate { pages: vec![0], by: turn }, &[]).unwrap(); }
+        let l = |c: Color, w: f32| Look { color: c, width: w, ..Look::default() };
+        let (red, blue, ink) = ([0.9, 0.28, 0.3], [0., 0.56, 1.], [0.12; 3]);
+        add(&c, 0, Shape::Box(Outline::Rectangle, r(40., 160., 140., 220.)), Look { fill: Some([1., 0.95, 0.7]), ..l(red, 2.) }, "");
+        add(&c, 0, Shape::Box(Outline::Oval, r(160., 160., 260., 220.)), l(blue, 2.), "");
+        add(&c, 0, Shape::Line { from: (280., 210.), to: (380., 170.), arrow: true }, l(red, 2.), "");
+        add(&c, 0, Shape::Note((400., 170.)), l([1., 0.8, 0.], 1.), "note");
+        add(&c, 0, Shape::File { at: (440., 170.), name: "a.txt".into() }, l(blue, 1.), "");
+        for (i, t) in [Tick::Check, Tick::Cross, Tick::Dot].into_iter().enumerate() { let x = 480. + 24. * i as f32; add(&c, 0, Shape::Tick(t, r(x, 170., x + 16., 186.)), l(ink, 1.), ""); }
+        add(&c, 0, Shape::Text { rect: r(40., 250., 240., 300.), size: 14. }, l(ink, 1.), "Text box 文本框，中文和 English 混排，长了会换行");
+        add(&c, 0, Shape::Callout { rect: r(330., 250., 500., 290.), point: (270., 300.), size: 12. }, l(red, 1.), "引线标注 callout");
+        add(&c, 0, Shape::Stamp { at: (110., 340.), height: 36., words: "已批准".into() }, l(red, 1.), "");
+        add(&c, 0, Shape::Stamp { at: (280., 340.), height: 36., words: "CONFIDENTIAL".into() }, l(blue, 1.), "");
+        let wave = |y: f32| (0..120).map(|i| (40. + i as f32 * 2., y + (i as f32 * 0.2).sin() * 12.)).collect::<Vec<_>>();
+        add(&c, 0, Shape::Ink(vec![wave(400.)]), l(ink, 2.), "");
+        add(&c, 0, Shape::Marker(vec![wave(440.)]), Look { opacity: 0.4, ..l([1., 0.85, 0.], 14.) }, "");
+        add(&c, 0, Shape::Signature(vec![wave(480.)]), l(ink, 2.), "");
+        let b = c.render(&RenderRequest::page(0, 1.6), None).unwrap();
+        image::RgbaImage::from_raw(b.width, b.height, b.rgba).unwrap().save(dir.join(format!("{name}.png"))).unwrap();
+        std::fs::write(dir.join(format!("{name}.pdf")), saved(&c)).unwrap();
+    }
+}
+
+/// How long a change takes in real files, and that each still opens: `FDL_PDF_REAL=<folder>`.
+#[test]
+#[ignore]
+fn real() {
+    let Ok(dir) = std::env::var("FDL_PDF_REAL") else { return };
+    for f in std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "pdf")) {
+        let data = std::fs::read(&f).unwrap();
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        let (mb, t) = (data.len() as f32 / 1e6, std::time::Instant::now());
+        let c = match open_with(data, None) { Ok(c) => c, Err(e) => { println!("{name}: {e}"); continue } };
+        let mut ms = vec![t.elapsed().as_millis()];
+        let mut run = |e: Edit| { let t = std::time::Instant::now(); let r = c.edit(&e, &[]); ms.push(t.elapsed().as_millis()); r.err() };
+        let shape = |y: f32| Edit::Add { page: 0, shape: Shape::Box(Outline::Rectangle, r(50., y, 150., y + 40.)), look: RED, text: String::new() };
+        let mut bad = vec![run(shape(50.)), run(shape(100.)), run(Edit::Rotate { pages: vec![0], by: 90 }), run(Edit::MovePages { pages: vec![0], to: 2.min(c.pages().len()) })];
+        let t = std::time::Instant::now();
+        let marks = c.marks().map(|m| m.len());
+        let look = t.elapsed().as_millis();
+        let back = open(saved(&c));
+        bad.push(back.render(&RenderRequest::page(0, 0.5), None).err());
+        println!("{name}: {mb:.0} MB, {} pages; open, add, add, turn, move {ms:?} ms; {marks:?} marks in {look} ms; {:?}; tail {} KB", c.pages().len(), bad.into_iter().flatten().collect::<Vec<_>>(), c.bytes().unwrap().tail.len() / 1000);
+    }
 }

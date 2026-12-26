@@ -21,6 +21,7 @@ const FACES: &[(&[&str], Option<&str>, &[Candidate])] = &[
         ("C:\\Windows\\Fonts\\msyh.ttc", 0, "Microsoft YaHei", "Regular"), ("C:\\Windows\\Fonts\\simsun.ttc", 0, "SimSun", "Regular"),
         ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2, "Noto Sans CJK SC", "Regular"), ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2, "Noto Sans CJK SC", "Regular"),
         ("/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 2, "Noto Sans CJK SC", "Regular"), ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0, "WenQuanYi Micro Hei", "Regular")]),
+    (&["Thai"], None, &[("/System/Library/Fonts/Supplemental/Ayuthaya.ttf", 0, "Ayuthaya", "Regular"), ("C:\\Windows\\Fonts\\LeelawUI.ttf", 0, "Leelawadee UI", "Regular")]),
     (&["Kore"], None, &[("/System/Library/Fonts/AppleSDGothicNeo.ttc", 0, "Apple SD Gothic Neo", "Regular"), ("C:\\Windows\\Fonts\\malgun.ttf", 0, "Malgun Gothic", "Regular")]),
 ];
 

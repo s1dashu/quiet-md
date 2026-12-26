@@ -137,7 +137,7 @@ fn build_appearance(doc: &Document, d: &Dict, direct: &Dict, page: Option<[f64; 
     };
     // Picture-stamp restyling must retain the placement's page-axis correction.
     // quiet: and a note's icon (create.rs, `orient_image_stamp`).
-    if d.get(b"PCPicture").is_some() || d.name(b"Subtype") == Some(b"Text") {
+    if d.get(b"PCPicture").is_some() || matches!(d.name(b"Subtype"), Some(b"Text" | b"FileAttachment")) {
         let matrix = d.get(b"AP").and_then(|ap| {
             let ap = doc.resolve(ap);
             let normal = doc.resolve(ap.as_dict()?.get(b"N")?);

@@ -32,6 +32,10 @@ pub enum ShapedScript {
     /// ([`crate::document_latin_fonts`]), which every build has: for the ones WinAnsiEncoding
     /// lacks, beside the standard font that draws the rest.
     Latin,
+    /// quiet: Chinese and kana, in the host's face for them.
+    Han,
+    /// quiet: Korean.
+    Hangul,
 }
 
 impl ShapedScript {
@@ -41,6 +45,8 @@ impl ShapedScript {
             Self::Hebrew => crate::document_hebrew_font(false),
             Self::Thai => crate::document_thai_font(),
             Self::Latin => crate::document_latin_fonts(false).into_iter().next(),
+            Self::Han => crate::craft_fonts().iter().find(|f| f.has_script("Hans")),
+            Self::Hangul => crate::craft_fonts().iter().find(|f| f.has_script("Kore")),
         }
     }
 }
@@ -50,7 +56,11 @@ fn face(script: ShapedScript) -> Option<&'static (FontRef<'static>, ShaperData)>
     static HEBREW: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     static THAI: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     static LATIN: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
+    static HAN: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
+    static HANGUL: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     let cache = match script {
+        ShapedScript::Han => &HAN,
+        ShapedScript::Hangul => &HANGUL,
         ShapedScript::Arabic => &FACE,
         ShapedScript::Hebrew => &HEBREW,
         ShapedScript::Thai => &THAI,
@@ -99,15 +109,28 @@ pub fn shape_thai(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
 }
 
 /// Whether the bundled Inter face has a glyph for `c`.
-pub fn latin_has(c: char) -> bool {
-    face(ShapedScript::Latin).is_some_and(|(font, _)| font.charmap().map(c).is_some_and(|g| g.to_u32() != 0))
+// quiet: or the host's Chinese or Korean face has it, so all that asks here writes those too.
+pub fn latin_has(c: char) -> bool { owner(c).is_some() }
+
+/// quiet: the first face that has `c`.
+fn owner(c: char) -> Option<ShapedScript> {
+    [ShapedScript::Latin, ShapedScript::Han, ShapedScript::Hangul].into_iter()
+        .find(|s| face(*s).is_some_and(|(font, _)| font.charmap().map(c).is_some_and(|g| g.to_u32() != 0)))
 }
 
 /// Shape a left-to-right run of Latin, Greek or Cyrillic `text` with the bundled Inter face,
 /// accents and other marks kept with their letter. [`GlyphError::Missing`] when the face lacks a
 /// character.
 pub fn shape_latin(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
-    shape_script(text, false, ShapedScript::Latin)
+    // quiet: each part in the face that has it, a space in the one before it.
+    let mut runs: Vec<(ShapedScript, String)> = Vec::new();
+    for c in text.chars() {
+        let who = match runs.last() { Some((s, _)) if c == ' ' => *s, _ => owner(c).ok_or(GlyphError::Missing)? };
+        match runs.last_mut() { Some((s, t)) if *s == who => t.push(c), _ => runs.push((who, c.to_string())) }
+    }
+    let mut out = Vec::new();
+    for (s, t) in runs { out.extend(shape_script(&t, false, s)?) }
+    Ok(out)
 }
 
 /// The scripts the bundled face's runs are shaped as.
@@ -141,6 +164,8 @@ fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedC
         ShapedScript::Arabic => script::ARABIC,
         ShapedScript::Hebrew => script::HEBREW,
         ShapedScript::Thai => script::THAI,
+        ShapedScript::Han => script::HAN,
+        ShapedScript::Hangul => script::HANGUL,
         ShapedScript::Latin => match latin_run(text) {
             LatinRun::Greek => script::GREEK,
             LatinRun::Cyrillic => script::CYRILLIC,
@@ -150,7 +175,7 @@ fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedC
     // Preserve the historical Arabic per-character mapping; Hebrew, Thai and Latin marks stay with their base.
     buffer.set_cluster_level(match kind {
         ShapedScript::Arabic => BufferClusterLevel::Characters,
-        ShapedScript::Hebrew | ShapedScript::Thai | ShapedScript::Latin => BufferClusterLevel::MonotoneGraphemes,
+        _ => BufferClusterLevel::MonotoneGraphemes,
     });
     let shaped = shaper.shape(buffer, ShapeOptions::new());
     // Clusters are byte offsets into `text`; a cluster shows the characters up to the next one.

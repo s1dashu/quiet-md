@@ -488,12 +488,13 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             }
             border(&mut d);
             rich_text(&mut d);
+            // The text is laid out for the page as displayed, like a stamp's label.
+            // quiet: a callout's too.
+            let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
+            if matches!(turn, 90 | 180 | 270) {
+                d.set(b"PCTextRotate".to_vec(), Object::Int(turn));
+            }
             if !matches!(new.shape, Shape::Callout { .. }) {
-                // The text is laid out for the page as displayed, like a stamp's label.
-                let turn = pdfcraft_model::pages(doc).get(new.page).map_or(0, |p| p.rotation(doc));
-                if matches!(turn, 90 | 180 | 270) {
-                    d.set(b"PCTextRotate".to_vec(), Object::Int(turn));
-                }
                 let rect = fit_thai_ink(rect, turn, &new.contents, size, 2.0 + appearance::border_width(&d));
                 // An oval or a circle goes around the text box, its text wrapped as displayed:
                 // after `/PCTextRotate`, which swaps the box's sides on a quarter-turned page.
@@ -643,7 +644,7 @@ pub fn orient_image_stamp(doc: &mut Document, page: usize, index: usize, rotatio
     let (_, r) = annot_ref(doc, page, index)?;
     let mut d = annot_dict(doc, r);
     // quiet: a note's icon too, which then no longer asks the viewer to keep it upright (hayro doesn't).
-    let note = d.name(b"Subtype") == Some(b"Text");
+    let note = matches!(d.name(b"Subtype"), Some(b"Text" | b"FileAttachment"));
     if note {
         let f = d.get(b"F").and_then(|f| f.as_int()).unwrap_or(0);
         d.set(b"F".to_vec(), Object::Int(f & !FLAG_NO_ROTATE));

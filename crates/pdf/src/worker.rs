@@ -244,7 +244,11 @@ pub fn serve(fonts: Fonts) {
 /// The calls that need the file as it can be written (`edit::Session`), opened on the first of them.
 fn changed(doc: &mut Option<Document>, session: &mut Option<Session>, password: Option<&str>, options: &Options, req: Request, with: Vec<u8>) -> Result<(Reply, Vec<u8>), Error> {
     let d = doc.as_mut().ok_or_else(|| Error::Worker("no file open".into()))?;
-    if session.is_none() { *session = Some(Session::open(d.data.clone(), password)?) }
+    if session.is_none() {
+        let mut new = Session::open(d.data.clone(), password)?;
+        new.rebuilt = d.repaired();
+        *session = Some(new);
+    }
     let s = session.as_mut().unwrap_or_else(|| unreachable!());
     let back = match req {
         Request::Marks => return Ok((Reply::Marks(s.marks(&d.geometry)), Vec::new())),
@@ -272,6 +276,54 @@ fn changed(doc: &mut Option<Document>, session: &mut Option<Session>, password: 
     let password = s.password().map(str::to_string);
     *d = new;
     Ok((Reply::Edited { done, keep, password }, tail))
+}
+
+/// The file read and changed in this process: where no other can be started, and in tests. Slower to
+/// give up on a hostile file than a worker is, and no safer than `Document`.
+pub struct Local { state: Mutex<(Option<Document>, Option<Session>)>, file: Mutex<(Bytes, Option<String>)>, options: Options, repaired: bool }
+
+impl Local {
+    pub fn open(file: Vec<u8>, password: Option<&str>, options: Options) -> Result<Local, Error> {
+        let doc = Document::open(file.clone(), password, &options)?;
+        let repaired = doc.repaired();
+        let file = Bytes { keep: file.len(), base: Arc::new(file), tail: Default::default() };
+        Ok(Local { state: Mutex::new((Some(doc), None)), file: Mutex::new((file, password.map(str::to_string))), options, repaired })
+    }
+    fn on<T>(&self, f: impl FnOnce(&Document) -> Result<T, Error>) -> Result<T, Error> {
+        f(self.state.lock().unwrap_or_else(|e| e.into_inner()).0.as_ref().ok_or_else(|| Error::Worker("no file open".into()))?)
+    }
+    fn ask(&self, req: Request, with: &[u8]) -> Result<(Reply, Vec<u8>), Error> {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+        let (doc, session) = &mut *s;
+        let (reply, tail) = changed(doc, session, f.1.as_deref(), &self.options, req, with.to_vec())?;
+        if let Reply::Edited { keep, password, .. } = &reply {
+            f.0 = Bytes { base: f.0.base.clone(), keep: *keep, tail: Arc::new(tail) };
+            f.1 = password.clone();
+            return Ok((reply, Vec::new()))
+        }
+        Ok((reply, tail))
+    }
+    fn edited(&self, req: Request, with: &[u8]) -> Result<Option<Edited>, Error> {
+        match self.ask(req, with)?.0 { Reply::Edited { done, .. } => Ok(Some(done)), _ => Ok(None) }
+    }
+}
+
+impl Reader for Local {
+    fn pages(&self) -> Arc<[PageInfo]> { self.on(|d| Ok(d.pages())).unwrap_or_else(|_| [].into()) }
+    fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error> { self.on(|d| d.render(req, cancel)) }
+    fn text(&self, page: usize) -> Result<TextPage, Error> { self.on(|d| d.text(page)) }
+    fn outline(&self) -> Result<Vec<OutlineItem>, Error> { self.on(|d| d.outline()) }
+    fn links(&self, page: usize) -> Result<Vec<Link>, Error> { self.on(|d| d.links(page)) }
+    fn annotations(&self, page: usize) -> Result<Vec<Annotation>, Error> { self.on(|d| d.annotations(page)) }
+    fn isolated(&self) -> bool { false }
+    fn repaired(&self) -> bool { self.repaired }
+    fn edit(&self, edit: &Edit, with: &[u8]) -> Result<Edited, Error> { self.edited(Request::Edit(edit.clone()), with)?.ok_or_else(|| Error::Worker("unexpected reply".into())) }
+    fn step(&self, back: bool) -> Result<Option<Edited>, Error> { self.edited(Request::Step(back), &[]) }
+    fn marks(&self) -> Result<Vec<Mark>, Error> { match self.ask(Request::Marks, &[])?.0 { Reply::Marks(m) => Ok(m), _ => Ok(Vec::new()) } }
+    fn fields(&self) -> Result<Vec<Field>, Error> { match self.ask(Request::Fields, &[])?.0 { Reply::Fields(f) => Ok(f), _ => Ok(Vec::new()) } }
+    fn extract(&self, pages: &[usize]) -> Result<Vec<u8>, Error> { Ok(self.ask(Request::Extract(pages.to_vec()), &[])?.1) }
+    fn bytes(&self) -> Option<Bytes> { Some(self.file.lock().unwrap_or_else(|e| e.into_inner()).0.clone()) }
 }
 
 /// The worker process's limits.

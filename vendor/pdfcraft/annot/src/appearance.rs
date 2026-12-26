@@ -1624,6 +1624,15 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         }
     }
     let text = d.get(b"Contents").and_then(|o| o.as_string()).map(PdfString::to_text).unwrap_or_default();
+    // quiet: a callout's text upright on a turned page, its box and line staying in the page's axes.
+    let upright = if d.contains(b"CL") { text_turn(d) } else { 0 };
+    if upright != 0 {
+        c.push_str("q ");
+        for v in pdfcraft_model::view_matrix_for(upright, rect) { c.push_str(&format!("{} ", n(v))); }
+        c.push_str("cm\n");
+        let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+        rect = if matches!(upright, 90 | 270) { [0.0, 0.0, h, w] } else { [0.0, 0.0, w, h] };
+    }
     let pad = 2.0 + bw;
     let width = (rect[2] - rect[0] - 2.0 * pad).max(1.0);
     // In an oval or a circle the lines are centred in the text box, up and down too.
@@ -1668,7 +1677,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         shaped.show_line(&mut out, pieces, x, y, size, crate::text_style::resource_name(face), win_ansi, |s| face.text_width(s, size), &mut current);
         y -= size * 1.2;
     }
-    out.extend_from_slice(b"ET\n");
+    out.extend_from_slice(if upright != 0 { b"ET\nQ\n" } else { b"ET\n" });
     res.set(b"Font".to_vec(), Object::Dict(fonts));
     // A turned text box is drawn in its displayed frame; a callout is never turned.
     let mut stream = form(if matrix.is_some() { full } else { bbox }, &out, res);

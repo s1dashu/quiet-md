@@ -50,6 +50,12 @@ pub enum Shape {
     Tick(Tick, Rect),
     /// A signature drawn by hand, its strokes in the page's space.
     Signature(Vec<Vec<Pt>>),
+    /// Words with a line from their box to what they are about.
+    Callout { rect: Rect, point: Pt, size: f32 },
+    /// Words in a frame, as a rubber stamp leaves them: its middle and its height.
+    Stamp { at: Pt, height: f32, words: String },
+    /// A file kept in this one (its bytes come with the call), a paperclip where it hangs.
+    File { at: Pt, name: String },
     /// A picture (PNG or JPEG bytes come with the call) filling the box: a stamp, a photographed signature.
     Picture(Rect),
 }
@@ -172,6 +178,8 @@ pub(crate) struct Session {
     undo: Vec<Step>,
     redo: Vec<Step>,
     password: Option<String>,
+    /// It holds the file as it was rebuilt (`repair`), not as it is on disk.
+    pub(crate) rebuilt: bool,
     made: u64,
 }
 
@@ -214,6 +222,9 @@ fn finite(shape: &Shape) -> bool {
         Shape::Note(a) => p(a),
         Shape::Text { rect, size } => r(rect) && size.is_finite(),
         Shape::Ink(s) | Shape::Marker(s) | Shape::Signature(s) => s.iter().any(|l| !l.is_empty()) && s.iter().flatten().all(p),
+        Shape::Callout { rect, point, size } => r(rect) && p(point) && size.is_finite(),
+        Shape::Stamp { at, height, words } => p(at) && height.is_finite() && !words.trim().is_empty(),
+        Shape::File { at, .. } => p(at),
         Shape::Box(_, a) | Shape::Tick(_, a) | Shape::Picture(a) => r(a),
         Shape::Line { from, to, .. } => p(from) && p(to),
     }
@@ -223,7 +234,7 @@ impl Session {
     pub fn open(data: Arc<Vec<u8>>, password: Option<&str>) -> Result<Session, Error> {
         let doc = caught(|| cos::Document::open_with_password(data, password).map_err(no))?;
         crate::faces::provide();
-        Ok(Session { doc, undo: Vec::new(), redo: Vec::new(), password: password.map(str::to_string), made: 0 })
+        Ok(Session { doc, undo: Vec::new(), redo: Vec::new(), password: password.map(str::to_string), rebuilt: false, made: 0 })
     }
 
     /// How many changes can be undone and redone.
@@ -236,10 +247,10 @@ impl Session {
 
     fn written(&self) -> Result<(Vec<u8>, usize), Error> {
         let base = self.doc.bytes();
-        if !self.doc.is_modified() && !self.doc.full_save_required() { return Ok((base.to_vec(), base.len())) }
+        if !self.doc.is_modified() && !self.doc.full_save_required() { return Ok((base.to_vec(), if self.rebuilt { 0 } else { base.len() })) }
         let o = cos::SaveOptions { mod_date: Some(now()), id_seed: seed(), drop_unlinked: true, object_streams: true, ..Default::default() };
         let out = if self.doc.full_save_required() { cos::write_full(&self.doc, &o) } else { cos::write_incremental(&self.doc, &o) }.map_err(no)?;
-        let kept = if out.starts_with(base) { base.len() } else { 0 };
+        let kept = if !self.rebuilt && out.starts_with(base) { base.len() } else { 0 };
         Ok((out, kept))
     }
 
@@ -308,6 +319,7 @@ impl Session {
                     Shape::Text { rect, size } => {
                         // The words' own colour; no line around them.
                         style.width = 0.;
+                        let rect = &Rect { y1: rect.y0 + tall(text, *size, rect.x1 - rect.x0, 0.).max(rect.y1 - rect.y0), ..*rect };
                         an::Shape::TextBox { rect: p.rect(rect), font_size: size.clamp(1., 500.) as f64 }
                     }
                     Shape::Ink(s) => an::Shape::Ink { strokes: p.strokes(s) },
@@ -317,24 +329,37 @@ impl Session {
                     Shape::Line { from, to, arrow } => an::Shape::Line { from: p.pt(*from), to: p.pt(*to), start: an::LineEnding::None, end: if *arrow { an::LineEnding::OpenArrow } else { an::LineEnding::None } },
                     Shape::Tick(t, r) => an::Shape::Mark { rect: p.rect(r), mark: match t { Tick::Check => an::FillMark::Check, Tick::Cross => an::FillMark::Cross, Tick::Dot => an::FillMark::Dot } },
                     Shape::Signature(s) => an::Shape::Signature { strokes: p.strokes(s) },
+                    Shape::Callout { rect, point, size } => {
+                        // The line leaves the middle of the side nearest to what it points at, after a short level run.
+                        style.width = style.width.max(0.5);
+                        let rect = &Rect { y1: rect.y0 + tall(text, *size, rect.x1 - rect.x0, style.width as f32).max(rect.y1 - rect.y0), ..*rect };
+                        let mid = (rect.y0 + rect.y1) / 2.;
+                        let knee = if point.0 < (rect.x0 + rect.x1) / 2. { (rect.x0 - 12., mid) } else { (rect.x1 + 12., mid) };
+                        an::Shape::Callout { rect: p.rect(rect), knee: p.pt(knee), point: p.pt(*point), font_size: size.clamp(1., 500.) as f64, ending: an::LineEnding::OpenArrow }
+                    }
+                    Shape::Stamp { at, height, words } => stamp(&p, *at, height.clamp(8., 400.), words.trim())?,
+                    Shape::File { at: (x, y), name } => {
+                        let b = p.rect(&Rect { x0: *x, y0: *y, x1: x + NOTE, y1: y + NOTE });
+                        an::Shape::Attachment { at: [b[0], b[3]], icon: an::AttachIcon::Paperclip, file: name.clone(), data: with }
+                    }
                     Shape::Picture(r) => {
                         let (picture, w, h) = crate::picture::embed(doc, &with)?;
                         an::Shape::CustomStamp { rect: p.rect(r), name: "Quiet".into(), picture, image: true, size: (w as f64, h as f64), line: None }
                     }
                 };
                 let turned = p.g.rotation;
-                let upright = matches!(shape, an::Shape::CustomStamp { .. } | an::Shape::Note { .. });
+                let upright = matches!(shape, an::Shape::CustomStamp { .. } | an::Shape::Note { .. } | an::Shape::Attachment { .. });
                 let i = an::add_annotation(doc, &an::NewAnnotation { page: *page, shape, style, contents: text.clone(), author: String::new() }, &meta).map_err(no)?;
                 if upright && turned != 0 { an::orient_image_stamp(doc, *page, i, turned as i64).map_err(no)? }
                 Touched::one(*page)
             }
-            Edit::SetText { at, text } => { an::set_contents(doc, at.0, at.1, text, &meta).map_err(no)?; Touched::one(at.0) }
+            Edit::SetText { at, text } => { an::set_contents(doc, at.0, at.1, text, &meta).map_err(no)?; fit(doc, *at, &on(at.0)?, true, &meta)?; Touched::one(at.0) }
             Edit::Restyle { at, color, opacity, width, fill, size } => {
                 if color.is_some() || opacity.is_some() || width.is_some() {
                     an::set_style(doc, at.0, at.1, an::StyleChange::new(color.map(rgb), opacity.map(|v| v.clamp(0., 1.) as f64), width.map(|v| v.clamp(0., 200.) as f64), None), &meta).map_err(no)?;
                 }
                 if let Some(f) = fill { an::set_fill(doc, at.0, at.1, f.map(rgb), &meta).map_err(no)? }
-                if let Some(s) = size { an::set_font_size(doc, at.0, at.1, s.clamp(1., 500.) as f64, &meta).map_err(no)? }
+                if let Some(s) = size { an::set_font_size(doc, at.0, at.1, s.clamp(1., 500.) as f64, &meta).map_err(no)?; fit(doc, *at, &on(at.0)?, true, &meta)? }
                 Touched::one(at.0)
             }
             Edit::Move { at, by } => {
@@ -343,7 +368,12 @@ impl Session {
                 an::move_annotation(doc, at.0, at.1, b[0] - a[0], b[1] - a[1], &meta).map_err(no)?;
                 Touched::one(at.0)
             }
-            Edit::Resize { at, rect } => { an::set_rect(doc, at.0, at.1, on(at.0)?.rect(rect), &meta).map_err(no)?; Touched::one(at.0) }
+            Edit::Resize { at, rect } => {
+                let p = on(at.0)?;
+                an::set_rect(doc, at.0, at.1, p.rect(rect), &meta).map_err(no)?;
+                fit(doc, *at, &p, false, &meta)?;
+                Touched::one(at.0)
+            }
             Edit::Reshape { at, points } => {
                 let p = on(at.0)?;
                 an::set_points(doc, at.0, at.1, &points.iter().map(|q| p.pt(*q)).collect::<Vec<_>>(), &meta).map_err(no)?;
@@ -502,6 +532,52 @@ impl Session {
         let out = org::extract_pages(&self.doc, pages).map_err(no)?;
         cos::write_full(&out, &cos::SaveOptions { mod_date: Some(now()), id_seed: seed(), object_streams: true, ..Default::default() }).map_err(no)
     }
+}
+
+/// How tall a box `w` wide must be for all of `text`.
+fn tall(text: &str, size: f32, w: f32, line: f32) -> f32 {
+    use an::appearance as ap;
+    let (size, pad) = (size.clamp(1., 500.) as f64, 2. + line as f64);
+    (ap::text_lines_height(&pdfcraft_fonts::wrap_with(text, size, (w as f64 - 2. * pad).max(1.), ap::text_width), size) + 2. * pad + 2.) as f32
+}
+
+/// A text box as tall as its words, its top staying: `down`, made shorter too.
+fn fit(doc: &mut cos::Document, at: (usize, usize), p: &Place, down: bool, meta: &an::Meta) -> Result<(), Error> {
+    let Some(x) = an::props(doc, at.0, at.1).filter(|x| x.subtype == "FreeText") else { return Ok(()) };
+    // A callout's box is only part of its annotation: it keeps its size.
+    let Some(m) = an::summaries(doc).into_iter().find(|s| (s.page, s.index) == at && s.points.is_empty()) else { return Ok(()) };
+    let r = p.seen(m.rect);
+    let need = tall(m.contents.as_deref().unwrap_or(""), x.font_size.unwrap_or(12.) as f32, r.x1 - r.x0, x.width.unwrap_or(0.) as f32);
+    let now = r.y1 - r.y0;
+    if need > now + 0.1 || down && need < now - 0.1 { an::set_rect(doc, at.0, at.1, p.rect(&Rect { y1: r.y0 + need, ..r }), meta).map_err(no)? }
+    Ok(())
+}
+
+/// Words and the frame around them as outlines, so a stamp looks the same everywhere.
+fn stamp(p: &Place, at: Pt, h: f32, words: &str) -> Result<an::Shape, Error> {
+    let em = h * 0.56;
+    let mut x = 0.;
+    let mut glyphs = Vec::new();
+    for c in words.chars().take(60) {
+        let g = pdfcraft_fonts::craft_fonts().iter().find_map(|f| pdfcraft_fonts::craft_glyph(f, c).ok()).ok_or_else(|| Error::Refused(format!("no font has {c}")))?;
+        let w = g.width as f32 * em;
+        glyphs.push((x, g));
+        x += w;
+    }
+    let (w, line) = (x + h * 0.8, h * 0.07);
+    let r = Rect { x0: at.0 - w / 2., y0: at.1 - h / 2., x1: at.0 + w / 2., y1: at.1 + h / 2. };
+    let user = p.rect(&r);
+    let to = |q: Pt| { let q = p.pt(q); [(q[0] - user[0]) / (user[2] - user[0]), (q[1] - user[1]) / (user[3] - user[1])] };
+    let frame = |by: f32, round: f32, back: bool| {
+        let mut c: Vec<Pt> = [(r.x1 - by, r.y0 + by, -1f32, 1f32, -90f32), (r.x1 - by, r.y1 - by, -1., -1., 0.), (r.x0 + by, r.y1 - by, 1., -1., 90.), (r.x0 + by, r.y0 + by, 1., 1., 180.)].iter()
+            .flat_map(|(x, y, sx, sy, a)| (0..=6).map(move |i| { let t = (a + 15. * i as f32).to_radians(); (x + sx * round + t.cos() * round, y + sy * round + t.sin() * round) })).collect();
+        if back { c.reverse() }
+        c.into_iter().map(to).collect::<Vec<_>>()
+    };
+    let mut contours = vec![frame(0., h * 0.16, false), frame(line, h * 0.1, true)];
+    let (left, base) = (r.x0 + h * 0.4, r.y0 + h * 0.5 + em * 0.36);
+    for (x, g) in glyphs { contours.extend(g.contours.iter().map(|c| c.iter().map(|q| to((left + x + q[0] as f32 * em, base - q[1] as f32 * em))).collect())); }
+    Ok(an::Shape::TypedSignature { rect: user, contours })
 }
 
 fn form_pages(doc: &cos::Document) -> Vec<usize> {
