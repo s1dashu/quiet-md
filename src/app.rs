@@ -1346,6 +1346,7 @@ impl Workspace {
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             e.core.markdown = e.markdown;
             e.board_file = meta.as_ref().is_some_and(|m| m.kind == crate::doc_kind::DocKind::Board);
+            e.sheet_file = meta.as_ref().is_some_and(|m| m.kind == crate::doc_kind::DocKind::Sheet);
             e.doc_id = id.to_string();
             // an Obsidian `.base` is a table of its folder's pages, over the pane as a 数据表 file is
             e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::doc_kind::DocKind::Table || m.obsidian_base());
@@ -1355,7 +1356,7 @@ impl Workspace {
                 e.created = m.created;
                 e.info = m.info;
                 if locked { e.set_locked(true, m.reading || m.html(), cx); }
-                else if !e.board_file && !e.table_file { e.set_read_only(m.reading || m.html(), cx); }
+                else if !e.board_file && !e.table_file && !e.sheet_file { e.set_read_only(m.reading || m.html(), cx); }
                 // a build without 数据库 shows a table file's page as a placeholder, not to be edited
             }
             e
@@ -1436,7 +1437,7 @@ impl Workspace {
             { let f = editor.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         // A 画板 opens straight into its board, over the whole window.
-        editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_table_file(window, cx); });
+        editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_table_file(window, cx); e.open_sheet_file(window, cx); });
         self.hold_visit(id, cx);
         if let Some(m) = self.store.touch(id) && self.entries.iter().any(|e| e.id == id) {
             self.edit_rows_everywhere(cx, |rows| if let Some(e) = rows.iter_mut().find(|e| e.id == id) { e.meta.opened = m.opened; });
@@ -2470,6 +2471,7 @@ impl Workspace {
         let board_block = self.editor.as_ref().is_some_and(|e| e.read(cx).board_block_open());
         let table_block = self.editor.as_ref().is_some_and(|e| e.read(cx).table_block_open());
         let table_file = self.editor.as_ref().is_some_and(|e| e.read(cx).table_file);
+        let sheet_file = self.editor.as_ref().is_some_and(|e| e.read(cx).sheet_file);
         let save_error = match &self.status {
             SaveStatus::Failed(error) => Some(error.clone()),
             _ => None,
@@ -2656,7 +2658,7 @@ impl Workspace {
                                     .text_ellipsis()
                                     .child(ui_text(title).optical())
                                     // a 数据库 file has no title in its page: double-click its name here to rename it
-                                    .when(table_file, |d| d.no_drag().on_click(cx.listener(|w, ev: &ClickEvent, window, cx| if ev.click_count() >= 2 && let Some(id) = w.current.clone() { w.start_rename(&id, window, cx); }))),
+                                    .when(table_file || sheet_file, |d| d.no_drag().on_click(cx.listener(|w, ev: &ClickEvent, window, cx| if ev.click_count() >= 2 && let Some(id) = w.current.clone() { w.start_rename(&id, window, cx); }))),
                             ),
 
                     )

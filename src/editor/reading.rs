@@ -50,7 +50,7 @@ impl Editor {
     /// or its table taking no edits; unlocked, read-only only in 阅读模式 (`reading`).
     pub fn set_locked(&mut self, on: bool, reading: bool, cx: &mut Context<Self>) {
         self.locked = on;
-        if !self.board_file && !self.table_file { self.set_read_only(on || reading, cx); }
+        if !self.board_file && !self.table_file && !self.sheet_file { self.set_read_only(on || reading, cx); }
         if let Some(view) = self.open_board_view() { view.update(cx, |v, cx| crate::board::run::set_locked(v, on, cx)); }
         if self.table_file { self.lock_tables(on, cx); }
         cx.notify();
@@ -156,7 +156,7 @@ impl Editor {
     /// What the row says, as Feishu's under a title (「今天修改」): 创建 then 修改, each when picked and
     /// known. Nothing while 设置 › 外观 › 文档信息 is off or this document hid it.
     fn info_parts(&self) -> Vec<String> {
-        if !crate::prefs::doc_info() || self.info.hidden || self.board_file || self.table_file { return vec![] }
+        if !crate::prefs::doc_info() || self.info.hidden || self.board_file || self.table_file || self.sheet_file { return vec![] }
         let made = self.made_at();
         [(self.info.created && made > 0).then(|| made_on(made)), (self.info.modified && self.modified > 0).then(|| changed_on(self.modified))]
             .into_iter().flatten().collect()

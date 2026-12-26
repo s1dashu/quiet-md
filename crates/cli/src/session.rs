@@ -112,7 +112,7 @@ pub(crate) fn date(secs: u64) -> String { let (y, m, d, h, mi) = fdl_core::api::
 
 pub(crate) fn kind_of(e: &Entry) -> &'static str {
     if e.meta.folder.is_some() { return "folder"; }
-    match e.meta.kind { DocKind::Doc if e.meta.markdown => "md", DocKind::Doc => "doc", DocKind::Board => "board", DocKind::Table => "table" }
+    match e.meta.kind { DocKind::Doc if e.meta.markdown => "md", DocKind::Doc => "doc", DocKind::Board => "board", DocKind::Table => "table", DocKind::Sheet => "sheet" }
 }
 
 /// `s` with Windows' backslashes as `/`, which library paths use; elsewhere as it is.

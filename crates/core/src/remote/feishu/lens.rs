@@ -67,6 +67,8 @@ pub enum Loss {
     Countdown,
     /// 子页面列表 outside a wiki: a line of text.
     SubPages,
+    /// 电子表格 (leaf-sheet): an empty line on Feishu.
+    Sheet,
 }
 
 /// The most columns a grid is pushed with (Feishu took ten in a test; the published limit is five
@@ -322,6 +324,12 @@ impl Cx<'_> {
                     Some(snap) => self.block(&snap, ctx, out),
                     None => out.push(line(&self.env.label(Placeholder::DataTable(t)))),
                 }
+                return;
+            }
+            BlockKind::Sheet(_) => {
+                // Feishu has no inline leaf-sheet spreadsheet: keep an empty line.
+                self.lose(Loss::Sheet);
+                out.push(line(""));
                 return;
             }
             BlockKind::Html(HtmlBlock { source, .. }) => {

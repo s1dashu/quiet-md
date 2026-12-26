@@ -414,6 +414,7 @@ pub struct Editor {
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
     pub(super) datatables: super::datatable::DataTablesUi,
+    pub(super) sheets: super::sheet::SheetUi,
     pub(super) embeds: super::embed::EmbedUi,
     /// A 嵌入's preview (embed.rs): a page shown inside another, whose own previews are cards.
     pub embedded: bool,
@@ -421,6 +422,8 @@ pub struct Editor {
     pub attached: Vec<Selection>,
     /// A standalone 数据库 (`.sqlite`): its table fills the pane.
     pub table_file: bool,
+    /// A standalone `.sheet` file (电子表格): its sheet fills the pane.
+    pub sheet_file: bool,
     /// An `.html` page (#438), at this path: read only, never saved, with browser and source actions in the header.
     pub html_file: Option<std::path::PathBuf>,
     pub html_source: Option<std::sync::Arc<str>>,
@@ -834,6 +837,7 @@ impl Editor {
             read_only: false,
             markdown: false,
             board_file: false,
+            sheet_file: false,
             doc_id: String::new(),
             #[cfg(not(any(mobile, target_family = "wasm")))]
             uploading: Default::default(),
@@ -853,6 +857,7 @@ impl Editor {
             cd,
             boards: Default::default(),
             datatables: Default::default(),
+            sheets: Default::default(),
             embeds: Default::default(),
             embedded: false,
             attached: vec![],
@@ -896,7 +901,7 @@ impl Editor {
     /// Where the caret is, to be written down (src/restore.rs): the anchor's and the head's
     /// selectable stop and offset in it. `None` in a 画板 or a 数据表 file, which have none.
     pub fn caret_place(&self) -> Option<[u32; 4]> {
-        if self.board_file || self.table_file { return None }
+        if self.board_file || self.table_file || self.sheet_file { return None }
         let units = self.core.units();
         let ix = |b| units.iter().position(|u| u.id == b).map(|i| i as u32);
         let s = self.core.sel;
@@ -907,7 +912,7 @@ impl Editor {
     /// changed so that it no longer fits (fewer stops, or the two ends now in different tables).
     /// The page isn't scrolled to it: the 阅读位置 says where the page is.
     pub fn put_caret(&mut self, at: [u32; 4]) {
-        if self.board_file || self.table_file { return }
+        if self.board_file || self.table_file || self.sheet_file { return }
         let units = self.core.units();
         let pos = |u: u32, off: u32| -> Option<(Pos, Option<BlockId>)> {
             let u = units.get(u as usize)?;
@@ -1599,6 +1604,14 @@ impl Editor {
                 if !self.core.kind_of(h.block).is_some_and(|k| k.has_text()) || self.core.is_code(h.block) || h.block == TITLE { return }
                 self.mention = Some(super::links::Mention { block: h.block, trigger: h.offset, start: h.offset, selected: 0, embed: true });
                 return self.changed(window, cx);
+            }
+            // an inline 电子表格 (leaf-sheet) block: added as a thumbnail, then opened for editing
+            SlashKind::Sheet => {
+                let nid = self.core.insert_block(Block::new(BlockKind::Sheet(crate::model::SheetBlock::default()), RichText::default()));
+                let p = self.core.ensure_paragraph_after(nid);
+                self.core.sel = Selection::caret(Pos::new(p, 0));
+                self.changed(window, cx);
+                return self.open_sheet(nid, window, cx);
             }
             // an empty 数据库 in a file of its own, shown in the page
             SlashKind::DataTable => {

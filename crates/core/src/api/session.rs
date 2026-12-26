@@ -369,6 +369,7 @@ impl DocSession {
         if self.core.kind_of(id) == Some(&kind) { return }
         if let BlockKind::Board(bd) = kind { self.core.set_board(id, (*bd).clone(), false); return }
         if let BlockKind::DataTable(t) = kind { self.core.set_table_ref(id, t); return }
+        if let BlockKind::Sheet(sh) = kind { self.core.set_sheet(id, sh, false); return }
         self.core.checkpoint(EditKind::Other);
         if let Some(b) = self.core.block_mut(id) { b.kind = kind; }
     }

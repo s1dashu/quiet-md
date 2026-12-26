@@ -69,6 +69,7 @@ pub fn kind_name(k: &BlockKind) -> String {
         BlockKind::Embed { .. } => "embed".into(),
         BlockKind::Board(_) => "board".into(),
         BlockKind::DataTable(_) => "datatable".into(),
+        BlockKind::Sheet(_) => "sheet".into(),
         BlockKind::Raw { tag, .. } => format!("raw:{tag}"),
     }
 }

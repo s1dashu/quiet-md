@@ -787,6 +787,7 @@ impl SharedStore {
     /// 存为模板: `id` copied into its own top-level folder's templates folder.
     pub fn save_as_template(&mut self, id: &str, folder_name: &str) -> Result<String> { self.on_res(id, |s| s.save_as_template(id, folder_name)) }
     pub fn create_board_in(&mut self, title: &str, board: &crate::whiteboard::Board, parent: Option<&str>) -> Result<String> { self.put_new(parent, |s, parent| s.create_board_in(title, board, parent)) }
+    pub fn create_sheet_in(&mut self, title: &str, sheet: &crate::model::SheetBlock, parent: Option<&str>) -> Result<String> { self.put_new(parent, |s, parent| s.create_sheet_in(title, sheet, parent)) }
     /// The 数据表 calls: unsupported in the web build unless the agent panel's server reads table files (`table::sqlite::available`).
     pub fn create_table_in(&mut self, title: &str, base: &fdl_core::table::Base, parent: Option<&str>) -> Result<String> {
         anyhow::ensure!(fdl_core::table::sqlite::available(), "unsupported");

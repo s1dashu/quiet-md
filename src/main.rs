@@ -369,7 +369,7 @@ pub(crate) fn init_app(cx: &mut App) {
     cx.set_cursor_hide_mode(CursorHideMode::Never);
     // GPUI Kit's globals and keys before ours (theirs live in their own key contexts)
     use fdl_core::perf;
-    perf::timed("kit", || design::kit::init(cx));
+    perf::timed("kit", || { gpui_kit::init(cx); design::kit::init(cx); });
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     editor::emoji::load_font(cx);
     perf::timed("fonts.math", || rich_text::math::load_fonts(cx));
@@ -378,6 +378,8 @@ pub(crate) fn init_app(cx: &mut App) {
     editor::image::init_pictures(cx);
     let keys = perf::span("keys");
     input::bind_keys(cx);
+    // The inline 电子表格 block's grid (leaf-sheet) has its own key context.
+    leaf_sheet::bind_keys(cx);
     editor::keymap::bind_keys(cx);
     editor::image::bind_keys(cx);
     app::bind_keys(cx);

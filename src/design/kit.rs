@@ -65,7 +65,7 @@ pub fn inner<V: 'static>(root: &AnyView, cx: &App) -> Option<Entity<V>> {
 
 #[cfg(test)]
 pub(crate) fn test_window<V: Render + 'static>(cx: &mut TestAppContext, build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static) -> (Entity<V>, VisualTestContext) {
-    cx.update(|cx| { if !cx.has_global::<Ready>() { init(cx); cx.set_global(Ready); } });
+    cx.update(|cx| { if !cx.has_global::<Ready>() { gpui_kit::init(cx); init(cx); cx.set_global(Ready); } });
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let put = slot.clone();
     let open = cx.update(|cx| open(WindowOptions::default(), move |window, cx| { let v = build(window, cx); *put.borrow_mut() = Some(v.clone()); v }, cx));

@@ -37,6 +37,7 @@ mod proof;
 pub(crate) mod props;
 mod reading;
 mod scrollbar;
+pub(crate) mod sheet;
 pub mod reminder;
 mod html_preview;
 mod render;

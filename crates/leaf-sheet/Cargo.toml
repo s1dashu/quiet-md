@@ -1,0 +1,24 @@
+[package]
+name = "leaf-sheet"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "An embeddable spreadsheet plugin for gpui-kit apps: formulas, formatting and a grid you can type in."
+readme = "README.md"
+
+[dependencies]
+gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets"] }
+serde = { version = "1", features = ["derive"] }
+chrono = "0.4"
+image = "0.25"
+
+[features]
+driver = ["gpui-kit/driver"]
+# Makes the component's elements observable by gpui-kit's test queries, for host UI tests.
+test-support = ["gpui-kit/test-support"]
+
+[dev-dependencies]
+gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets", "test-support"] }
+
+[lints]
+workspace = true

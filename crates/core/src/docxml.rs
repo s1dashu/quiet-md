@@ -417,6 +417,16 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
             return;
         }
     }
+    // Ours: an inline leaf-sheet spreadsheet (JSON in the element's text).
+    if name == "sheet" && e.attr("type") == Some("leaf") {
+        let json: String = e.children.iter().filter_map(|n| if let Node::Text(t) = n { Some(t.as_str()) } else { None }).collect();
+        if let Ok(sh) = serde_json::from_str::<crate::model::SheetBlock>(&json) {
+            let mut b = Block::new(BlockKind::Sheet(sh), RichText::default());
+            b.comments = ids_attr(e);
+            out.push(b);
+            return;
+        }
+    }
     // Ours: a 数据表, by the file it shows. Without one it stays as it came.
     if name == "datatable" && let Some(src) = e.attr("src").filter(|s| !s.is_empty()) {
         let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::table_model::DEFAULT_HEIGHT);
@@ -1325,6 +1335,11 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str(&esc(&bd.scene_json()));
             s.push_str("</whiteboard>\n");
         }
+        BlockKind::Sheet(sh) => {
+            s.push_str(&format!("<sheet type=\"leaf\"{}>", cm_attr(b)));
+            s.push_str(&esc(&serde_json::to_string(sh).unwrap_or_default()));
+            s.push_str("</sheet>\n");
+        }
         BlockKind::DataTable(t) => {
             s.push_str("<datatable");
             if let Some(id) = &t.doc_id { s.push_str(&format!(" doc-id=\"{}\"", esc_attr(id))); }
@@ -1898,6 +1913,7 @@ mod tests {
         assert_eq!(serialize(&doc), x);
         assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Board(bd) if bd.elements.len() == 3 && bd.height == 360.)));
         assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Raw { tag, .. } if tag == "whiteboard")), "a 飞书 board stays as it came");
+        assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Sheet(sh) if sh.cols == 26 && sh.cells.len() == 5)), "a 电子表格 (leaf-sheet) block");
         assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Code { .. }) && b.folded && b.text.text == "被折叠的代码"));
         let mermaid: Vec<bool> = doc.blocks.iter().filter_map(|b| match &b.kind { BlockKind::Code { lang, show_code, .. } if lang == "Mermaid" => Some(*show_code), _ => None }).collect();
         assert_eq!(mermaid, [false, true], "Mermaid blocks: the diagram by default, `view=\"code\"` for the source");

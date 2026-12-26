@@ -30,6 +30,7 @@ fn one_line(b: &Block) -> bool {
             | BlockKind::Countdown(_)
             | BlockKind::Board(_)
             | BlockKind::DataTable(_)
+            | BlockKind::Sheet(_)
             | BlockKind::File(_)
             | BlockKind::Embed { .. }
             | BlockKind::Raw { .. }

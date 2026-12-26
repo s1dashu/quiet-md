@@ -3,7 +3,7 @@ use gpui::*;
 
 /// What a 新建 row makes.
 #[derive(Clone, Copy)]
-pub(crate) enum Make { Doc, Markdown, Table, Board, Folder }
+pub(crate) enum Make { Doc, Markdown, Table, Board, Sheet, Folder }
 
 /// The 新建 menu's submenus: 从模板新建, 导入.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,6 +83,7 @@ fn create_list() -> Vec<(&'static str, &'static str, &'static str, Make)> {
         ("create-markdown", "markdown", "Markdown", Make::Markdown),
         // 数据库 above 画板 (the maintainer, 2026-11-25: the more finished of the two first).
         ("create-table", "datatable", crate::l10n::text("数据库"), Make::Table),
+        ("create-sheet", "sheet", crate::l10n::text("电子表格"), Make::Sheet),
         ("create-board", "board", crate::l10n::text("画板"), Make::Board),
         ("create-folder", "folder", tr("文件夹", "Folder"), Make::Folder),
     ]

@@ -26,7 +26,7 @@ hotpatch = ["dep:subsecond", "dep:dioxus-devtools"]
 
 # `fdl_core` is the GPUI-free document engine; plain `cargo test` covers both.
 [workspace]
-members = ["crates/core", "crates/cli", "crates/cli-shim", "crates/web-sync", "crates/web-parts", "vendor/xim-ctext"]
+members = ["crates/core", "crates/cli", "crates/cli-shim", "crates/web-sync", "crates/web-parts", "crates/leaf-sheet", "vendor/xim-ctext"]
 # vendor/gpui holds the patched GPUI crates ([patch.crates-io] below), not members.
 # vendor/xim-ctext is a member so its tests run (vendor/xim-ctext/README.md).
 exclude = ["vendor", "tools/vendor-sync"]
@@ -36,6 +36,11 @@ default-members = [".", "crates/core", "crates/cli"]
 accesskit = "0.24"
 # Mermaid drawn by pele-rs only natively (below): the web client fetches crates/web-parts for it.
 fdl_core = { path = "crates/core", default-features = false }
+# 电子表格 blocks: the inline spreadsheet component (crates/leaf-sheet, from the Leaf apps)
+leaf-sheet = { path = "crates/leaf-sheet" }
+# Its components are GPUI Kit's (the same crates.io 1.0.0 the sheet is built on); no web-threads:
+# the web build stays single-threaded on stable (gpui_platform_web's `multithreaded` needs nightly)
+gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets"] }
 anyhow = "1.0.104"
 async-lock = "3.4"
 dirs = "7.0.0"

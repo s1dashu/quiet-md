@@ -40,7 +40,7 @@ Code is arranged in layers, and a module uses only the layers below it (and its 
 | Core: foundations | `time`, `lang`, `paths`, `vfs`, `disk` (atomic writes, files still only in iCloud), `app_dirs` (Quiet's own folders, `local_data_dir`), `proxy` (the route out: the environment's, Settings' or the system's proxy), `device` (this computer), `journal`, `hash`, `order_key`, `file_ids`, `provenance`, `emoji`, `natural`, `highlight` (code blocks' tokens)… |
 | Core: entities | `model` (the document, its 评论 threads too), `doc_kind` (what a file holds, by its name), `feishu_link` (what a folder and its pages keep of their 飞书 connection), `table_model` (a 数据表's data), `board_model` (a 画板's), `object_model` (the objects sync and history store), `library_paths` (where things are in a library folder), `app_settings` (this computer's 应用级设置: where they're kept, which library a run opens, `Settings`, `FolderLook`, `PageWidth`; below the store, which re-exports them, so the preferences, shortcuts and themes don't reach it), `comments`, `props`, `block_ref`, `app_url`… |
 | Core: the board engine | `board` |
-| Core: formats, bytes ⇄ model | `markdown`, `docxml`, `comment_sidecar`, `whiteboard`, `paste`, `diff`, `merge` (three-way merge of documents)… |
+| Core: formats, bytes ⇄ model | `markdown`, `docxml`, `comment_sidecar`, `whiteboard`, `sheet` (`.sheet` files), `paste`, `diff`, `merge` (three-way merge of documents)… |
 | Core: engines, side by side | `editor` (with `editor::find`), `table` |
 | Core: the library on disk | `store` (with its parts in `store/`), `search` (the library's search: terms, filters, hits), `objects`, `writers`, `meta`, `pins`, `shown`, `library_files`, `links` (links to files), `merge_file`, `conflict_record`, `zip_export`, `siyuan`, `clip_html`… |
 | Core: sync and history | `remote`, `sync_base`, `history_ops`, `git_export`, `mirror`… |
@@ -183,6 +183,7 @@ This approach copies the entire document at each history step. A historical benc
 |---|---|
 | `model.rs` | Document model, inline object types and `display_title` |
 | `docxml.rs` | DocxXML parsing and serialization, including `to_inline` for inline objects |
+| `sheet.rs` | 电子表格: standalone `.sheet` files (one `SheetBlock` as JSON, the form a document's `<sheet type="leaf">` block holds) |
 | `store.rs` | Library I/O, index recovery, trash, settings and `image_path` |
 | `shown.rs` | What a folder shows: the files it lists (`LIBRARY_FILES`, checked by content for `.xml` and `.sqlite`), the folders the scan does not go into (`skips_dir`), the `.gitignore` subset (`Ignore`) and the look before 添加文件夹 (`survey`). See FORMAT.md, "What a folder shows" |
 | `guides.rs` / `guide_import.rs` | The 开始指南 built into the binaries (`build.rs` embeds `shared-mock/library` and `library-zh`), and `Store::import_guides`: 设置 › 关于 › 导入最新的开始指南 and `quiet guide import`, the guides as a new folder at a library's top with ids of their own, their pictures beside the ones there (`.assets/guides-2/` and what names them rewritten when a file of the same name differs) |

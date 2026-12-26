@@ -545,6 +545,9 @@ fn block_bytes(b: &Block) -> usize {
         if let BlockKind::Board(bd) = &b.kind {
             n += bd.elements.len() * std::mem::size_of::<crate::board_model::types::Element>();
         }
+        if let BlockKind::Sheet(sh) = &b.kind {
+            n += sh.cells.iter().map(|c| c.input.len() + c.image.as_ref().map_or(0, String::len)).sum::<usize>();
+        }
     });
     n
 }
@@ -2259,6 +2262,25 @@ impl Core {
         }
         if let Some(b) = self.block_mut(id) {
             b.kind = BlockKind::Board(std::sync::Arc::new(bd));
+        }
+        true
+    }
+
+    /// 电子表格: replace block `id`'s inline sheet. False when nothing changed.
+    pub fn set_sheet(&mut self, id: BlockId, sheet: crate::model::SheetBlock, join: bool) -> bool {
+        if !matches!(self.kind_of(id), Some(BlockKind::Sheet(old)) if *old != sheet) {
+            return false;
+        }
+        if join {
+            self.generation += 1;
+            self.redo.clear();
+            self.dirty = true;
+        } else {
+            self.checkpoint(EditKind::Other);
+            self.break_coalescing();
+        }
+        if let Some(b) = self.block_mut(id) {
+            b.kind = BlockKind::Sheet(sheet);
         }
         true
     }

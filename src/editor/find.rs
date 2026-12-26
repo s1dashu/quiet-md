@@ -141,9 +141,9 @@ impl Editor {
             cx.notify();
             return true
         }
-        if self.table_file { return false; }
+        if self.table_file || self.sheet_file { return false; }
         if let Some((line, nth)) = on.filter(|_| !self.board_file) { return self.reveal_hit(body_hit_on(&self.core, q, line, nth), window, cx) }
-        let hit = if self.board_file { None } else { first_body_hit(&self.core, q) };
+        let hit = if self.board_file || self.sheet_file { None } else { first_body_hit(&self.core, q) };
         if self.show_board_hit(q, hit.as_ref().map(|h| h.0), window, cx) { return true; }
         self.reveal_hit(hit, window, cx)
     }
