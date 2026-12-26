@@ -162,15 +162,18 @@ impl PdfView {
     /// By what is picked: how it looks, its words, and taking it away.
     pub(super) fn picked_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.edit.act.is_some() || self.edit.words.is_some() || self.edit.card.is_some() && !self.notes_shown() || self.menu.is_some() || self.drag.is_some() || self.moving != super::Moving::Still { return None }
+        if self.content.on { return None }
         let m = self.mark(self.edit.picked?)?;
+        let many = self.several().and_then(|(_, all)| super::clip::around(&all));
+        let r = many.unwrap_or(m.rect);
         let s = self.sheets.all.get(m.page)?;
         let (vx, vy, vw, vh) = self.window_on();
-        let (top, bottom) = (s.y + m.rect.y0 * s.k - vy, s.y + m.rect.y1 * s.k - vy);
+        let (top, bottom) = (s.y + r.y0 * s.k - vy, s.y + r.y1 * s.k - vy);
         if bottom < 0. || top > vh { return None }
         let h = crate::design::toolbar::TOOLBAR_H;
         let clear = if self.edit.on { 56. } else { 8. };
         let y = if top >= h + 12. + clear { top - h - 12. } else { (bottom + 12.).min(vh - h - 72.).max(clear) };
-        let x = (s.x + (m.rect.x0 + m.rect.x1) / 2. * s.k - vx).clamp(200_f32.min(vw / 2.), (vw - 200.).max(vw / 2.));
+        let x = (s.x + (r.x0 + r.x1) / 2. * s.k - vx).clamp(200_f32.min(vw / 2.), (vw - 200.).max(vw / 2.));
         let at = (m.page, m.index);
         let tool = |id: &'static str, icon: &'static str, editor: bool, tip: &str| { let b = Button::ghost(id); (if editor { b.editor_icon(icon) } else { b.icon(icon) }).tip_label(tip.to_string(), TipSide::Above) };
         let mut more = vec![];
@@ -179,6 +182,7 @@ impl PdfView {
         if m.kind == "FileAttachment" { more.push(tool("pdf-p-save", "export", false, tr("把附件另存出来", "Save the attached file")).on_click(cx.listener(move |v, _, _, cx| v.save_attached(at, cx))).into_any_element()) }
         more.push(tool("pdf-p-delete", "bin", false, text("删除")).on_click(cx.listener(|v, _, _, cx| { v.remove_picked(cx); })).into_any_element());
         let bar = match edit::style_of(m).filter(|_| m.restylable && !m.locked) {
+            _ if many.is_some() => self.several_bar(cx),
             Some(st) => {
                 let line = matches!(m.kind.as_str(), "Ink" | "Square" | "Circle" | "Line");
                 self.look_bar("pdf-picked", st, m.color.unwrap_or(INKS[0]), line.then_some(m.width.unwrap_or(1.)), matches!(m.kind.as_str(), "Square" | "Circle").then_some(m.fill), (m.kind == "FreeText").then_some(m.size.unwrap_or(12.)), more, cx)
@@ -288,18 +292,8 @@ impl PdfView {
                 // an attachment is kept in the file whole: past this it is a mistake
                 if std::fs::metadata(&p).ok()?.len() > 200 << 20 { return None }
                 let b = std::fs::read(&p).ok()?;
-                let read = || image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().ok();
-                let (tall, im) = if picture {
-                    let (w, h) = read()?.into_dimensions().ok()?;
-                    // as sharp as it is likely to be seen on the way
-                    let im = (w as u64 * h as u64 <= 120_000_000).then(|| read()?.decode().ok()).flatten().map(|i| {
-                        let mut px = if w.max(h) > 1600 { i.thumbnail(1600, 1600) } else { i }.into_rgba8();
-                        for p in px.pixels_mut() { p.0.swap(0, 2) }
-                        Arc::new(RenderImage::new(vec![image::Frame::new(px)]))
-                    });
-                    (h as f32 / w.max(1) as f32, im)
-                } else { (1., None) };
-                Some(edit::Carried { bytes: Arc::new(b), name: p.file_name()?.to_string_lossy().into_owned(), tall, im })
+                let name = p.file_name()?.to_string_lossy().into_owned();
+                if picture { edit::Carried::read(b, name) } else { Some(edit::Carried { bytes: Arc::new(b), name, tall: 1., im: None }) }
             }).await;
             let _ = this.update(cx, |v, cx| match read {
                 Some(c) if to == Pick::OnPage => { (v.content.tool, v.content.picked, v.content.crop) = (Some(super::content::New::Picture(c.bytes, c.tall, c.im)), None, None); cx.notify() }
@@ -486,6 +480,7 @@ impl PdfView {
                 }
             }
             Some(Act::Erase { page, path }) if *page == n => out.push(Seen::New(Shape::Marker(vec![path.clone()]), Look { color: [0.5; 3], width: 14. / self.sheets.all.get(n).map_or(1., |s| s.k), opacity: 0.25, fill: None })),
+            Some(Act::Move { by, .. }) if let Some((page, all)) = self.several() => if let Some(r) = super::clip::around(&all) && page == n && *by != (0., 0.) { out.extend(self.carried(n, Kind::Group, r, super::lift::shifted(&r, *by))) },
             Some(Act::Move { at, by, .. }) if at.0 == n => if let Some(r) = self.mark(*at).map(|m| m.rect) && *by != (0., 0.) { out.extend(self.carried(n, Kind::Mark, r, super::lift::shifted(&r, *by))) },
             Some(Act::Size { at, to, .. }) if at.0 == n => if let Some(r) = self.mark(*at).map(|m| m.rect) { out.extend(self.trying(n).map(|t| Seen::Sheet(t.piece.clone())).or_else(|| self.carried(n, Kind::Mark, r, *to))) },
             Some(Act::End { at, points, .. }) if at.0 == n && self.mark(*at).is_some_and(|m| m.points != *points) => out.extend(self.trying(n).map(|t| Seen::Sheet(t.piece.clone())).or_else(|| self.line_seen(*at, points).map(|s| s.1))),
@@ -507,6 +502,13 @@ impl PdfView {
         out
     }
 
+    /// The box being drawn around annotations.
+    pub(super) fn band(&self, n: usize) -> Option<(Rect, Option<Hsla>, Option<Hsla>)> {
+        let Some(Act::Band { page, from, to, .. }) = &self.edit.act else { return None };
+        let blue: Hsla = rgb(0x0090ff).into();
+        (*page == n).then(|| (edit::boxed(*from, *to), Some(blue.opacity(0.08)), Some(blue)))
+    }
+
     /// The words on page `n` whose mark is picked: the mark's own colour, a little deeper.
     pub(super) fn picked_words(&self, n: usize) -> Vec<(Rect, Option<Hsla>, Option<Hsla>)> {
         let Some(m) = self.edit.picked.filter(|at| at.0 == n).and_then(|at| self.mark(at)).filter(|m| edit::is_markup(m)) else { return vec![] };
@@ -520,6 +522,10 @@ impl PdfView {
     pub(super) fn picked_frame(&self, n: usize) -> Option<Frame> {
         let at = self.edit.picked.filter(|at| at.0 == n && self.edit.words.is_none())?;
         let m = self.mark(at)?;
+        if let Some((_, mut all)) = self.several() {
+            if let Some(Act::Move { by, .. }) = &self.edit.act { for r in &mut all { *r = super::lift::shifted(r, *by) } }
+            return Some(Frame { boxes: all, dots: vec![] })
+        }
         // words marked have no frame: their mark is a little deeper (`picked_words`)
         if edit::is_markup(m) { return None }
         let mut f = Frame { boxes: vec![m.rect], dots: vec![] };

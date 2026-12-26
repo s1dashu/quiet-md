@@ -113,16 +113,19 @@ impl PdfView {
         let me = cx.entity().downgrade();
         let some = self.sel.is_some_and(|s| !s.is_empty());
         let list = Popover::new("pdf-menu").menu().w(px(crate::design::menu_w::SM)).fit(menu::room(at, Anchor::TopLeft))
-            .modal(move |_, cx| { let _ = me.update(cx, close); })
+            .modal(move |_, cx| { let _ = me.update(cx, close); });
+        let thing = self.content.on || self.edit.picked.is_some() && !some;
+        let list = if thing { self.thing_menu(at, list, cx) } else { list
             .when_some(link, |p, t| p.child(row("pdf-m-open", "globe", tr("打开链接", "Open link"))
                 .on_click(cx.listener(move |v, _, window, cx| { close(v, cx); v.follow(&t, window, cx); }))))
             .when_some(url, |p, u| p.child(row("pdf-m-link", "copy", text("复制链接"))
                 .on_click(cx.listener(move |v, _, _, cx| { close(v, cx); cx.write_to_clipboard(ClipboardItem::new_string(u.clone())); }))))
             .when(some, |p| p.child(row("pdf-m-copy", "copy", text("复制")).shortcut("⌘C").on_click(cx.listener(move |v, _, _, cx| { close(v, cx); v.copy(cx); }))))
+            .when(self.edit.on, |p| p.child(MenuItem::new("pdf-m-paste").inset().label(tr("粘贴", "Paste")).shortcut("⌘V").disabled(!self.can_paste(cx)).on_click(cx.listener(move |v, _, window, cx| { close(v, cx); window.focus(&v.focus, cx); v.paste(Some(at), window, cx); }))))
             .child(row("pdf-m-all", "batch", text("全选")).shortcut("⌘A").on_click(cx.listener(move |v, _, _, cx| { close(v, cx); v.select_all(cx); })))
             .child(row("pdf-m-find", "search", text("查找")).shortcut("⌘F").on_click(cx.listener(move |v, _, window, cx| { close(v, cx); v.open_find(window, cx); })))
             .child(MenuSeparator::new())
-            .child(row("pdf-m-app", "export", tr("用其他应用打开", "Open in another app")).on_click(cx.listener(move |v, _, _, cx| { close(v, cx); cx.open_with_system(&v.path); })));
+            .child(row("pdf-m-app", "export", tr("用其他应用打开", "Open in another app")).on_click(cx.listener(move |v, _, _, cx| { close(v, cx); cx.open_with_system(&v.path); }))) };
         Some(deferred(anchored().position(menu::at_pointer(at)).anchor(Anchor::TopLeft).snap_to_window_with_margin(menu::margin())
             .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(list))).with_priority(crate::design::layer::DIALOG).into_any_element())
     }

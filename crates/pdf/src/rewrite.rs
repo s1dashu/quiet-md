@@ -191,7 +191,7 @@ fn move_down(doc: &mut Document, page: usize, g: &Geometry, moves: &[(usize, f64
         }
         if gone.is_empty() { continue }
         let slid: Vec<(usize, Vec2)> = s.shapes.iter().enumerate().filter(|(_, h)| h.loose).filter_map(|(i, h)| Some((i, Vec2::new(0., moves.iter().find(|(p, _)| all[*p].sheet == n && with(&all[*p], &h.rect))?.1)))).collect();
-        let data = draw(s, &gone, &letters, &slid, &Look { k: 1., color: None, bold: false, italic: false }, &[], &[])?;
+        let data = draw(s, &gone, &letters, &slid, &Look { k: 1., color: None, bold: false, italic: false, own: None }, &[], &[])?;
         put_back(doc, &page_of(doc, page)?, &s.path, data, &[])?;
     }
     Ok(())
@@ -322,7 +322,9 @@ pub(crate) fn rewrite(doc: &mut Document, page: usize, g: &Geometry, at: usize, 
     for t in gone.clone() { gone.extend(&s.glyphs[t].twins) }
     let end = put.iter().map(|p| p.2 + para.em * k * 0.2).fold(para.rect.y0, f64::max);
     if gone.is_empty() && runs.is_empty() { return Ok(end) }
-    let look = Look { k, color: set.color, bold: set.bold == Some(true) && set.family.is_none(), italic: set.italic == Some(true) && set.family.is_none() };
+    // moved, it is a paragraph of its own wherever it comes to stand
+    let own = if para.own == 0 && dx.hypot(dy) > 0.01 { sheet::another() } else { para.own };
+    let look = Look { k, color: set.color, bold: set.bold == Some(true) && set.family.is_none(), italic: set.italic == Some(true) && set.family.is_none(), own: Some(own) };
     let faces = kit.write(doc)?;
     let names = names(doc, &s.resources, faces.len());
     // Moved as it is, what is behind its words goes with them.
@@ -415,7 +417,8 @@ fn has(s: &Sheet, f: &std::rc::Rc<sheet::Font>, code: u32) -> bool {
 /// A glyph to draw: like which, what, and where its origin goes (view space).
 struct Letter { like: usize, draw: Draw, x: f64, y: f64 }
 
-struct Look { k: f64, color: Option<Color>, bold: bool, italic: bool }
+struct Look { k: f64, color: Option<Color>, bold: bool, italic: bool, /// `sheet::apart`; `None`: each letter as the one it is like.
+    own: Option<i64> }
 
 
 fn names(doc: &Document, resources: &Dict, n: usize) -> Vec<Vec<u8>> {
@@ -470,6 +473,7 @@ fn draw(s: &Sheet, gone: &HashSet<usize>, letters: &[Letter], slid: &[(usize, Ve
         let mut here = false;
         for r in &runs {
             let (ops, bbox) = stretch(s, st, r, look, faces, names)?;
+            let ops = sheet::apart(look.own.unwrap_or(s.glyphs[r[0].like].own), ops);
             // Cut away where it now goes: drawn after the cut is over, all it needs set again.
             let cut = st.clips.iter().filter(|(d, c)| *d > 0 && !c.inflate(1., 1.).contains_rect(bbox)).map(|c| c.0).min();
             let mut place = cut.and_then(|d| s.closes.iter().find(|(o, open, _)| *o > i && *open < d)).map(|(o, _, ctm)| (*o, *ctm));
@@ -533,7 +537,7 @@ pub(crate) fn letters_of<'a>(s: &'a Sheet, p: &Para) -> Result<Vec<(&'a State, V
             match runs.last_mut().filter(|r| { let b = &r[r.len() - 1]; (b.y - l.y).abs() < 0.005 && l.x >= b.x }) { Some(r) => r.push(l), None => runs.push(vec![l]) }
         }
     }
-    let look = Look { k: 1., color: None, bold: false, italic: false };
+    let look = Look { k: 1., color: None, bold: false, italic: false, own: Some(0) };
     by.into_iter().map(|(op, runs)| {
         let st = &s.shows[&op].state;
         let ops = runs.iter().map(|r| Ok(stretch(s, st, &r.iter().collect::<Vec<_>>(), &look, &[], &[])?.0)).collect::<Result<Vec<_>, Error>>()?;
@@ -736,7 +740,7 @@ pub(crate) fn write(doc: &mut Document, page: usize, g: &Geometry, at: Rect, tex
     let mut resources = resources;
     let fonts: Vec<(Vec<u8>, Object)> = names.into_iter().zip(faces).map(|(n, f)| (n, f.font)).collect();
     with_fonts(doc, &mut resources, &fonts, None);
-    over(doc, &p, &ops, resources)
+    over(doc, &p, &sheet::apart(sheet::another(), ops), resources)
 }
 
 /// A picture on the page, over what is there.

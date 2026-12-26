@@ -13,6 +13,7 @@
 
 mod blackout;
 mod chrome;
+mod clip;
 mod content;
 mod edit;
 mod tools;
@@ -542,7 +543,7 @@ impl PdfView {
         self.page_field = None;
         self.bar_hidden = false;
         if self.outline_over { self.outline_over = false }
-        if self.black_press(ev, cx) || self.content_press(ev, window, cx) || self.form_press(ev, window, cx) || self.edit_press(ev, window, cx) { return }
+        if self.black_press(ev, cx) || self.content_press(ev, cx) || self.form_press(ev, window, cx) || self.edit_press(ev, window, cx) { return }
         let link = (ev.click_count == 1 && !ev.modifiers.shift).then(|| self.target_at(ev.position)).flatten().filter(|_| self.edit.tool.is_none());
         self.drag = Some(Drag { from: ev.position, now: ev.position, moved: false, link, _scroll: None });
         cx.notify();
@@ -633,6 +634,9 @@ impl PdfView {
     fn right_press(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         cx.stop_propagation();
+        // the words selected, when it is on them; else what is under it that can be picked
+        let on_sel = self.on_page(ev.position).and_then(|(n, x, y)| { let t = self.cache.texts.get(&n).filter(|t| select::on_text(t, x, y))?; let at = select::nearest(t, x, y)?; self.sel.filter(|s| !s.is_empty())?.on(n, t.text.len()).map(|r| r.start <= at && at <= r.end) }).unwrap_or(false);
+        if !on_sel && self.thing_press(ev.position, cx) { self.menu = Some((ev.position, None)); return cx.notify() }
         // on words not selected yet: the word, as macOS's own
         if let Some((n, x, y)) = self.on_page(ev.position) && let Some(t) = self.cache.texts.get(&n) && select::on_text(t, x, y) {
             let at = select::nearest(t, x, y).unwrap_or(0);
@@ -682,13 +686,15 @@ impl PdfView {
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.edge = None;
+        // the menu first, what it is about staying picked
+        if self.menu.take().is_some() { return cx.notify() }
         // what is being dragged goes back, and stays picked
         if self.edit.act.take().is_some() || self.drop_field(cx) { return cx.notify() }
         if self.close_side(cx) || self.close_black(window, cx) || self.close_content(cx) { return }
         if self.edit.menu.is_none() && self.edit.tool.is_none() && self.close_form(cx) { return }
         if self.edit.menu.take().is_some() || self.edit.card.take().is_some() || self.edit.picked.take().is_some() { return cx.notify() }
         if self.edit.tool.is_some() { return self.take_tool(None, cx) }
-        if self.menu.take().is_some() || std::mem::take(&mut self.zoom_menu) || std::mem::take(&mut self.outline_over) || self.sel.take().is_some() {}
+        if std::mem::take(&mut self.zoom_menu) || std::mem::take(&mut self.outline_over) || self.sel.take().is_some() {}
         else if self.find.is_some() { return self.close_find(window, cx) }
         else { return self.tell(cx, |_, cx| cx.emit(EditorEvent::FocusEscape)) }
         cx.notify();
@@ -757,7 +763,7 @@ impl PdfView {
                 }
                 if let Some(r) = self.sel.and_then(|s| s.on(n, t.text.len())) { mark(r, Theme::selection()) }
             }
-            Some(Painted { sheet: (s.x, s.y, s.w, s.h), k: s.k, pictures, marks, over: self.overlay(n), frame: self.content_frame(n).or_else(|| self.field_frame(n)).or_else(|| self.picked_frame(n)), fields: if self.black.on { self.black_boxes(n) } else if self.content.on { self.content_boxes(n) } else { let mut f = self.field_boxes(n); f.extend(self.picked_words(n)); f } })
+            Some(Painted { sheet: (s.x, s.y, s.w, s.h), k: s.k, pictures, marks, over: self.overlay(n), frame: self.content_frame(n).or_else(|| self.field_frame(n)).or_else(|| self.picked_frame(n)), fields: if self.black.on { self.black_boxes(n) } else if self.content.on { self.content_boxes(n) } else { let mut f = self.field_boxes(n); f.extend(self.picked_words(n)); f.extend(self.band(n)); f } })
         }).collect()
     }
 }
@@ -795,6 +801,8 @@ fn paint(list: Vec<Painted>, area: Bounds<Pixels>, scroll: Point<Pixels>, window
 impl Render for PdfView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sf = window.scale_factor();
+        // the others are picked only as long as the first is
+        if self.edit.picked.is_none_or(|p| self.edit.more.with(&p).is_empty()) { self.edit.more = Default::default() }
         let (whole, me) = (self.whole.clone(), cx.entity().downgrade());
         let seen = canvas(move |b, _, cx| {
             let now = (f32::from(b.size.width), f32::from(b.size.height));
@@ -876,14 +884,17 @@ impl Render for PdfView {
             .on_action(cx.listener(|v, _: &k::LineEnd, _, cx| { let x = v.window_on().0; v.scroll_to(x, f32::MAX, cx) }))
             .on_action(cx.listener(|v, _: &k::DocStart, _, cx| { let x = v.window_on().0; v.scroll_to(x, 0., cx) }))
             .on_action(cx.listener(|v, _: &k::DocEnd, _, cx| { let x = v.window_on().0; v.scroll_to(x, f32::MAX, cx) }))
-            .on_action(cx.listener(|v, _: &k::SelectAll, _, cx| if !v.side_all(cx) { v.select_all(cx) }))
+            .on_action(cx.listener(|v, _: &k::SelectAll, _, cx| if !v.side_all(cx) && !v.pick_all(cx) { v.select_all(cx) }))
             .on_action(cx.listener(|v, _: &k::Undo, _, cx| v.step_edit(true, cx)))
             .on_action(cx.listener(|v, _: &k::Redo, _, cx| v.step_edit(false, cx)))
-            .on_action(cx.listener(|v, _: &k::Copy, _, cx| v.copy(cx)))
+            .on_action(cx.listener(|v, _: &k::Copy, window, cx| if !v.copy_picked(clip::To::Clipboard, window, cx) { v.copy(cx) }))
+            .on_action(cx.listener(|v, _: &k::Cut, window, cx| { v.copy_picked(clip::To::Cut, window, cx); }))
+            .on_action(cx.listener(|v, _: &k::Paste, window, cx| { v.paste(None, window, cx); }))
             .on_action(cx.listener(|v, _: &k::Escape, window, cx| v.escape(window, cx)))
             // space, as a browser's page
             .on_key_down(cx.listener(move |v, ev: &KeyDownEvent, window, cx| {
                 let m = ev.keystroke.modifiers;
+                if m.secondary(cx) && !m.shift && !m.alt && v.focus.is_focused(window) && match ev.keystroke.key.as_str() { "x" => v.copy_picked(clip::To::Cut, window, cx), "d" => v.copy_picked(clip::To::Twice, window, cx), "v" => v.paste(None, window, cx), _ => false } { return cx.stop_propagation() }
                 if matches!(ev.keystroke.key.as_str(), "backspace" | "delete") && v.focus.is_focused(window) && (v.side_key(&ev.keystroke.key, cx) || v.remove_content(cx) || v.remove_field(cx) || v.remove_picked(cx)) { return cx.stop_propagation() }
                 if ev.keystroke.key == "enter" && v.content.on && v.focus.is_focused(window) { if let Some(c) = v.content.crop { v.alter(quiet_pdf::edit::Alter::Crop(c), vec![], cx) } else { v.type_content(None, window, cx) } return cx.stop_propagation() }
                 if !m.platform && !m.control && !m.alt && v.focus.is_focused(window) && v.field_key(&ev.keystroke.key, m.shift, window, cx) { return cx.stop_propagation() }

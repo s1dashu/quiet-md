@@ -15,7 +15,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Kind { Mark, Words, Picture, Field, /// Not on the page yet: how it is going to look, in the middle of it.
+pub(super) enum Kind { Mark, Words, Picture, Field, /// Several at once: the box around them.
+    Group, /// Not on the page yet: how it is going to look, in the middle of it.
     New }
 
 /// A piece of a page's picture, or something drawn like one, and the part of the page it covers.
@@ -99,6 +100,8 @@ pub(super) fn take_off(doc: &dyn quiet_pdf::Reader, t: &Taking, size: (f32, f32)
 }
 
 impl Lifted {
+    /// Itself, where it is.
+    pub fn piece(&self) -> Piece { Piece { at: self.moved(&self.own.at, &self.now), im: self.own.im.clone() } }
     /// Where what was at `base` goes with it at `to`.
     fn moved(&self, r: &Rect, to: &Rect) -> Rect {
         let (sx, sy) = (to.width() / self.base.width().max(0.1), to.height() / self.base.height().max(0.1));
@@ -321,6 +324,7 @@ impl PdfView {
         let mut want: Vec<(usize, Kind, Rect, Edit)> = vec![];
         if self.content.on {
             if self.content.crop.is_some() || self.content.typing.is_some() || self.content.tool.is_some() { return None }
+            if let Some((page, r, off)) = self.several_off() { want.push((page, Kind::Group, r, off)) }
             for p in self.content_near() {
                 let Some(c) = self.contents_fresh(p.page) else { continue };
                 want.extend(match p.what {
@@ -329,6 +333,7 @@ impl PdfView {
                 });
             }
         } else if let Some((id, page, r)) = self.field_picked() { want.push((page, Kind::Field, r, Edit::DeleteField { name: id.0, at: id.1 })) }
+        else if self.several().is_some() { if let Some((page, r, off)) = self.several_off() { want.push((page, Kind::Group, r, off)) } }
         else if let Some(m) = self.edit.picked.and_then(|at: At| self.mark(at)).filter(|m| moves(m) && self.edit.words.is_none()) { want.push((m.page, Kind::Mark, m.rect, Edit::Remove(vec![(m.page, m.index)]))) }
         want.into_iter().find_map(|(page, kind, rect, remove)| {
             let s = self.sheets.all.get(page)?;

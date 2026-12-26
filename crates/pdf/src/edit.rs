@@ -954,4 +954,4 @@ fn today() -> (i64, u32, u32) {
     (n(2, 6) as i64, n(6, 8), n(8, 10))
 }
 fn now() -> String { cos::pdf_date(unix().as_secs() as i64) }
-fn seed() -> u64 { unix().as_nanos() as u64 }
+pub(crate) fn seed() -> u64 { unix().as_nanos() as u64 }

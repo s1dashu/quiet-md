@@ -552,10 +552,9 @@ fn the_page_s_own_words_and_pictures_are_changed(cx: &mut TestAppContext) {
     let r = held(&p).words[0].rect;
     let at = |r: quiet_pdf::Rect| ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.);
     let press = |cx: &mut VisualTestContext, q: (f32, f32), n: usize| { let q = spot(&v, cx, 0, q.0, q.1); cx.simulate_event(MouseDownEvent { position: q, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: n, first_mouse: false }); cx.simulate_event(MouseUpEvent { position: q, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: n }); draw(cx) };
-    // picked with a click, typed in with two
+    // a click types in it
     press(&mut cx, at(r), 1);
-    cx.update(|_, cx| assert!(v.read(cx).paragraph().is_some()));
-    press(&mut cx, at(r), 2);
+    draw(&mut cx);
     cx.update(|_, cx| assert!(v.read(cx).content.typing.is_some()));
     cx.simulate_keystrokes("cmd-a");
     cx.simulate_input("Quite other words");
@@ -710,4 +709,121 @@ fn when_it_was_said() {
     assert_ne!(tools::when("D:20200229083000Z"), tools::when("D:20200301083000Z"));
     assert_eq!(tools::when("D:20200229083000Z"), Some(crate::ui::format_visit(1_582_965_000)));
     assert_eq!(tools::when("yesterday"), None);
+}
+
+/// Copied, cut, put down again, made twice and moved together: by keys, by the menu, several at once.
+#[gpui::test]
+fn what_is_picked_is_copied_and_several_go_together(cx: &mut TestAppContext) {
+    let was = book(&pages(3));
+    let (_d, p) = Dir::with(&was);
+    let (_e, v, mut cx) = open(cx, &p, 1200.);
+    let held = |p: &Path| { use quiet_pdf::Reader as _; quiet_pdf::worker::Local::open(std::fs::read(p).unwrap(), None, quiet_pdf::Options::default()).unwrap().contents(0).unwrap() };
+    let click = |cx: &mut VisualTestContext, x: f32, y: f32, m: Modifiers| { let q = spot(&v, cx, 0, x, y); cx.simulate_click(q, m); draw(cx) };
+    // ---- annotations: two boxes
+    for x in [300., 420.] {
+        take(&v, &mut cx, Tool::Box(Outline::Rectangle));
+        let (a, b) = (spot(&v, &mut cx, 0, x, 300.), spot(&v, &mut cx, 0, x + 60., 350.));
+        drag(&mut cx, &[a, b]);
+        draw(&mut cx);
+    }
+    // one copied and put down again: beside itself, picked
+    cx.simulate_keystrokes("cmd-c");
+    draw(&mut cx);
+    cx.simulate_keystrokes("cmd-v");
+    draw(&mut cx);
+    let m = on_disk(&p);
+    assert_eq!(m.len(), 3);
+    assert!((m[2].rect.x0 - m[1].rect.x0 - 18.).abs() < 0.6 && (m[2].rect.y0 - m[1].rect.y0 - 18.).abs() < 0.6, "{:?} {:?}", m[1].rect, m[2].rect);
+    assert_eq!(picked(&v, &mut cx), Some((0, m[2].index)));
+    // made twice, and cut: the clipboard's is put where it was
+    cx.simulate_keystrokes("cmd-d");
+    draw(&mut cx);
+    assert_eq!(on_disk(&p).len(), 4);
+    let last = on_disk(&p)[3].rect;
+    cx.simulate_keystrokes("cmd-x");
+    draw(&mut cx);
+    assert_eq!(on_disk(&p).len(), 3);
+    cx.simulate_keystrokes("cmd-v");
+    draw(&mut cx);
+    assert!((on_disk(&p)[3].rect.x0 - last.x0).abs() < 0.6, "{last:?}");
+    // all of them, moved in one step and taken back in one
+    cx.dispatch_action(super::k::SelectAll);
+    cx.update(|_, cx| assert_eq!(v.read(cx).marks_picked().len(), 4));
+    let (before, undo) = (on_disk(&p), cx.update(|_, cx| v.read(cx).edit.undo));
+    let (a, b) = (spot(&v, &mut cx, 0, 330., 300.), spot(&v, &mut cx, 0, 350., 420.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    let after = on_disk(&p);
+    assert!(before.iter().zip(&after).all(|(a, b)| (b.rect.y0 - a.rect.y0 - 120.).abs() < 0.6 && (b.rect.x0 - a.rect.x0 - 20.).abs() < 0.6), "{after:?}");
+    cx.update(|_, cx| { assert_eq!(v.read(cx).edit.undo, undo + 1); assert_eq!(v.read(cx).marks_picked().len(), 4) });
+    cx.dispatch_action(super::k::Undo);
+    draw(&mut cx);
+    assert!((on_disk(&p)[0].rect.y0 - before[0].rect.y0).abs() < 0.1);
+    // one of them clicked is picked alone; ⇧ adds one; a box around picks what it meets
+    click(&mut cx, 330., 300., Modifiers::default());
+    cx.update(|_, cx| assert_eq!(v.read(cx).marks_picked().len(), 1));
+    click(&mut cx, 450., 300., Modifiers::shift());
+    cx.update(|_, cx| assert_eq!(v.read(cx).marks_picked().len(), 2));
+    click(&mut cx, 450., 300., Modifiers::shift());
+    cx.update(|_, cx| assert_eq!(v.read(cx).marks_picked().len(), 1));
+    let (a, b) = (spot(&v, &mut cx, 0, 280., 280.), spot(&v, &mut cx, 0, 380., 370.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    cx.update(|_, cx| assert_eq!(v.read(cx).marks_picked().len(), 1));
+    // the right button picks what is under it, with a menu about it
+    let q = spot(&v, &mut cx, 0, 450., 300.);
+    cx.simulate_mouse_down(q, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(q, MouseButton::Right, Modifiers::default());
+    draw(&mut cx);
+    cx.update(|_, cx| { let v = v.read(cx); assert!(v.menu.is_some()); assert!((v.mark(v.edit.picked.unwrap()).unwrap().rect.x0 - 420.).abs() < 2.) });
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    cx.update(|_, cx| { let v = v.read(cx); assert!(v.menu.is_none() && v.edit.picked.is_some()) });
+    // all gone at once
+    click(&mut cx, 330., 300., Modifiers::default());
+    cx.dispatch_action(super::k::SelectAll);
+    cx.simulate_keystrokes("backspace");
+    draw(&mut cx);
+    assert!(on_disk(&p).is_empty());
+
+    // ---- the page's own: words, and a picture from the clipboard
+    v.update(&mut cx, |v, cx| v.edit_content(true, cx));
+    draw(&mut cx);
+    let words = held(&p).words.len();
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    cx.write_to_clipboard(gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::Image(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner()))] });
+    cx.simulate_keystrokes("cmd-v");
+    draw(&mut cx);
+    assert_eq!(held(&p).images.len(), 1);
+    cx.update(|_, cx| assert!(v.read(cx).picture().is_some()));
+    // all of the page's, copied and put down: every one of them twice
+    cx.dispatch_action(super::k::SelectAll);
+    cx.update(|_, cx| assert_eq!(v.read(cx).content_picked().len(), words + 1));
+    cx.simulate_keystrokes("cmd-c");
+    draw(&mut cx);
+    let said = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+    assert!(said.contains("Page 1 begins here"), "{said}");
+    cx.simulate_keystrokes("cmd-v");
+    draw(&mut cx);
+    assert_eq!(held(&p).images.len(), 2);
+    cx.update(|_, cx| assert_eq!(v.read(cx).content_picked().len(), words + 1));
+    // those just put down, nudged twice, then gone: the first ones are as they were
+    let first = held(&p);
+    for _ in 0..2 { cx.simulate_keystrokes("down"); }
+    draw(&mut cx);
+    cx.update(|_, cx| assert_eq!(v.read(cx).content_picked().len(), words + 1));
+    cx.simulate_keystrokes("backspace");
+    draw(&mut cx);
+    let now = held(&p);
+    assert_eq!(now.images.len(), 1);
+    assert!((now.images[0].rect.x0 - first.images[0].rect.x0).abs() < 0.1 && (now.images[0].rect.y0 - first.images[0].rect.y0).abs() < 0.1);
+    // words from elsewhere
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("From elsewhere".into()));
+    cx.simulate_keystrokes("cmd-v");
+    draw(&mut cx);
+    assert!(held(&p).words.iter().any(|w| w.text.contains("From elsewhere")), "{:?}", held(&p).words.iter().map(|w| &w.text).collect::<Vec<_>>());
+    // back to the very bytes it was
+    for _ in 0..30 { cx.dispatch_action(super::k::Undo); draw(&mut cx) }
+    assert!(std::fs::read(&p).unwrap() == was);
 }

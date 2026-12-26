@@ -145,7 +145,7 @@ fn lay(dst: &mut Document, page: usize, g: &Geometry, src: &From, things: Option
             }
             for (st, run) in letters_of(s, para)? { o.extend(alone(st, go * st.ctm, run)) }
             names.rename(dst, src.doc, &s.resources, para.sheet + 1, &mut o);
-            ops.extend(o);
+            ops.extend(sheet::apart(sheet::another(), o));
         }
     }
 

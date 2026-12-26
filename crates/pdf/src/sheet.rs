@@ -65,6 +65,27 @@ pub(crate) struct Glyph {
     pub raw: Raw,
     /// The same glyph drawn again in the same place (a poor man's bold).
     pub twins: Vec<usize>,
+    /// Which of the paragraphs put here by themselves it is of (`apart`); 0: none.
+    pub own: i64,
+}
+
+/// The marked content around words moved, pasted or added by hand: a paragraph of their own, whatever
+/// they stand next to or over.
+const APART: &[u8] = b"QuietWords";
+/// `ops` in it; 0: as they are.
+pub(crate) fn apart(own: i64, ops: Vec<Op>) -> Vec<Op> {
+    if own == 0 || ops.is_empty() { return ops }
+    let mut d = Dict::new();
+    d.set(b"N".to_vec(), Object::Int(own));
+    let mut v = vec![Op::new("BDC", vec![Object::Name(APART.to_vec()), Object::Dict(d)])];
+    v.extend(ops);
+    v.push(Op::new("EMC", vec![]));
+    v
+}
+/// A number no other paragraph has.
+pub(crate) fn another() -> i64 {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    ((crate::edit::seed() / 1000).wrapping_add(N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) % 0x7fff_fff0) as i64 + 1
 }
 
 /// Which stream: the page's own, or the form reached by drawing these names one inside another.
@@ -153,7 +174,8 @@ impl Reading<'_> {
         let (mut st, mut stack) = (start, Vec::<State>::new());
         let (mut tlm, mut along) = (Affine::IDENTITY, 0.);
         let mut marked: Vec<usize> = vec![];
-        let mut seen: HashMap<(String, i64, i64), usize> = HashMap::new();
+        let mut own = 0;
+        let mut seen: HashMap<(String, i64, i64, i64), usize> = HashMap::new();
         let (mut shape, mut cut): (Option<kurbo::Rect>, bool) = (None, false);
         let mut path_from: Option<usize> = None;
         let mut look: Rc<Vec<Op>> = Rc::default();
@@ -183,8 +205,10 @@ impl Reading<'_> {
                 b"Td" | b"TD" => { if op.is("TD") { st.tl = -n(1) } tlm *= Affine::translate((n(0), n(1))); along = 0. }
                 b"Tm" => if let Some(m) = op.nums::<6>() { tlm = aff(m); along = 0. },
                 b"T*" => { tlm *= Affine::translate((0., -st.tl)); along = 0. }
-                b"BMC" | b"BDC" => marked.push(i),
-                b"EMC" => { marked.pop(); }
+                b"BMC" | b"BDC" | b"EMC" => {
+                    if op.is("EMC") { marked.pop(); } else { marked.push(i) }
+                    own = marked.iter().rev().filter(|m| ops[**m].name(0) == Some(APART)).find_map(|m| match ops[*m].operands.get(1) { Some(Object::Dict(d)) => d.get(b"N").and_then(|n| n.as_f64()).map(|n| n as i64), _ => None }).unwrap_or(0);
+                }
                 b"re" => if let Some([x, y, w, h]) = op.nums::<4>() { let r = st.ctm.transform_rect_bbox(kurbo::Rect::new(x, y, x + w, y + h).abs()); shape = Some(shape.map_or(r, |s| s.union(r))) },
                 b"m" | b"l" | b"c" | b"v" | b"y" => { let k = op.operands.len(); if k >= 2 { let p = st.ctm * Point::new(n(k - 2), n(k - 1)); shape = Some(shape.map_or(kurbo::Rect::from_points(p, p), |s| s.union_pt(p))) } }
                 b"W" | b"W*" => cut = true,
@@ -226,9 +250,9 @@ impl Reading<'_> {
                             // Where it is on a grid of a twentieth of its em.
                             let cell = (raw.em * 0.05).max(1e-6);
                             let (cx, cy) = ((raw.origin.x / cell).round() as i64, (raw.origin.y / cell).round() as i64);
-                            let first = (-1..=1).flat_map(|x| (-1..=1).map(move |y| (x, y))).find_map(|(x, y)| seen.get(&(raw.text.clone(), cx + x, cy + y)).copied());
-                            match first { Some(k) if !raw.text.trim().is_empty() => s.glyphs[k].twins.push(id), _ => { seen.insert((raw.text.clone(), cx, cy), id); } }
-                            s.glyphs.push(Glyph { op: i, code: bytes[at..at + len].to_vec(), tm, advance, raw, twins: vec![] });
+                            let first = (-1..=1).flat_map(|x| (-1..=1).map(move |y| (x, y))).find_map(|(x, y)| seen.get(&(raw.text.clone(), cx + x, cy + y, own)).copied());
+                            match first { Some(k) if !raw.text.trim().is_empty() => s.glyphs[k].twins.push(id), _ => { seen.insert((raw.text.clone(), cx, cy, own), id); } }
+                            s.glyphs.push(Glyph { op: i, code: bytes[at..at + len].to_vec(), tm, advance, raw, twins: vec![], own });
                             items.push(Item::Glyph(id));
                             (along, at) = (along + advance, at + len);
                         }
@@ -326,6 +350,8 @@ pub(crate) struct Para {
     pub left: f64, pub right: f64, pub room: f64,
     pub lead: f64, pub em: f64,
     pub rect: kurbo::Rect,
+    /// `Glyph::own`.
+    pub own: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -343,7 +369,7 @@ impl Para {
 }
 
 /// A line's glyphs as words.
-struct Piece { sheet: usize, items: Vec<(String, Option<usize>)>, tail: Vec<usize>, y: f64, x0: f64, x1: f64, em: f64, bbox: kurbo::Rect, band: usize, bold: bool }
+struct Piece { sheet: usize, items: Vec<(String, Option<usize>)>, tail: Vec<usize>, y: f64, x0: f64, x1: f64, em: f64, bbox: kurbo::Rect, band: usize, bold: bool, own: i64 }
 
 fn bullet(items: &[(String, Option<usize>)]) -> bool {
     let head: String = items.iter().take(8).map(|i| i.0.as_str()).collect();
@@ -375,6 +401,9 @@ pub(crate) fn paragraphs(sheets: &[Sheet], g: &Geometry) -> Vec<Para> {
             !twins.contains(i) && st.tr < 3 && !g.raw.vertical && g.raw.dir.x > 0.999 && g.raw.em > 0.5 && g.raw.em < 2000. 
                 && st.clips.iter().all(|(_, r)| r.inflate(1., 1.).contains(c))
         }).collect();
+        let owns: std::collections::BTreeSet<i64> = seen.iter().map(|i| s.glyphs[*i].own).collect();
+        for own in owns {
+        let seen: Vec<usize> = seen.iter().copied().filter(|i| s.glyphs[*i].own == own).collect();
         let raws: Vec<Raw> = seen.iter().map(|i| s.glyphs[*i].raw.clone()).collect();
         for l in lines(&raws) {
             let ink = |k: &usize| !raws[*k].text.trim().is_empty();
@@ -401,21 +430,22 @@ pub(crate) fn paragraphs(sheets: &[Sheet], g: &Geometry) -> Vec<Para> {
             let bbox = inked.iter().skip(1).fold(inked[0].bbox(), |b, r| b.union(r.bbox()));
             let last = inked[inked.len() - 1];
             let heavy = l.glyphs[a..=b].iter().filter(|k| { let gl = &s.glyphs[seen[**k]]; s.shows[&gl.op].state.font.as_ref().is_some_and(|f| f.bold) }).count() * 2 > inked.len();
-            all.push(Piece { sheet: n, items, tail, y: ys.get(ys.len() / 2).copied().unwrap_or(inked[0].origin.y), x0: inked[0].origin.x, x1: last.origin.x + last.advance, em: l.em, bbox, band: n * 100_000 + l.band, bold: heavy });
+            all.push(Piece { sheet: n, items, tail, y: ys.get(ys.len() / 2).copied().unwrap_or(inked[0].origin.y), x0: inked[0].origin.x, x1: last.origin.x + last.advance, em: l.em, bbox, band: n * 100_000 + l.band, bold: heavy, own });
+        }
         }
     }
     all.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x0.total_cmp(&b.x0)));
 
     // Blocks: lines one under another at the same distance, in the same size and weight.
     // How far below each its next line is: one nearer to that than to the one above begins a block.
-    let below: Vec<f64> = all.iter().enumerate().map(|(i, p)| all[i + 1..].iter().take(200).filter(|q| q.sheet == p.sheet && q.band != p.band && q.y > p.y + p.em * 0.7 && (q.em - p.em).abs() < p.em * 0.12 && q.x0 < p.x1 && q.x1 > p.x0).map(|q| q.y - p.y).next().unwrap_or(f64::MAX)).collect();
+    let below: Vec<f64> = all.iter().enumerate().map(|(i, p)| all[i + 1..].iter().take(200).filter(|q| q.sheet == p.sheet && q.own == p.own && q.band != p.band && q.y > p.y + p.em * 0.7 && (q.em - p.em).abs() < p.em * 0.12 && q.x0 < p.x1 && q.x1 > p.x0).map(|q| q.y - p.y).next().unwrap_or(f64::MAX)).collect();
     let mut blocks: Vec<Vec<usize>> = vec![];
     for (i, p) in all.iter().enumerate() {
         let fits = |b: &Vec<usize>| -> Option<f64> {
             let last = &all[*b.last()?];
             let d = p.y - last.y;
             let em = p.em.max(last.em);
-            if last.sheet != p.sheet || last.band == p.band || p.bold != last.bold || p.em.min(last.em) < em * 0.88 || d < em * 0.7 || d > em * 2.3 { return None }
+            if last.sheet != p.sheet || last.own != p.own || last.band == p.band || p.bold != last.bold || p.em.min(last.em) < em * 0.88 || d < em * 0.7 || d > em * 2.3 { return None }
             if b.len() == 1 && below[i] < d - em * 0.15 { return None }
             if b.len() > 1 { let l = last.y - all[b[b.len() - 2]].y; if (d - l).abs() > em * 0.2 { return None } }
             let (l, r) = b.iter().fold((f64::MAX, f64::MIN), |(l, r), k| (l.min(all[*k].x0), r.max(all[*k].x1)));
@@ -489,7 +519,7 @@ fn compound(all: &[Piece], a: &[(String, Option<usize>)], b: &[(String, Option<u
 fn out_push(out: &mut Vec<Para>, all: &[Piece], part: &[usize], (l, r): (f64, f64), centred: bool, g: &Geometry) {
     let Some(first) = part.first().map(|k| &all[*k]) else { return };
     let em = first.em;
-    let mut p = Para { sheet: first.sheet, rows: vec![], cells: vec![], align: Align::Left, left: 0., right: 0., room: 0., lead: 0., em, rect: first.bbox };
+    let mut p = Para { sheet: first.sheet, rows: vec![], cells: vec![], align: Align::Left, left: 0., right: 0., room: 0., lead: 0., em, rect: first.bbox, own: first.own };
     for (n, k) in part.iter().enumerate() {
         let piece = &all[*k];
         let (mut items, mut tail) = (piece.items.clone(), piece.tail.clone());

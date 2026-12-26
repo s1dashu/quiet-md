@@ -732,3 +732,29 @@ fn things_are_copied_and_put_down() {
     while c.step(true).unwrap().is_some() {}
     assert_eq!(saved(&c), original);
 }
+
+/// Moved or pasted onto other words, a paragraph stays one of its own.
+#[test]
+fn words_put_over_others_stay_themselves() {
+    use quiet_pdf::clip::Thing;
+    let c = open(hello(false));
+    let texts = |c: &Client| { let mut t: Vec<String> = c.contents(0).unwrap().words.into_iter().map(|w| w.text).collect(); t.sort(); t };
+    let was = texts(&c);
+    let w = c.contents(0).unwrap().words[0].clone();
+    let clip = c.copy(0, &[Thing::Words { at: 0, was: w.text.clone() }]).unwrap();
+    // nearly on itself, exactly on itself, and right under itself
+    for by in [(18., 18.), (0., 0.), (3., w.rect.height() * 1.1)] { c.edit(&Edit::Paste { page: 0, by }, &clip).unwrap() ; }
+    let mut want = was.clone();
+    want.extend([w.text.clone(), w.text.clone(), w.text.clone()]);
+    want.sort();
+    assert_eq!(texts(&open(saved(&c))), want);
+    // one moved over the first, typed in there, and moved away
+    let find = |c: &Client, x: f32, y: f32| c.contents(0).unwrap().words.iter().enumerate().filter(|p| p.1.text == w.text).min_by(|a, b| ((a.1.rect.x0 - x).abs() + (a.1.rect.y0 - y).abs()).total_cmp(&((b.1.rect.x0 - x).abs() + (b.1.rect.y0 - y).abs()))).map(|p| (p.0, p.1.rect)).unwrap();
+    let (at, r0) = find(&c, w.rect.x0 + 18., w.rect.y0 + 18.);
+    let to = r(w.rect.x0 + 4., w.rect.y0 + 5., w.rect.x0 + 4. + r0.width(), w.rect.y0 + 5. + r0.height());
+    c.edit(&Edit::Reword { page: 0, at, was: w.text.clone(), text: w.text.clone(), set: Type::default(), to: Some(to) }, &[]).unwrap();
+    assert_eq!(texts(&c), want);
+    let (at, _) = find(&c, to.x0, to.y0);
+    c.edit(&Edit::Reword { page: 0, at, was: w.text.clone(), text: format!("{} more", w.text), set: Type::default(), to: None }, &[]).unwrap();
+    assert_eq!(texts(&c).iter().filter(|t| **t == format!("{} more", w.text)).count(), 1, "{:?}", texts(&c));
+}
