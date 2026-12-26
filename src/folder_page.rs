@@ -438,6 +438,12 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
         }
         // a 数据库: its grid as it shows, cut at the tallest card
         BlockKind::DataTable(_) => return node.children(th.grids.get(&b.id).map(|g| g.element(s, GRID_ROOM))).into_any_element(),
+        // a 电子表格: its static preview, as the page shows it (no live SheetState in a card)
+        BlockKind::Sheet(sh) => {
+            let data = std::rc::Rc::new(leaf_sheet::SheetPreviewData::new(crate::editor::sheet::sheet_data(sh)));
+            return node.h(px(crate::editor::sheet::SHEET_PREVIEW_H * s)).rounded(px(8. * s)).border(px(s)).border_color(Theme::line_border()).bg(Theme::bg_body()).overflow_hidden()
+                .child(leaf_sheet::SheetPreview::new(&data)).into_any_element();
+        }
         BlockKind::Raw { tag, .. } => return node.p(px(8. * s)).rounded(px(8. * s)).bg(Theme::bg_overlay()).text_color(Theme::text_caption()).child(crate::localized_format!("<{tag}> 已保留的内容", "<{tag}> Preserved content")).into_any_element(),
         _ => {}
     }

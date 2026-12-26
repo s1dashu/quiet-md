@@ -119,7 +119,7 @@ impl Order {
     }
 }
 
-/// 按类型: folders, documents, Markdown, 画板, then 数据表. Names order equals kinds.
+/// 按类型: folders, documents, Markdown, 画板, 数据表, then 电子表格. Names order equals kinds.
 pub(crate) fn kind_class(e: &Entry) -> u8 {
     use crate::doc_kind::DocKind;
     match e.meta.kind {
@@ -127,6 +127,7 @@ pub(crate) fn kind_class(e: &Entry) -> u8 {
         DocKind::Doc => if e.meta.markdown { 2 } else { 1 },
         DocKind::Board => 3,
         DocKind::Table => 4,
+        DocKind::Sheet => 5,
     }
 }
 

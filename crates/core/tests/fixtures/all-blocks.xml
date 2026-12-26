@@ -138,6 +138,7 @@
 <figure view-type="Card"><cite type="doc" href="../工作/周报.xml" file-type="docx">周报</cite></figure>
 <figure view-type="Preview" height="480" align="center"><cite type="doc" href="画板/流程.excalidraw" file-type="docx">流程</cite></figure>
 <sheet token="shtabc"/>
+<sheet type="leaf">{"cols":26,"rows":50,"header":true,"widths":[[0,140.0]],"cells":[{"col":0,"row":0,"input":"Item"},{"col":0,"row":1,"input":"Apples"},{"col":1,"row":0,"input":"Qty"},{"col":1,"row":1,"input":"3"},{"col":1,"row":2,"input":"=B2+2"}]}</sheet>
 <bookmark href="https://example.com" title="书签"/>
 <p>评论 <span comment-ids="ctext00000001">被评论的<b>文字</b></span><span comment-ids="ctext00000001 ctext00000002"><span text-color="red">重叠</span></span> 之后</p>
 <p>结尾</p>

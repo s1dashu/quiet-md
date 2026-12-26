@@ -878,6 +878,9 @@ pub enum BlockKind {
     /// 数据表 (`<datatable src=…/>`): a view onto a `.sqlite` file; the data
     /// lives in the file, the page only says which one.
     DataTable(crate::table_model::TableRef),
+    /// 电子表格 (`<sheet type="leaf">`): an inline leaf-sheet spreadsheet, its
+    /// cells stored in the document itself.
+    Sheet(SheetBlock),
     /// Any element we don't model; kept verbatim for round-tripping.
     Raw { tag: String, xml: String },
 }
@@ -943,6 +946,38 @@ impl BlockKind {
             BlockKind::Text | BlockKind::Heading { .. } | BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } | BlockKind::Quote
         )
     }
+}
+
+/// An inline leaf-sheet spreadsheet stored in a document block.
+///
+/// This is the document-side snapshot (fdl_core stays free of the UI crate):
+/// `src/editor/sheet.rs` converts it to and from `leaf_sheet::SheetData`.
+/// `style` holds a serialized `leaf_sheet::Style`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SheetBlock {
+    #[serde(default)]
+    pub cols: u32,
+    #[serde(default)]
+    pub rows: u32,
+    #[serde(default)]
+    pub header: bool,
+    #[serde(default)]
+    pub widths: Vec<(u32, f32)>,
+    #[serde(default)]
+    pub cells: Vec<SheetCell>,
+}
+
+/// One non-empty cell of a [`SheetBlock`].
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SheetCell {
+    pub col: u32,
+    pub row: u32,
+    #[serde(default)]
+    pub input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// The countdown add-on's record: `{duration, startTime, isNotify, color,

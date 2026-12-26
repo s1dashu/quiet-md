@@ -220,7 +220,7 @@ pub fn keepable(blocks: Vec<Block>) -> Vec<Block> {
                 continue;
             }
             BlockKind::Html(HtmlBlock { source, .. }) => { b.text = RichText::plain(source.as_ref()); b.kind = BlockKind::code("HTML"); }
-            BlockKind::File(_) | BlockKind::Board(_) | BlockKind::DataTable(_) | BlockKind::Countdown(_) | BlockKind::SubPageList | BlockKind::Raw { .. } => continue,
+            BlockKind::File(_) | BlockKind::Board(_) | BlockKind::DataTable(_) | BlockKind::Sheet(_) | BlockKind::Countdown(_) | BlockKind::SubPageList | BlockKind::Raw { .. } => continue,
             BlockKind::Table(t) => for c in t.rows.iter_mut().flatten() { c.blocks = keepable(std::mem::take(&mut c.blocks)); },
             _ => {}
         }
@@ -516,7 +516,7 @@ impl Writer<'_> {
                 let fence = "`".repeat(source.lines().map(|l| l.trim_start().chars().take_while(|c| *c == '`').count() + 1).max().unwrap_or(0).max(3));
                 format!("{fence}html\n{source}\n{fence}")
             }
-            BlockKind::Countdown(_) => String::new(),
+            BlockKind::Countdown(_) | BlockKind::Sheet(_) => String::new(),
             // A 画板 with 所有内容: its SVG, linking to its `.excalidraw`;
             // otherwise its words.
             BlockKind::Board(bd) => match self.opts.assets.filter(|_| !self.opts.in_place) {
@@ -2520,6 +2520,7 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
             BlockKind::Embed { view: FileView::Card, .. } | BlockKind::Embed { height: Some(_), .. } => add(Loss::Embeds),
             BlockKind::Board(_) => add(Loss::Board),
             BlockKind::DataTable(_) => add(Loss::DataTable),
+            BlockKind::Sheet(_) => add(Loss::Unknown),
             BlockKind::Countdown(_) => add(Loss::Countdown),
             BlockKind::SubPageList => add(Loss::SubPages),
             BlockKind::Html(_) | BlockKind::Raw { .. } => add(Loss::Unknown),

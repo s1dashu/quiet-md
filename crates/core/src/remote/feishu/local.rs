@@ -224,7 +224,7 @@ pub fn loss_text(l: super::lens::Loss) -> &'static str {
         Align => "justified alignment", Links => "links to headings, files or pages here", Footnotes => "footnotes", DocLinks => "@mentions of pages not on Feishu",
         Objects => "inline objects Feishu lacks", Moved => "blocks Feishu can't nest (moved after)", CalloutEmoji => "callout emoji", CalloutType => "callout types",
         NestedGrid => "columns inside columns", WideGrid => "more than 10 columns", CodeLanguage => "code languages Feishu lacks", TableCaption => "table captions",
-        ExternalImage => "images from web addresses", Board => "boards (as a picture)", DataTable => "data tables (as a snapshot)", Countdown => "countdowns", SubPages => "sub-page lists",
+        ExternalImage => "images from web addresses", Board => "boards (as a picture)", DataTable => "data tables (as a snapshot)", Sheet => "spreadsheets (as text)", Countdown => "countdowns", SubPages => "sub-page lists",
     }
 }
 

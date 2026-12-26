@@ -185,7 +185,7 @@ impl Workspace {
         if !self.doc_menu { return vec![]; }
         let Some(id) = self.current.clone() else { return vec![] };
         let entry = self.entries.iter().find(|e| e.id == id);
-        let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
+        let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file || e.sheet_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
         let shown = Shown {
             title: entry.map(|e| crate::l10n::display_title(&e.title).to_string()).unwrap_or_default().into(),
             pinned: entry.is_some_and(|e| e.meta.pinned),

@@ -960,8 +960,7 @@ impl R<'_> {
                         let zone = div().id(("tcol-ins", key(1, k))).absolute().left(px(l)).top(px(t)).w(px(w)).h(px(h)).cursor_control()
                             .when(hovered, |d| d.child(plus(w / 2., 9., key(1, k))));
                         seg = seg.child(
-                            zone.tip_above(crate::l10n::text("插入列"), None)
-                                .on_hover(cx.listener(set_insert(true, k)))
+                            zone.tip_above_with(crate::l10n::text("插入列"), None, cx.listener(set_insert(true, k)))
                                 .on_mouse_down(MouseButton::Left, cx.listener(do_insert(true, k))),
                         );
                     }
@@ -1010,8 +1009,7 @@ impl R<'_> {
                         place(zone.left(px(-15.5)).w(px(19.)), -8., 15., below)
                     };
                     seg = seg.child(
-                        zone.tip_above(crate::l10n::text("插入行"), None)
-                            .on_hover(cx.listener(set_insert(false, k)))
+                        zone.tip_above_with(crate::l10n::text("插入行"), None, cx.listener(set_insert(false, k)))
                             .on_mouse_down(MouseButton::Left, cx.listener(do_insert(false, k))),
                     );
                     if hovered {
@@ -1226,6 +1224,18 @@ mod tests {
         // a mouse that scrolls sideways itself (or a platform that turned it) is left alone
         assert_eq!(lines(ev(ScrollDelta::Lines(point(-3., 0.)), true).scroll_delta()), Some((-3., 0.)));
         assert!(matches!(ev(ScrollDelta::Pixels(point(px(0.), px(-40.))), true).scroll_delta(), ScrollDelta::Pixels(p) if p.x == px(0.) && p.y == px(-40.)));
+    }
+
+    /// Drawing a table gives its insert zones a tooltip and a hover each, on one GPUI hover
+    /// listener (a second `.on_hover` panics in debug and test builds).
+    #[gpui::test]
+    fn a_table_draws_with_its_insert_zones_tooltips(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let doc = crate::docxml::parse("<title>t</title><table><tr><td><p>a</p></td><td><p>b</p></td></tr><tr><td><p>c</p></td><td><p>d</p></td></tr></table>").unwrap();
+        let (_editor, mut vcx) = crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| crate::editor::view::Editor::new(doc, 0, None, window, cx)));
+        vcx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(800.)));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| { window.refresh(); let a = window.draw(cx); a.clear(cx); });
     }
 
     #[test]

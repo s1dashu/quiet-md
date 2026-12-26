@@ -1,5 +1,5 @@
 //! What a library file holds, by its name: a document (DocxXML or Markdown; an HTML page and an
-//! Obsidian Base, read only), a 画板 or a 数据表. The one list the store, a folder's list and sync go by.
+//! Obsidian Base, read only), a 画板, a 数据表 or a 电子表格. The one list the store, a folder's list and sync go by.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,8 @@ pub enum DocKind {
     /// 数据表: a `.sqlite` file (`table::sqlite`). Read and written by the
     /// table itself; the store only knows it as a page holding one 数据表 block.
     Table,
+    /// 电子表格: a `.sheet` file (`sheet`), one `SheetBlock` as JSON.
+    Sheet,
 }
 
 impl DocKind {
@@ -27,6 +29,7 @@ impl DocKind {
             DocKind::Doc => if markdown { "md" } else { "xml" },
             DocKind::Board => "excalidraw",
             DocKind::Table => "sqlite",
+            DocKind::Sheet => "sheet",
         }
     }
 
@@ -42,7 +45,7 @@ pub fn read_only_name(name: &str) -> bool {
 }
 
 /// The files a folder lists, by extension in any case: their kind, and whether Markdown.
-pub const LIBRARY_FILES: [(&str, DocKind, bool); 10] = [
+pub const LIBRARY_FILES: [(&str, DocKind, bool); 11] = [
     ("xml", DocKind::Doc, false),
     ("md", DocKind::Doc, true), ("markdown", DocKind::Doc, true), ("mdown", DocKind::Doc, true),
     // MDX (Mintlify, Docusaurus, Nextra docs): Markdown whose JSX and `import` lines are kept as they are.
@@ -53,6 +56,7 @@ pub const LIBRARY_FILES: [(&str, DocKind, bool); 10] = [
     ("base", DocKind::Doc, false),
     ("excalidraw", DocKind::Board, false),
     ("sqlite", DocKind::Table, false),
+    ("sheet", DocKind::Sheet, false),
 ];
 
 /// A file's kind and whether it is Markdown, by its name (`DocKind::of_name`).

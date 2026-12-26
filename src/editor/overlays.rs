@@ -134,6 +134,7 @@ pub fn kind_icon(k: &BlockKind) -> &'static str {
         BlockKind::Countdown(_) => "timer",
         BlockKind::Board(_) => "board",
         BlockKind::DataTable(_) => "doc-table",
+        BlockKind::Sheet(_) => "table",
         BlockKind::File(_) => "paperclip",
         BlockKind::Embed { .. } => "file-text",
     }
@@ -146,7 +147,7 @@ pub fn kind_color(k: &BlockKind) -> Hsla {
         BlockKind::Code { .. } | BlockKind::Html(_) => menus::GREEN,
         BlockKind::Divider | BlockKind::Callout { .. } => menus::ORANGE,
         BlockKind::Image { .. } => menus::YELLOW,
-        BlockKind::Table(_) | BlockKind::DataTable(_) => menus::TEAL,
+        BlockKind::Table(_) | BlockKind::DataTable(_) | BlockKind::Sheet(_) => menus::TEAL,
         BlockKind::Raw { .. } => menus::NEUTRAL,
         BlockKind::Countdown(_) => menus::ORANGE,
         BlockKind::Board(_) => menus::GREEN,
@@ -2089,14 +2090,13 @@ impl Editor {
             bar = bar.child(sep()).child(
                 Button::ghost("ttb-del")
                     .sized(ButtonSize::Sm)
-                    .tip_above(label, None)
-                    .child(icon("bin", 16., if self.tables.danger { color::destructive() } else { color::foreground() }))
-                    .on_hover(cx.listener(|e, hovered: &bool, _, cx| {
+                    .tip_above_with(label, None, cx.listener(|e, hovered: &bool, _, cx| {
                         if e.tables.danger != *hovered {
                             e.tables.danger = *hovered;
                             cx.notify();
                         }
                     }))
+                    .child(icon("bin", 16., if self.tables.danger { color::destructive() } else { color::foreground() }))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|e, _, window, cx| {

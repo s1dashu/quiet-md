@@ -299,6 +299,7 @@ pub(super) fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, Stri
         BlockKind::Html(s) => (s.source.len(), &s.name, s.view).hash(h),
         BlockKind::Board(bd) => bd.height.to_bits().hash(h),
         BlockKind::DataTable(t) => (&t.src, t.height.to_bits()).hash(h),
+        BlockKind::Sheet(sh) => { sh.cells.iter().for_each(|c| { c.col.hash(h); c.row.hash(h); c.input.hash(h); }); }
         BlockKind::Table(t) => {
             t.col_widths.iter().for_each(|w| w.to_bits().hash(h));
             (t.header_rows, t.header_col, t.caption.as_ref().map(String::len), &t.nowrap).hash(h);
@@ -689,6 +690,7 @@ impl R<'_> {
             BlockKind::Html(source) => self.html_widget(b, source, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
+            BlockKind::Sheet(sh) => self.sheet_block(b, sh, env, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
             BlockKind::Embed { view, height } => self.embed_block(b, *view, *height, env, cx),
@@ -2558,7 +2560,10 @@ fn block_probe(b: &Block, ghost: bool) -> Option<AnyElement> {
 }
 
 impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement { crate::hotpatch::call(|| self.render_whole(window, cx)) }
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_sheet_open(window, cx);
+        crate::hotpatch::call(|| self.render_whole(window, cx))
+    }
 }
 
 impl Editor {
@@ -2576,6 +2581,9 @@ impl Editor {
         if self.board_open() {
             if self.focus.is_focused(window) && let Some(b) = self.board_view() { b.update(cx, |b, cx| b.focus(window, cx)); }
             return div().size_full().children(self.board_el()).into_any_element();
+        }
+        if self.sheet_open() {
+            return self.sheet_el(window, cx);
         }
         // The 自定义 picker goes with the colour panel it opened in.
         if self.custom_pick.is_some() && !matches!(self.menu, Some(Menu::Color | Menu::Block { sub: Some(super::view::BlockSub::Color), .. })) {
@@ -2790,6 +2798,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::Html(source) => self.html_widget(b, source, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
+            BlockKind::Sheet(sh) => self.sheet_block(b, sh, env, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
             BlockKind::Embed { view, height } => self.embed_block(b, *view, *height, env, cx),

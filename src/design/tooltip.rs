@@ -190,7 +190,16 @@ pub trait TipExt: Sized {
     fn tip_md(self, text: &str, keys: Option<&str>, md: Option<&str>) -> Self {
         self.tip_label(doc_tip(text, keys, md), TipSide::Above)
     }
-    fn tip_label(self, label: String, side: TipSide) -> Self;
+    /// Like [`tip_above`](Self::tip_above), and also runs `hover` on the element's single GPUI
+    /// hover listener (GPUI panics when `on_hover` is attached twice: a chained `.on_hover` would
+    /// otherwise collide with the tooltip's own).
+    fn tip_above_with(self, text: &str, keys: Option<&str>, hover: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
+        self.tip_label_with(doc_tip(text, keys, None), TipSide::Above, hover)
+    }
+    fn tip_label(self, label: String, side: TipSide) -> Self {
+        self.tip_label_with(label, side, |_, _, _| {})
+    }
+    fn tip_label_with(self, label: String, side: TipSide, hover: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self;
 }
 
 /// "名称" with its keys as key caps (`TIP_KEYS`), plus an optional "Markdown: …" line.
@@ -208,9 +217,9 @@ pub fn doc_tip(text: &str, keys: Option<&str>, md: Option<&str>) -> String {
 }
 
 impl TipExt for Stateful<Div> {
-    fn tip_label(self, label: String, side: TipSide) -> Self {
+    fn tip_label_with(self, label: String, side: TipSide, hover: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         let label = SharedString::from(label);
-        tip_with(self, side, move |_| Some(label.clone()))
+        tip_with_hover(self, side, move |_| Some(label.clone()), hover)
     }
 }
 
@@ -251,6 +260,17 @@ pub(crate) const CUT_TIP_LINES: usize = 12;
 
 /// A tooltip anchored on `el`, with the label `label` gives when it is about to show (none: no tooltip).
 pub(crate) fn tip_with(el: Stateful<Div>, side: TipSide, label: impl Fn(&mut Window) -> Option<SharedString> + 'static) -> Stateful<Div> {
+    tip_with_hover(el, side, label, |_, _, _| {})
+}
+
+/// `tip_with` sharing the element's one hover listener with `extra` (a second `.on_hover` on the
+/// same element trips GPUI's one-listener assertion in debug builds).
+pub(crate) fn tip_with_hover(
+    el: Stateful<Div>,
+    side: TipSide,
+    label: impl Fn(&mut Window) -> Option<SharedString> + 'static,
+    extra: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     // where the trigger was painted, and its life (dropped by GPUI after a frame without it)
     let at = Rc::new(Cell::new(None::<(Bounds<Pixels>, Weak<()>)>));
     let (record, press, hover) = (at.clone(), at.clone(), at.clone());
@@ -280,6 +300,7 @@ pub(crate) fn tip_with(el: Stateful<Div>, side: TipSide, label: impl Fn(&mut Win
             if shown_for(&life) { hide(window, cx); }
         })
         .on_hover(move |on, window, cx| {
+            extra(on, window, cx);
             let Some((b, life)) = hover.take_bounds() else { return };
             // hover listeners run in reverse paint order: the next trigger may have shown its own
             if !*on { if shown_for(&life) { hide(window, cx); } return }

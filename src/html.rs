@@ -461,6 +461,26 @@ impl Writer<'_> {
                     out.push_str("</table>");
                 }
             }
+            // A 电子表格 as a plain table of the values it shows.
+            BlockKind::Sheet(sh) => {
+                let sheet = crate::editor::sheet::sheet_data(sh);
+                let (cols, rows) = sheet.used();
+                if cols > 0 && rows > 0 {
+                    let mut calc = leaf_sheet::Calc::default();
+                    calc.run(&sheet, crate::time::now_ms() as f64 / 86_400_000. + 25569.);
+                    out.push_str("<table>");
+                    for r in 0..rows {
+                        out.push_str("<tr>");
+                        for c in 0..cols {
+                            let tag = if sh.header && r == 0 { "th" } else { "td" };
+                            let text = calc.display(&sheet, leaf_sheet::Pos::new(c, r));
+                            let _ = write!(out, "<{tag} dir=\"auto\">{}</{tag}>", esc(&text));
+                        }
+                        out.push_str("</tr>");
+                    }
+                    out.push_str("</table>");
+                }
+            }
             // A 画板 as an inline SVG of its scene (images inlined).
             BlockKind::Board(bd) => {
                 if !bd.elements.is_empty() {

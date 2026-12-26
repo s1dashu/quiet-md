@@ -106,10 +106,25 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         if let Some(svg) = GENERATED.lock().ok().and_then(|g| g.get(path).cloned()) { return Ok(Some(Cow::Owned(svg))) }
-        Ok(get(path).map(Cow::Borrowed))
+        if let Some(bytes) = get(path) { return Ok(Some(Cow::Borrowed(bytes))) }
+        // GPUI Kit's bundled component assets (leaf-sheet's buttons and menus). On the web
+        // they would come from a CDN; the web build serves its own.
+        #[cfg(not(target_family = "wasm"))]
+        return gpui_kit::assets::Assets.load(path);
+        #[cfg(target_family = "wasm")]
+        Ok(None)
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(all().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(p.to_string())).collect())
+        let out: Vec<SharedString> = all().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(p.to_string())).collect();
+        #[cfg(not(target_family = "wasm"))]
+        let out = {
+            let mut out = out;
+            if let Ok(extra) = gpui_kit::assets::Assets.list(path) {
+                for p in extra { if !out.contains(&p) { out.push(p) } }
+            }
+            out
+        };
+        Ok(out)
     }
 }

@@ -622,6 +622,7 @@ impl PreviewLoad {
     pub fn run(self) -> Result<ReadPreview> {
         let text = Store::read_page_text(&self.path)?;
         let doc = if self.kind == DocKind::Board { crate::whiteboard::parse_file(&text, &self.title)? }
+            else if self.kind == DocKind::Sheet { crate::sheet::parse_file(&text, &self.title)? }
             else if self.html {
                 let mut doc = crate::html_page::read(&text, "", self.path.parent());
                 doc.title = crate::model::RichText::plain(self.title);
@@ -2340,6 +2341,7 @@ impl Store {
     /// `text` (a file's contents) as a document.
     fn parse_doc(&self, id: &str, text: &str) -> Result<Document> {
         if self.kind(id) == DocKind::Board { return crate::whiteboard::parse_file(text, &self.markdown_title(id)); }
+        if self.kind(id) == DocKind::Sheet { return crate::sheet::parse_file(text, &self.markdown_title(id)); }
         if self.kind(id) == DocKind::Table { return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel)); }
         // an Obsidian Base: a table of its folder's pages, as its views say (the editor reads them)
         if self.index.get(id).is_some_and(Meta::obsidian_base) { return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel)); }
@@ -2371,7 +2373,7 @@ impl Store {
 
     pub fn finish_preview(&self, id: &str, read: ReadPreview) -> Result<Document> {
         anyhow::ensure!(self.index.contains_key(id) && self.path(id) == read.path, "文档在读取时被移动或删除了");
-        if self.kind(id) == DocKind::Board || self.is_html(id) { return Ok(read.doc) }
+        if matches!(self.kind(id), DocKind::Board | DocKind::Sheet) || self.is_html(id) { return Ok(read.doc) }
         if self.is_markdown(id) { return Ok(self.markdown_after_parse(id, &read.text, read.doc)) }
         Ok(self.xml_after_parse(id, &read.text, read.doc))
     }
@@ -2638,6 +2640,7 @@ impl Store {
     /// it: (source, path relative to its folder).
     fn serialize_with_copies(&self, id: &str, doc: &Document, disk: Option<&str>) -> (String, Vec<(PathBuf, String)>) {
         if self.kind(id) == DocKind::Board { return (crate::whiteboard::write_file(doc), vec![]); }
+        if self.kind(id) == DocKind::Sheet { return (crate::sheet::write_file(doc), vec![]); }
         if self.kind(id) == DocKind::Table { return (String::new(), vec![]); }
         if !self.is_markdown(id) {
             let mut portable = self.portable_sources(id, doc);
@@ -3665,8 +3668,8 @@ impl Store {
         if self.saving(id) { return Ok(None) }
         let disk = self.read_doc_text(id)?;
         if self.loaded.borrow().get(id).is_none_or(|base| base == &disk) { return Ok(None) }
-        // An empty `.excalidraw` reads as an empty board: here it is a writer between truncating and writing.
-        anyhow::ensure!(kind != DocKind::Board || !disk.trim().is_empty(), "画板文件是空的，可能正在写入");
+        // An empty `.excalidraw` or `.sheet` reads as an empty board or sheet: here it is a writer between truncating and writing.
+        anyhow::ensure!(!matches!(kind, DocKind::Board | DocKind::Sheet) || !disk.trim().is_empty(), "画板或电子表格文件是空的，可能正在写入");
         // So does an empty DocxXML file as an empty page (a save never writes one), which a save would then keep (#488).
         anyhow::ensure!(self.is_markdown(id) || !disk.trim().is_empty(), "文档文件是空的，可能正在写入");
         let doc = self.parse_doc(id, &disk)?;
@@ -4072,6 +4075,25 @@ impl Store {
         self.index.insert(id.clone(), Meta { created: t, modified: t, opened: t, rel, ..Default::default() });
         derive_tree(&mut self.index);
         let text = board.file_json();
+        if let Err(e) = self.write_file(&self.path(&id), text.as_bytes()).and_then(|_| self.save_index()) { self.index.remove(&id); return Err(e); }
+        self.record_file_change(&id, None);
+        drop(lock);
+        self.place_new(&id, parent)?;
+        Ok(id)
+    }
+
+    /// A new 电子表格 in folder `parent`: a `.sheet` file named `title`, holding `sheet`.
+    pub fn create_sheet_in(&mut self, title: &str, sheet: &crate::model::SheetBlock, parent: Option<&str>) -> Result<String> {
+        anyhow::ensure!(!self.flat, "旧格式的文档库不能新建电子表格");
+        let id = uuid::Uuid::new_v4().to_string();
+        let lock = self.begin_write()?;
+        self.validate_folder(None, parent)?;
+        let t = now();
+        let dir = self.folder_rel(parent);
+        let rel = join_rel(&dir, &self.free_name(&dir, &file_name_for(title), Some(DocKind::Sheet.ext(false)), None));
+        self.index.insert(id.clone(), Meta { created: t, modified: t, opened: t, rel, ..Default::default() });
+        derive_tree(&mut self.index);
+        let text = crate::sheet::write_file(&crate::sheet::file_doc(sheet.clone(), title));
         if let Err(e) = self.write_file(&self.path(&id), text.as_bytes()).and_then(|_| self.save_index()) { self.index.remove(&id); return Err(e); }
         self.record_file_change(&id, None);
         drop(lock);
@@ -5778,6 +5800,46 @@ mod tests {
         s.restore(&id).unwrap();
         assert!(file.fs_is_file());
         assert_eq!(kinds(&s.load(&id).unwrap()), kinds(&d));
+    }
+
+    #[test]
+    fn a_sheet_is_a_file_of_its_own() {
+        use crate::model::{SheetBlock, SheetCell};
+        let lib = Lib::new("sheet");
+        let mut s = lib.open();
+        let folder = s.create_folder("表格", None).unwrap();
+        let sh = SheetBlock { cols: 26, rows: 50, header: true, widths: vec![(0, 140.0)], cells: vec![SheetCell { col: 0, row: 0, input: "Item".into(), style: None, image: None }] };
+        let id = s.create_sheet_in("预算", &sh, Some(&folder)).unwrap();
+        let file = lib.0.join("表格/预算.sheet");
+        let text = crate::vfs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("{") && text.contains("\"input\": \"Item\""), "{text}");
+        // The one cell as a version of itself: saving is rewriting the file.
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        let crate::model::BlockKind::Sheet(cur) = &mut d.blocks[0].kind else { panic!("not a sheet") };
+        cur.cells.push(SheetCell { col: 1, row: 0, input: "=2+3".into(), style: None, image: None });
+        d.title = crate::model::RichText::plain("年预算");
+        s.save(&id, &d).unwrap();
+        let file = lib.0.join("表格/年预算.sheet");
+        assert!(file.fs_is_file() && !lib.0.join("表格/预算.sheet").fs_exists());
+        let e = s.list().into_iter().find(|e| e.id == id).unwrap();
+        assert_eq!((e.meta.kind, e.title.as_str(), e.meta.parent.as_deref()), (DocKind::Sheet, "年预算", Some(folder.as_str())));
+        // An outside edit is taken in; an emptied file is a writer caught mid-write.
+        let again = s.load(&id).unwrap();
+        assert!(matches!(&again.blocks[0].kind, crate::model::BlockKind::Sheet(back) if back.cells.len() == 2));
+        crate::vfs::write(&file, "").unwrap();
+        assert!(s.refresh_external(&id).is_err());
+        crate::vfs::write(&file, crate::sheet::write_file(&d)).unwrap();
+        // Through the 回收站 and back, the sheet as it was.
+        s.delete(&id, None).unwrap();
+        assert!(lib.0.join(".quiet/trash").join(format!("{id}.sheet")).fs_is_file());
+        assert_eq!(s.list_trash()[0].title, "年预算");
+        s.restore(&id).unwrap();
+        assert!(s.load(&id).unwrap().blocks[0].kind == d.blocks[0].kind);
+        // 创建副本 makes another `.sheet` of its own.
+        let copy = s.duplicate(&id, "年预算 2").unwrap();
+        let c = s.list().into_iter().find(|e| e.id == copy).unwrap();
+        assert_eq!(c.meta.kind, DocKind::Sheet);
+        assert!(s.load(&copy).unwrap().blocks[0].kind == d.blocks[0].kind);
     }
 
     #[test]

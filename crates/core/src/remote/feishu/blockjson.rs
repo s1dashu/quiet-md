@@ -379,7 +379,7 @@ impl Writer {
                 let token = attr(xml, "token")?;
                 self.push(id, t, json!({ "token": token }), vec![])
             }
-            BlockKind::Html(_) | BlockKind::SubPageList | BlockKind::Countdown(_) | BlockKind::File(_) | BlockKind::Embed { .. } | BlockKind::Board(_) | BlockKind::DataTable(_) => None,
+            BlockKind::Html(_) | BlockKind::SubPageList | BlockKind::Countdown(_) | BlockKind::File(_) | BlockKind::Embed { .. } | BlockKind::Board(_) | BlockKind::DataTable(_) | BlockKind::Sheet(_) => None,
         }
     }
 }

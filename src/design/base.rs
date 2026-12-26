@@ -23,7 +23,7 @@ macro_rules! element {
         impl gpui::InteractiveElement for $t { fn interactivity(&mut self) -> &mut gpui::Interactivity { self.base.interactivity() } }
         impl gpui::StatefulInteractiveElement for $t {}
         impl crate::design::tooltip::TipExt for $t {
-            fn tip_label(mut self, label: String, side: crate::design::tooltip::TipSide) -> Self { self.base = self.base.tip_label(label, side); self }
+            fn tip_label_with(mut self, label: String, side: crate::design::tooltip::TipSide, hover: impl Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static) -> Self { self.base = self.base.tip_label_with(label, side, hover); self }
         }
     };
     ($t:ty, parent) => {

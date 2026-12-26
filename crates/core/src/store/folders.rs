@@ -155,10 +155,13 @@ impl Store {
         }
         let mut doc = self.load(id)?;
         if let Some(t) = title { doc.title = crate::model::RichText::plain(t); }
-        if let Some((now, zh)) = template && m.kind != DocKind::Board { crate::template::fill_doc(&mut doc, now, zh); }
+        if let Some((now, zh)) = template && !matches!(m.kind, DocKind::Board | DocKind::Sheet) { crate::template::fill_doc(&mut doc, now, zh); }
         let new = if m.kind == DocKind::Board {
             let board = doc.blocks.iter().find_map(|b| match &b.kind { crate::model::BlockKind::Board(bd) => Some(bd.clone()), _ => None }).unwrap_or_default();
             self.create_board_in(&doc.title.text, &board, parent)?
+        } else if m.kind == DocKind::Sheet {
+            let sheet = doc.blocks.iter().find_map(|b| match &b.kind { crate::model::BlockKind::Sheet(sh) => Some(sh.clone()), _ => None }).unwrap_or_default();
+            self.create_sheet_in(&doc.title.text, &sheet, parent)?
         } else if m.markdown {
             // A Markdown file copies as Markdown, into the library even from a 本机文件.
             let front = self.front_matter_of(id);
@@ -196,7 +199,7 @@ impl Store {
                 if let Err(e) = r { self.warnings.push(format!("未能更新数据表中的笔记路径（{}）：{e}", m.rel)); }
                 continue;
             }
-            if !m.kind.is_doc() || m.kind == DocKind::Board { continue; }
+            if !m.kind.is_doc() || matches!(m.kind, DocKind::Board | DocKind::Sheet) { continue; }
             let Ok(text) = crate::vfs::read_to_string(self.path(new)) else { continue };
             let Ok(mut doc) = self.parse_doc(new, &text) else { continue };
             // Plain links were copied as written: from where the original is.

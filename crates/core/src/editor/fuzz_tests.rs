@@ -303,6 +303,7 @@ fn step(c: &mut Core, rng: &mut Rng, vim: &mut super::vim::VimState, base: &mut 
             c.move_image_beside(image, target, before);
             format!("move_image_beside({image:?}, {target:?}, {before})")
         }
+        22 if rng.chance(25) => sheet_step(c, rng),
         22 => {
             if c.sel.head.block != TITLE && !c.is_code(c.sel.head.block) {
                 let images = parse("<title></title><img src=\"screenshot.png\"/><p></p>").unwrap();
@@ -1117,6 +1118,41 @@ fn board_step(c: &mut Core, rng: &mut Rng) -> String {
         return format!("set_board({id:?}, {changed}) + join");
     }
     format!("set_board({id:?}, {changed})")
+}
+
+/// 电子表格: a random sheet block gets a changed snapshot (what closing the
+/// sheet's editing view writes back).
+fn sheet_step(c: &mut Core, rng: &mut Rng) -> String {
+    let mut sheets = vec![];
+    c.doc.for_each_block(|b| if let BlockKind::Sheet(sh) = &b.kind { sheets.push((b.id, sh.clone())) });
+    if sheets.is_empty() {
+        return "set_sheet(none)".into();
+    }
+    let (id, mut sh) = sheets.swap_remove(rng.below(sheets.len()));
+    match rng.below(5) {
+        0 => {
+            let row = rng.below(20) as u32;
+            let col = rng.below(8) as u32;
+            sh.cells.retain(|c| !(c.col == col && c.row == row));
+            sh.cells.push(crate::model::SheetCell { col, row, input: ["x", "42", "=1+2", "=A1&\"!\""][rng.below(4)].into(), style: None, image: None });
+        }
+        1 => { sh.header = !sh.header; }
+        2 => { sh.widths = vec![(rng.below(6) as u32, (60 + rng.below(120)) as f32)]; }
+        3 => { sh.cells.retain(|_| rng.chance(70)); }
+        _ => {
+            let style = (rng.chance(50)).then(|| serde_json::json!({ "bold": true }));
+            let n = sh.cells.len();
+            if let Some(cell) = sh.cells.get_mut(rng.below(n.max(1))) { cell.style = style; }
+        }
+    }
+    let changed = c.set_sheet(id, sh.clone(), false);
+    // the open sheet saving again: joins that step
+    if changed && rng.below(3) == 0 {
+        if let Some(cell) = sh.cells.first_mut() { cell.input.push('!'); }
+        c.set_sheet(id, sh, true);
+        return format!("set_sheet({id:?}, {changed}) + join");
+    }
+    format!("set_sheet({id:?}, {changed})")
 }
 
 /// Block mode takes only block commands (the view ignores text ones).

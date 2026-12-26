@@ -26,7 +26,8 @@ pub(crate) fn templates_in(store: &SharedStore, entries: &Entries, parent: Optio
     ids.into_iter().filter_map(|id| {
         let e = entries.iter().find(|e| e.id == id)?;
         let kind = if e.meta.folder.is_some() && e.note.is_none() { "folder" } else if e.meta.kind == fdl_core::doc_kind::DocKind::Board { "board" }
-            else if e.meta.kind == fdl_core::doc_kind::DocKind::Table { "datatable" } else if e.meta.markdown { "markdown" } else { "doc" };
+            else if e.meta.kind == fdl_core::doc_kind::DocKind::Table { "datatable" } else if e.meta.kind == fdl_core::doc_kind::DocKind::Sheet { "sheet" }
+            else if e.meta.markdown { "markdown" } else { "doc" };
         let title = if e.meta.folder.is_some() { e.meta.folder.clone().unwrap_or_default() } else { e.title.clone() };
         Some((id, crate::l10n::display_title(&title), kind))
     }).collect()
