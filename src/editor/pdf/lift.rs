@@ -251,6 +251,36 @@ impl PdfView {
         Some(Piece { at: Rect { x0: x0 as f32 / f, y0: y0 as f32 / f, x1: x1 as f32 / f, y1: y1 as f32 / f }, im })
     }
 
+    /// Page `n` highlighted in `boxes`, from its own picture: the colour goes under the words as the
+    /// page is going to have it, not over them, so nothing changes when it does.
+    /// Lines under or through them go over: `on`.
+    pub(super) fn tinted(&mut self, n: usize, boxes: &[Rect], within: &Rect, c: edit::Rgb, on: bool) -> Option<Vec<Piece>> {
+        // the scale the file is drawn at: the sheet's own is off by what it was rounded by, half a pixel far down a page
+        let (true_w, s) = (self.doc.as_ref()?.pages().get(n)?.width, self.sheets.all.get(n)?);
+        let off = s.w / s.k / true_w.max(0.01);
+        let all: Option<Vec<Piece>> = boxes.iter().map(|r| {
+            let scaled = |r: &Rect| Rect { x0: r.x0 * off, y0: r.y0 * off, x1: r.x1 * off, y1: r.y1 * off };
+            // cut to the box of all of them besides, as the file's drawing is: a pixel half in is a quarter tinted
+            let (r, b) = (&scaled(r), scaled(within));
+            let p = self.paper(n, r, &[])?;
+            let (z, at) = (p.im.size(0), p.at);
+            let (w, h) = (z.width.0 as usize, z.height.0 as usize);
+            let mut px = p.im.as_bytes(0)?.to_vec();
+            // how much of each column and row the box covers
+            let cover = |a: f32, b: f32, from: f32, to: f32, n: usize| { let f = n as f32 / (to - from); (0..n).map(|i| (((b - from) * f).min(i as f32 + 1.) - ((a - from) * f).max(i as f32)).clamp(0., 1.)).collect::<Vec<_>>() };
+            let both = |a: Vec<f32>, b: Vec<f32>| a.into_iter().zip(b).map(|(a, b)| a * b).collect::<Vec<_>>();
+            let (xs, ys) = (both(cover(r.x0, r.x1, at.x0, at.x1, w), cover(b.x0, b.x1, at.x0, at.x1, w)), both(cover(r.y0, r.y1, at.y0, at.y1, h), cover(b.y0, b.y1, at.y0, at.y1, h)));
+            for (y, row) in px.chunks_exact_mut(w * 4).enumerate() { for (x, q) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let a = xs[x] * ys[y];
+                for i in 0..3 { let v = q[i] as f32; q[i] = (v + a * (c[2 - i] * if on { 255. } else { v } - v)).round() as u8 }
+            } }
+            Some(Piece { at, im: Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(w as u32, h as u32, px)?)])) })
+        }).collect();
+        let all = all?;
+        self.lifts.made.extend(all.iter().map(|p| p.im.clone()));
+        Some(all)
+    }
+
     /// What the tool in the hand would put on page `n` at `p`, and the box it is in.
     fn to_put(&self, n: usize, p: Pt) -> Option<(Edit, Rect)> {
         let add = |shape: Shape, look: Look| Edit::Add { page: n, shape, look, text: String::new() };

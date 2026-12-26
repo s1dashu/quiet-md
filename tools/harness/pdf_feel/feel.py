@@ -14,6 +14,7 @@ each frame says where it is. Found in every scenario:
   late    the first frame that shows a change comes over 100 ms after the hand did it
   blink   the frame, handles or bar around it go and come back (not while the button is held)
   stray   something that nobody touched changed and changed back
+  twice   what a click or a release changed changes again, by itself, to something else (scenes with `once`)
 """
 import json, os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -170,6 +171,15 @@ def look(name, sc, work):
             if back.sum() > max(40, 0.15 * d.sum()):
                 ys, xs = np.nonzero(back)
                 found.append(('stray', f'({xs.min() * 2},{ys.min() * 2})–({xs.max() * 2},{ys.max() * 2})', t[i], f'{(t[j] - t[i]) * 1000:.0f} ms, {back.sum() * 4} px', (i - 1, i, j))); seen = t[j]; break
+    # one change, not one and then another: the first look at it is the last
+    if sc.get('once') and ptr:
+        done = max(p[0] for p in ptr if p[3] in ('click', 'up'))
+        first = next((i for i in range(1, len(fr)) if t[i] > done and not same[i] and (np.abs(small[i] - small[i - 1]).max(2) > 12).sum() > 30), None)
+        x0, y0, x1, y1 = (v // Z for v in sc['once'])
+        for i in range((first or len(fr)) + 1, len(fr)):
+            if same[i]: continue
+            d = np.abs(fr[i][y0:y1, x0:x1].astype(np.int16) - fr[i - 1][y0:y1, x0:x1]).max(2) > 12
+            if d.sum() > 20: found.append(('twice', 'page', t[i], f'{(t[i] - t[first]) * 1000:.0f} ms later, {d.sum()} px, by up to {np.abs(fr[i][y0:y1, x0:x1].astype(np.int16) - fr[i - 1][y0:y1, x0:x1]).max()}', (first, i - 1, i)))
     # how soon anything answers
     acts = [p for p in ptr if p[3] in ('click', 'up', 'down')] if sc.get('late', True) else []
     for p in acts:

@@ -142,6 +142,8 @@ impl PdfView {
             if let Some(t) = self.to_try() { return Some((Job::Trial(Box::new(t)), None)) }
             if self.held() && let Some(t) = self.to_lift() { return Some((super::lift::job(t), None)) }
             if let Some((k, r)) = self.shown.clone().filter(ok).flat_map(|n| self.tiles_seen(n)).find(|(k, _)| !self.sharp(k)) { return Some((Job::Tile(k), Some(r))) }
+            // their cards have a column of their own: before the page has stood long without it
+            if self.edit.marks.is_none() { return Some((Job::Marks, None)) }
             if let Some(n) = self.contents_wanted().filter(|_| self.quiet_now()) { return Some((Job::Contents(n), None)) }
             if let Some(t) = self.to_lift() { return Some((super::lift::job(t), None)) }
             if let Some(n) = self.shown.clone().find(|n| !c.texts.contains_key(n)) { return Some((Job::Text(n), None)) }
@@ -149,7 +151,6 @@ impl PdfView {
             if self.forms.fields.is_none() { return Some((Job::Fields, None)) }
             if let Some((n, w)) = self.thumb_wanted() { return Some((Job::Thumb(n, w), None)) }
             if c.outline.is_none() { return Some((Job::Outline, None)) }
-            if self.edit.marks.is_none() { return Some((Job::Marks, None)) }
         }
         let last = self.sheets.all.len();
         let near = (self.shown.end..(self.shown.end + 2).min(last)).chain(self.shown.start.saturating_sub(1)..self.shown.start).chain(self.shown.clone().filter(|n| c.previews.contains_key(n)));

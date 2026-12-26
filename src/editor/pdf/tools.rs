@@ -52,10 +52,17 @@ const SIGNS: usize = 6;
 pub(super) fn hsla(c: Rgb) -> Hsla { Rgba { r: c[0], g: c[1], b: c[2], a: 1. }.into() }
 
 /// `D:20261226093012+08'00'` as `12-26 09:30`.
-fn when(d: &str) -> Option<String> {
+pub(super) fn when(d: &str) -> Option<String> {
     let d = d.strip_prefix("D:").unwrap_or(d);
-    let n = |a: usize, b: usize| d.get(a..b).filter(|s| s.bytes().all(|b| b.is_ascii_digit()));
-    Some(format!("{}-{} {}:{}", n(4, 6)?, n(6, 8)?, n(8, 10)?, n(10, 12)?))
+    let n = |a: usize, b: usize| d.get(a..b).filter(|s| s.bytes().all(|b| b.is_ascii_digit())).and_then(|s| s.parse::<i64>().ok());
+    let (y, mo, day) = (n(0, 4)?, n(4, 6).unwrap_or(1), n(6, 8).unwrap_or(1));
+    let at = n(8, 10).unwrap_or(0) * 3600 + n(10, 12).unwrap_or(0) * 60 + n(12, 14).unwrap_or(0);
+    // days since 1970, by the civil calendar
+    let (y2, m2) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
+    let days = y2 * 365 + y2.div_euclid(4) - y2.div_euclid(100) + y2.div_euclid(400) + (153 * m2 + 2) / 5 + day - 1 - 719_468;
+    // its own offset: +08'00'
+    let east = match d.as_bytes().get(14) { Some(s @ (b'+' | b'-')) => (n(15, 17).unwrap_or(0) * 3600 + n(18, 20).unwrap_or(0) * 60) * if *s == b'-' { -1 } else { 1 }, _ => 0 };
+    Some(crate::ui::format_visit(u64::try_from(days * 86_400 + at - east).ok()?))
 }
 
 fn stamps() -> [&'static str; 5] { [tr("已批准", "APPROVED"), tr("草稿", "DRAFT"), tr("机密", "CONFIDENTIAL"), tr("已作废", "VOID"), tr("已收到", "RECEIVED")] }
@@ -154,7 +161,7 @@ impl PdfView {
 
     /// By what is picked: how it looks, its words, and taking it away.
     pub(super) fn picked_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.edit.act.is_some() || self.edit.words.is_some() || self.edit.card.is_some() || self.menu.is_some() || self.drag.is_some() || self.moving != super::Moving::Still { return None }
+        if self.edit.act.is_some() || self.edit.words.is_some() || self.edit.card.is_some() && !self.notes_shown() || self.menu.is_some() || self.drag.is_some() || self.moving != super::Moving::Still { return None }
         let m = self.mark(self.edit.picked?)?;
         let s = self.sheets.all.get(m.page)?;
         let (vx, vy, vw, vh) = self.window_on();
@@ -371,6 +378,8 @@ impl PdfView {
 
     pub(super) fn card_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         const W: f32 = 280.;
+        // beside the pages, with the others (`notes`)
+        if self.notes_shown() { return None }
         let c = self.edit.card.as_ref()?;
         let (page, r) = match c.of { Of::New(n, p) => (n, Rect { x0: p.0, y0: p.1, x1: p.0 + 20., y1: p.1 + 20. }), Of::Mark(at) => (at.0, self.mark(at)?.rect) };
         let b = self.in_pane(page, &r)?;
@@ -379,24 +388,10 @@ impl PdfView {
         let (l, r, t) = (f32::from(b.left()), f32::from(b.right()), f32::from(b.top()));
         let x = if r + 12. + W <= vw - 8. { r + 12. } else if l - 12. - W >= 8. { l - 12. - W } else { ((l + r - W) / 2.).clamp(8., (vw - W - 8.).max(8.)) };
         let y = t.clamp(if self.edit.on { 56. } else { 8. }, (vh - 240.).max(56.));
-        let said = |m: &Mark, first: bool, cx: &mut Context<Self>| {
-            let at = (m.page, m.index);
-            let group = SharedString::from(format!("pdf-said-{}", m.index));
-            let who = m.author.clone().unwrap_or_default();
-            let time = m.modified.as_deref().and_then(when).unwrap_or_default();
-            let mut tools = div().flex().opacity(0.).group_hover(group.clone(), |s| s.opacity(1.));
-            if first { tools = tools.child(Button::ghost(("pdf-said-edit", m.index)).sized(ButtonSize::Xs).icon("pen-line").tip_label(text("编辑").into(), TipSide::Above).on_click(cx.listener(|v, _, window, cx| v.card_again(window, cx)))) }
-            tools = tools.child(Button::ghost(("pdf-said-x", m.index)).sized(ButtonSize::Xs).icon("bin").tip_label(text("删除").into(), TipSide::Above)
-                .on_click(cx.listener(move |v, _, _, cx| { if first { v.edit.card = None } v.ask(quiet_pdf::edit::Edit::Remove(vec![at]), vec![], None, false, cx) })));
-            div().group(group).flex().flex_col().gap(px(2.))
-                .child(div().h(px(24.)).flex().items_center().justify_between().text_size(px(12.)).text_color(color::muted_foreground())
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(if who.is_empty() { time } else { format!("{who} · {time}") })).child(tools))
-                .child(div().text_size(px(13.)).line_height(px(20.)).text_color(color::foreground()).child(crate::design::ui_text::ui_para(m.text.clone().unwrap_or_default())))
-        };
         let mut talk: Vec<AnyElement> = vec![];
         if let Of::Mark(at) = c.of && let Some(all) = &self.edit.marks {
-            if let Some(m) = self.mark(at).filter(|m| m.text.is_some() && !c.again) { talk.push(said(m, true, cx).into_any_element()) }
-            for m in all.iter().filter(|m| m.reply_to.is_some_and(|to| thread(all, to) == at)) { talk.push(said(m, false, cx).into_any_element()) }
+            if let Some(m) = self.mark(at).filter(|m| m.text.is_some() && !c.again) { talk.push(self.said(m, true, cx)) }
+            for m in all.iter().filter(|m| m.reply_to.is_some_and(|to| thread(all, to) == at)) { talk.push(self.said(m, false, cx)) }
         }
         let focused = c.field.read(cx).focus_handle(cx).is_focused(window);
         let empty = c.field.read(cx).text.trim().is_empty();
@@ -531,7 +526,7 @@ impl PdfView {
 }
 
 /// The one a chain of answers begins with.
-fn thread(all: &[Mark], mut at: (usize, usize)) -> (usize, usize) {
+pub(super) fn thread(all: &[Mark], mut at: (usize, usize)) -> (usize, usize) {
     for _ in 0..50 { match all.iter().find(|m| (m.page, m.index) == at).and_then(|m| m.reply_to) { Some(to) => at = to, None => break } }
     at
 }
@@ -620,11 +615,13 @@ pub(super) fn paint_seen(what: &Seen, at: Point<Pixels>, k: f32, pictures: &[(su
             match shape {
                 Shape::Markup { kind, rects } => for r in rects {
                     let q = b(r);
-                    let line = (q.size.height * 0.07).max(px(1.));
+                    // as the file's own (pdfcraft's `draw_markup`)
+                    let line = px((r.height() * 0.07).clamp(0.5, 3.) * k);
+                    let across = |up: f32| Bounds::new(point(q.left(), q.bottom() - q.size.height * up - line / 2.), size(q.size.width, line));
                     match kind {
                         Markup::Highlight => window.paint_quad(fill(q, c.opacity(0.45))),
-                        Markup::StrikeOut => window.paint_quad(fill(Bounds::new(point(q.left(), q.center().y - line / 2.), size(q.size.width, line)), c)),
-                        _ => window.paint_quad(fill(Bounds::new(point(q.left(), q.bottom() - line * 1.5), size(q.size.width, line)), c)),
+                        Markup::StrikeOut => window.paint_quad(fill(across(0.42), c)),
+                        _ => window.paint_quad(fill(across(0.08), c)),
                     }
                 },
                 Shape::Ink(s) | Shape::Signature(s) | Shape::Marker(s) => ink(s, p, f32::from(wide), c, window),
@@ -664,14 +661,5 @@ pub(super) fn paint_frame(f: &Frame, at: Point<Pixels>, k: f32, window: &mut Win
     for d in &f.dots {
         let b = Bounds::centered_at(p(d), size(px(HANDLE), px(HANDLE)));
         window.paint_quad(quad(b, px(2.), gpui::white(), px(1.), blue, BorderStyle::Solid));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn a_date() {
-        assert_eq!(super::when("D:20261226093012+08'00'").as_deref(), Some("12-26 09:30"));
-        assert_eq!(super::when("yesterday"), None);
     }
 }

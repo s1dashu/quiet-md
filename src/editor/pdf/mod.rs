@@ -21,6 +21,7 @@ mod find;
 mod forms;
 mod layout;
 mod lift;
+mod notes;
 mod dialogs;
 mod outline;
 mod side;
@@ -130,6 +131,7 @@ pub(super) struct PdfView {
 
     /// What has been taken off its page to be dragged.
     lifts: lift::Lifts,
+    notes: notes::Notes,
     sel: Option<Sel>,
     drag: Option<Drag>,
     /// Something dragged is held at the pane's edge: where, and with ⇧; scrolling on.
@@ -225,7 +227,7 @@ impl PdfView {
             sheets: Default::default(), laid: None, hold: None, scroll: ScrollHandle::new(), bar: Default::default(), area: Default::default(), whole: Default::default(),
             sf: window.scale_factor(), place, back: None, shown: 0..0, moving: Moving::Still, moved: None, _settle: None, tick: 0, cache: Cache::default(),
             late: Default::default(), bare: Default::default(), _patience: None, lifts: Default::default(), edge: None, sel: None, drag: None, bar_hidden: false, hover: Hover::None, menu: None, find: None,
-            outline: Default::default(), outline_on, outline_over: false, jumped: None, page_field: None, zoom_menu: false, zoom_at: Default::default(), edit: Default::default(), spots: Default::default(), stamp_words: None, side: Default::default(), asking: None, forms: Default::default(), content: Default::default(), black: Default::default(),
+            outline: Default::default(), outline_on, outline_over: false, jumped: None, page_field: None, zoom_menu: false, zoom_at: Default::default(), edit: Default::default(), notes: Default::default(), spots: Default::default(), stamp_words: None, side: Default::default(), asking: None, forms: Default::default(), content: Default::default(), black: Default::default(),
         };
         v.open(None, cx);
         v
@@ -317,7 +319,7 @@ impl PdfView {
     fn scroll_to(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         let (_, _, w, h) = self.window_on();
         let x = x.clamp(0., (self.sheets.width - w).max(0.));
-        let y = y.clamp(0., (self.sheets.height - h).max(0.));
+        let y = y.clamp(0., (self.sheets.height + self.notes.room - h).max(0.));
         self.scroll.set_offset(point(px(-x), px(-y)));
         cx.notify();
     }
@@ -810,8 +812,10 @@ impl Render for PdfView {
             return root.child(self.instead(window, cx)).into_any_element()
         }
         self.sweep_lifts(cx);
+        self.make_room();
         self.lay_out();
         self.follow_scroll(cx);
+        let notes = if self.laid.is_some() { self.notes_view(window, cx) } else { None };
         let (pane_w, pane_h) = self.whole.get();
         let shows = self.outline_shows(pane_w);
         let right = crate::prefs::prefs().outline_right;
@@ -847,18 +851,18 @@ impl Render for PdfView {
                 v.pinch(f32::from(ev.delta.pixel_delta(px(20.)).y) * 0.005, ev.position, cx);
             }));
         let hovered = match &self.hover { Hover::Link(n, i) if !dragging => self.link_tip(*n, *i), _ => None };
-        let content = div().id("pdf-pages").size_full().overflow_scroll().track_scroll(&self.scroll).child(div().w(px(self.sheets.width)).h(px(self.sheets.height)));
+        let content = div().id("pdf-pages").size_full().overflow_scroll().track_scroll(&self.scroll).child(div().w(px(self.sheets.width)).h(px(self.sheets.height + self.notes.room)));
         let mut pages = div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(content).child(sheets).child(over).children(hovered);
         if laid {
             pages = pages.children(self.page_notes(cx)).child(self.bar.render(&self.scroll))
                 .when(shows == Shows::Button, |d| d.child(self.outline_corner(right, cx)))
-                .children(self.form_view(cx)).children(self.content_view(cx)).children(self.worded(cx)).children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.tool_bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx));
+                .children(self.form_view(cx)).children(self.content_view(cx)).children(self.worded(cx)).children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.tool_bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx)).children(self.notes_tab(cx));
         }
         let panel = matches!(shows, Shows::Docked | Shows::Floating).then(|| self.side_panel(shows, if shows == Shows::Floating { pane_h - 16. } else { pane_h }, window, cx));
         let row = div().absolute().inset_0().flex().map(|d| match (shows, panel) {
-            (Shows::Floating, Some(p)) => d.child(pages).child(div().absolute().top(px(8.)).map(|d| if right { d.right(px(8.)) } else { d.left(px(8.)) }).child(p)),
-            (_, p) if right => d.child(pages).children(p),
-            (_, p) => d.children(p).child(pages),
+            (Shows::Floating, Some(p)) => d.child(pages).children(notes).child(div().absolute().top(px(8.)).map(|d| if right { d.right(px(8.)) } else { d.left(px(8.)) }).child(p)),
+            (_, p) if right => d.child(pages).children(notes).children(p),
+            (_, p) => d.children(p).child(pages).children(notes),
         });
         let page = |v: &Self| (v.window_on().3 - LINE).max(LINE);
         root

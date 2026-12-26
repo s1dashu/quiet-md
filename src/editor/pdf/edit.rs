@@ -69,10 +69,11 @@ thread_local! {
 
 pub(super) fn look(s: Style) -> (Look, f32) {
     LOOKS.with_borrow(|l| l.get(&s).copied()).unwrap_or_else(|| {
-        let look = |color, width| Look { color, width, ..Look::default() };
+        let was = if cfg!(test) { None } else { crate::prefs::prefs().pdf_colors.get(&format!("{s:?}")).and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok()).map(rgb) };
+        let look = |color, width| Look { color: was.unwrap_or(color), width, ..Look::default() };
         match s {
             Style::Light => (look(LIGHTS[0], 12.), 14.),
-            Style::Under => (look(INKS[1], 1.), 14.),
+            Style::Under => (look(INKS[0], 1.), 14.),
             Style::Words => (look(INKS[0], 1.), 14.),
             Style::Pen => (look(INKS[0], 2.), 14.),
             Style::Shape | Style::Stamp => (look(INKS[1], 2.), 14.),
@@ -80,7 +81,11 @@ pub(super) fn look(s: Style) -> (Look, f32) {
         }
     })
 }
-pub(super) fn set_look(s: Style, l: Look, size: f32) { LOOKS.with_borrow_mut(|m| { m.insert(s, (l, size)); }) }
+/// A colour chosen, on its way to what draws with it and to the next launch.
+pub(super) fn set_look(s: Style, l: Look, size: f32) {
+    if !cfg!(test) { let [r, g, b] = l.color.map(|v| (v * 255.).round() as u8); crate::prefs::remember_pdf_color(&format!("{s:?}"), format!("#{r:02x}{g:02x}{b:02x}")) }
+    LOOKS.with_borrow_mut(|m| { m.insert(s, (l, size)); })
+}
 
 /// An annotation: its page, and its place among that page's.
 pub(super) type At = (usize, usize);
@@ -584,14 +589,20 @@ impl PdfView {
         let (mut l, size) = look(style);
         if let Some(c) = color { l.color = c; set_look(style, l, size) }
         l.width = 1.;
+        // a line drawn: picked, its colours over it (a highlight had them over the words)
+        let pick = kind != Markup::Highlight && self.edit.tool.is_none();
         let (a, b) = sel.ends();
         for n in a.page..=b.page.min(self.sheets.all.len().saturating_sub(1)) {
             let Some(t) = self.cache.texts.get(&n) else { continue };
             let Some(r) = sel.on(n, t.text.len()) else { continue };
             let rects = t.rects(r);
             if rects.is_empty() { continue }
+            let line = |up: f32| rects.iter().map(|r| { let (y, w) = (r.y1 - r.height() * up, (r.height() * 0.07).clamp(0.5, 3.) / 2.); Rect { y0: y - w, y1: y + w, ..*r } }).collect::<Vec<_>>();
+            let all = rects[1..].iter().fold(rects[0], |a, r| a.union(r));
+            let tint = match kind { Markup::Highlight => self.tinted(n, &rects, &all, l.color, false), Markup::Underline => self.tinted(n, &line(0.08), &all, l.color, true), Markup::StrikeOut => self.tinted(n, &line(0.42), &all, l.color, true), _ => None };
             let shape = Shape::Markup { kind, rects };
-            self.ask(Edit::Add { page: n, shape: shape.clone(), look: l, text: String::new() }, vec![], Some((n, Seen::New(shape, l))), false, cx);
+            let seen = match tint { Some(all) => all.into_iter().map(|p| (n, Seen::Sheet(p))).collect(), None => vec![(n, Seen::New(shape.clone(), l))] };
+            self.ask_seen(Edit::Add { page: n, shape, look: l, text: String::new() }, vec![], seen, pick, cx);
         }
         self.sel = None;
         cx.notify();
@@ -930,7 +941,8 @@ impl PdfView {
             TextFieldEvent::Cancel => { v.edit.card = None; window.focus(&v.focus, cx); cx.notify() }
             _ => cx.notify(),
         });
-        window.focus(&field.focus_handle(cx), cx);
+        // beside the pages, one with something said is only shown: typing starts with a click in its box
+        if empty || !self.notes_fit() { window.focus(&field.focus_handle(cx), cx) }
         self.edit.card = Some(Card { of, field, _sub, again: false });
         cx.notify();
     }

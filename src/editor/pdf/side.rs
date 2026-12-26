@@ -559,13 +559,7 @@ impl PdfView {
             let on = v.edit.picked == Some(at);
             let (icon, editor) = kind_icon(m);
             // what is marked says more than that it is
-            let words = m.text.clone().filter(|t| !t.trim().is_empty()).or_else(|| {
-                let (t, q) = (v.cache.texts.get(&m.page)?, m.quads.first()?);
-                let end = m.quads.last()?;
-                let y = |r: &quiet_pdf::Rect| (r.y0 + r.y1) / 2.;
-                let (a, b) = (super::select::nearest(t, q.x0 + 1., y(q))?, super::select::nearest(t, end.x1 - 1., y(end))?);
-                t.text.get(a..b.max(a)).map(str::to_string).filter(|s| !s.trim().is_empty())
-            }).unwrap_or_else(|| kind_name(m).into());
+            let words = m.text.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| v.marked_words(m));
             let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
             let page = m.page + 1;
             let mut sub = crate::localized_format!("第 {} 页", "Page {}", page);

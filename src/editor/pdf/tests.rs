@@ -2,7 +2,7 @@
 
 use super::{Editor, Failure, Moving, PdfView, Shows, State, outline, pixels};
 use super::layout::Zoom;
-use gpui::{AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, PlatformInput, Point, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AppContext as _, Entity, Focusable as _, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, PlatformInput, Point, TestAppContext, VisualTestContext, point, px, size};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::fmt::Write as _;
@@ -397,6 +397,9 @@ fn words_and_notes_are_written(cx: &mut TestAppContext) {
     let on = spot(&v, &mut cx, 0, m[1].rect.x0 + 8., m[1].rect.y0 + 8.);
     cx.simulate_click(on, Modifiers::default());
     draw(&mut cx);
+    // beside the pages it is shown first, and typed in once its box is clicked
+    cx.update(|window, cx| { let f = v.read(cx).edit.card.as_ref().unwrap().field.clone(); assert!(!f.read(cx).is_focused(window) && v.read(cx).notes_shown()); window.focus(&f.focus_handle(cx), cx) });
+    draw(&mut cx);
     cx.simulate_input("yes");
     cx.simulate_keystrokes("enter");
     draw(&mut cx);
@@ -697,4 +700,14 @@ fn words_are_blacked_out_for_good(cx: &mut TestAppContext) {
     v.update(&mut cx, |v, cx| v.save_now(cx));
     draw(&mut cx);
     assert_eq!(held(&p, 0), was);
+}
+
+#[test]
+fn when_it_was_said() {
+    use super::tools;
+    // the same moment, written in two places
+    assert_eq!(tools::when("D:20200229083000+08'00'"), tools::when("20200229003000Z"));
+    assert_ne!(tools::when("D:20200229083000Z"), tools::when("D:20200301083000Z"));
+    assert_eq!(tools::when("D:20200229083000Z"), Some(crate::ui::format_visit(1_582_965_000)));
+    assert_eq!(tools::when("yesterday"), None);
 }
