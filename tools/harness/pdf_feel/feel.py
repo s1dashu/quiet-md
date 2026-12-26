@@ -103,6 +103,7 @@ def look(name, sc, work):
     t, fr = frames(work)
     ptr = pointer(work)
     found = []
+    if t[-1] < ptr[-1][0] + 0.05: found.append(('short', 'the recording', t[-1], f'stops before the hand does, {ptr[-1][0]:.2f}s: play it again', (len(fr) - 1,)))
     # the parts of a gesture: from each `down` to its `up`
     holds, down = [], None
     for p in ptr:

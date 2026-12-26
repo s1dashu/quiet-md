@@ -385,6 +385,15 @@ impl PdfView {
 
     // ---- as it looks
 
+    /// Box `i` of `f`, or where the hand has it.
+    fn box_now(&self, f: &Field, i: usize, r: Rect) -> Rect {
+        match &self.forms.act {
+            Some(Act::Move { id, by, .. }) if id.1 == i && id.0 == f.name => super::lift::shifted(&r, *by),
+            Some(Act::Size { id, to, .. }) if id.1 == i && id.0 == f.name => *to,
+            _ => r,
+        }
+    }
+
     /// The boxes of page `n`: what is under each, and its edge.
     pub(super) fn field_boxes(&self, n: usize) -> Vec<(Rect, Option<Hsla>, Option<Hsla>)> {
         let mut out = vec![];
@@ -392,7 +401,7 @@ impl PdfView {
         for f in self.forms.fields.iter().flat_map(|f| f.iter()) {
             for (i, b) in f.boxes.iter().enumerate().filter(|(_, b)| b.0 == n) {
                 let is = |id: &Option<Id>| id.as_ref().is_some_and(|d| d.1 == i && d.0 == f.name);
-                if self.forms.on { out.push((b.1, Some(blue.opacity(if is(&self.forms.over) { 0.14 } else { 0.07 })), Some(blue.opacity(0.7)))); continue }
+                if self.forms.on { out.push((self.box_now(f, i, b.1), Some(blue.opacity(if is(&self.forms.over) { 0.14 } else { 0.07 })), Some(blue.opacity(0.7)))); continue }
                 if !open(f) { continue }
                 let edge = if is(&self.forms.at) { Some(blue) } else if f.required && blank(f) { Some(Hsla::from(rgb(RED)).opacity(0.7)) } else { None };
                 out.push((b.1, Some(blue.opacity(if is(&self.forms.over) { 0.16 } else { 0.09 })), edge));
@@ -407,9 +416,9 @@ impl PdfView {
 
     pub(super) fn field_frame(&self, n: usize) -> Option<Frame> {
         let id = self.forms.picked.as_ref().filter(|_| self.forms.on)?;
-        let (_, page, r, _) = self.field(id)?;
+        let (f, page, r, _) = self.field(id)?;
         if page != n { return None }
-        let r = match &self.forms.act { Some(Act::Move { by, .. }) => Rect { x0: r.x0 + by.0, y0: r.y0 + by.1, x1: r.x1 + by.0, y1: r.y1 + by.1 }, Some(Act::Size { to, .. }) => *to, _ => r };
+        let r = self.box_now(f, id.1, r);
         Some(Frame { boxes: vec![r], dots: handles(&r).map(|h| h.1).to_vec() })
     }
 
@@ -418,8 +427,8 @@ impl PdfView {
         let mut out = vec![];
         if self.forms.on {
             for f in self.forms.fields.iter().flat_map(|f| f.iter()) {
-                for b in f.boxes.iter().filter(|b| self.shown.contains(&b.0) && !matches!(f.kind, Kind::Check | Kind::Radio) && blank(f)) {
-                    let Some(at) = self.in_pane(b.0, &b.1) else { continue };
+                for (i, b) in f.boxes.iter().enumerate().filter(|(_, b)| self.shown.contains(&b.0) && !matches!(f.kind, Kind::Check | Kind::Radio) && blank(f)) {
+                    let Some(at) = self.in_pane(b.0, &self.box_now(f, i, b.1)) else { continue };
                     if at.size.height < px(12.) { continue }
                     out.push(div().absolute().left(at.left()).top(at.top()).w(at.size.width).h(at.size.height).px(px(4.)).flex().items_center().overflow_hidden().whitespace_nowrap().text_size(px(11.)).text_color(rgb(0x0d74ce))
                         .child(f.name.rsplit('.').next().unwrap_or("").to_string()).into_any_element());

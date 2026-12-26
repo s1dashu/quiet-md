@@ -10,6 +10,10 @@ def menu(x, y): return f'click {x} {y}\nwait 300\n'
 def pic(do, **k): return dict(watch=['pic', 'blue'], before=CONTENT + PIC, do=do, **k)
 def words(do, **k): return dict(watch=['green', 'blue'], before=CONTENT + GREEN, do=do, **k)
 
+FORM, BLACK = OPEN + 'click 962 76\nwait 400\nclick 1010 418\nwait 700\n', OPEN + 'click 962 76\nwait 400\nclick 1000 386\nwait 700\n'
+FIELD = FORM + 'click 543 76\nwait 200\n' + pull(600, 560, (800, 590)) + 'wait 900\n'
+PAGES = OPEN + 'click 306 70\nwait 900\nclick 434 70\nwait 1200\n'
+
 SCENES = {
     # pictures
     'picture-insert-drag': dict(watch=['new', 'blue'], drag='new', before=CONTENT + f'pick {here}/v.png\nclick 775 76\nwait 700\n',
@@ -55,6 +59,24 @@ SCENES = {
     'mark-text-again': dict(watch=[], before=tool(645) + 'click 700 600\nwait 400\ntype Some words\nwait 300\nclick 1000 690\nwait 900\n', do='dclick 730 600\nwait 400\ntype more \nwait 300\nclick 1000 690\nwait 900\n', late=False),
     'mark-shape-colour': dict(watch=['blue'], before=tool(742) + menu(780, 112) + pull(700, 560, (900, 680)) + 'wait 900\n', do='click 750 526\nwait 900\n'),
     'mark-tick': dict(watch=[], before=tool(742) + menu(780, 283), do='move 700 600\nwait 200\nclick 700 600\nwait 300\nmove 760 620\nwait 100\nclick 760 620\nwait 900\n', late=False),
+    # callouts, notes, files, signatures
+    'mark-callout': dict(watch=[], before=tool(742) + menu(780, 241), do=pull(700, 640, (820, 560)) + 'wait 400\ntype Look here\nwait 300\nclick 1040 700\nwait 900\n', late=False),
+    'mark-callout-drag': dict(watch=['blue'], before=tool(742) + menu(780, 241) + pull(700, 640, (820, 560)) + 'wait 400\ntype Look here\nwait 300\nclick 1040 700\nwait 900\nclick 850 560\nwait 600\n', do=pull(850, 560, (900, 620)) + 'wait 900\n'),
+    'mark-note-drag': dict(watch=[], before=tool(613) + 'click 800 600\nwait 500\ntype A note\nwait 200\nkey cmd-enter\nwait 900\nkey escape\nwait 300\n', do=pull(800, 600, (900, 560)) + 'wait 900\n'),
+    'mark-note-open': dict(watch=[], before=tool(613) + 'click 800 600\nwait 500\ntype A note\nwait 200\nkey cmd-enter\nwait 900\nkey escape\nwait 300\n', do='click 800 600\nwait 900\n'),
+    'mark-file': dict(watch=[], before=OPEN + f'pick {here}/v.png\nclick 910 76\nwait 300\nclick 945 143\nwait 700\n', do='move 700 600\nwait 200\nclick 700 600\nwait 900\n'),
+    'mark-sign': dict(watch=['new'], before=OPEN + f'pick {here}/v.png\nclick 803 76\nwait 300\nclick 850 145\nwait 900\n', do='move 700 600\nwait 200\nclick 700 600\nwait 900\n' + pull(700, 600, (800, 560)) + 'wait 900\n'),
+    'mark-text-drag': dict(watch=[], before=tool(645) + 'click 700 600\nwait 400\ntype Some words\nwait 300\nclick 1000 690\nwait 900\nclick 730 600\nwait 500\n', do=pull(730, 600, (850, 640)) + 'wait 900\n'),
+    # forms
+    'form-draw': dict(watch=[], before=FORM + 'click 543 76\nwait 200\n', do=pull(600, 560, (800, 590)) + 'wait 900\n'),
+    'form-drag': dict(watch=[], before=FIELD, do=pull(700, 575, (760, 640)) + 'wait 900\n'),
+    'form-size': dict(watch=[], before=FIELD, do=pull(800, 590, (900, 630)) + 'wait 900\n'),
+    'form-fill': dict(watch=[], before=FIELD + 'click 1043 76\nwait 900\n', do='click 700 575\nwait 400\ntype Some answer\nwait 300\nclick 1040 690\nwait 900\n', late=False),
+    # blacked out
+    'black-drag': dict(watch=[], before=BLACK, do=pull(600, 560, (800, 600)) + 'wait 900\n'),
+    'black-words': dict(watch=[], before=BLACK, do=pull(470, 452, (900, 452)) + 'wait 900\n'),
+    # the pages beside it
+    'pages-drag': dict(watch=[], before=PAGES, do=pull(390, 200, (390, 560), 700) + 'wait 1200\n'),
     # let go of with Esc
     'picture-drag-escape': pic('down 600 330\npull 820 600 400\nkey escape\nwait 200\nup 820 600\nwait 700\n'),
     'mark-drag-escape': dict(watch=['blue'], before=tool(742) + menu(780, 112) + pull(700, 560, (900, 680)) + 'wait 900\n', do='down 701 590\npull 760 570 400\nkey escape\nwait 200\nup 760 570\nwait 700\n'),

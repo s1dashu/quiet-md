@@ -681,7 +681,7 @@ impl PdfView {
                 if let Some(w) = &self.edit.words { w.field.update(cx, |f, cx| f.caret_to(ev.position, window, cx)) }
                 return true
             }
-            if m.kind == "Text" || ev.click_count == 2 { self.open_card(Of::Mark(at), window, cx) }
+            if ev.click_count == 2 || m.kind == "Text" && !moves(&m) { self.open_card(Of::Mark(at), window, cx) }
             else if moves(&m) { self.edit.act = Some(Act::Move { at, from: p, by: (0., 0.) }) }
             cx.notify();
             return true
@@ -774,7 +774,9 @@ impl PdfView {
                 hit.sort_unstable();
                 for at in hit.into_iter().rev() { self.ask(Edit::Erase { at, path: path.clone(), radius }, vec![], None, false, cx) }
             }
-            Act::Move { at, by, .. } => if (by.0.hypot(by.1)) * self.sheets.all.get(at.0).map_or(1., |s| s.k) >= 2. { self.move_mark(at, by, cx) },
+            Act::Move { at, by, .. } => if (by.0.hypot(by.1)) * self.sheets.all.get(at.0).map_or(1., |s| s.k) >= 2. { self.move_mark(at, by, cx) }
+                // a note is read when it is clicked, and moved when it is dragged
+                else if self.mark(at).is_some_and(|m| m.kind == "Text") { self.open_card(Of::Mark(at), window, cx) },
             Act::Size { at, to, .. } => if let Some(r) = self.mark(at).map(|m| m.rect) && r != to { let landed = self.land(at.0, Kind::Mark, r, to); let seen = self.tried(at.0).unwrap_or(landed); self.ask_ahead(Edit::Resize { at, rect: to }, Some((at.0, seen)), cx) },
             Act::End { at, points, .. } => if self.mark(at).is_some_and(|m| m.points != points) { let seen = self.tried(at.0).map(|s| (at.0, s)).or_else(|| self.line_seen(at, &points)); self.ask_ahead(Edit::Reshape { at, points }, seen, cx) },
         }
