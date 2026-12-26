@@ -455,31 +455,30 @@ impl PdfView {
         out
     }
 
-    pub(super) fn form_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn form_bar(&self, cx: &mut Context<Self>) -> Option<super::tools::Row> {
         if !self.forms.on { return None }
         let sep = || ButtonGroupSeparator::new().my(px(6.));
         let some = self.has_form();
-        let bar = Toolbar::new("pdf-form-tools").wraps().occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Button::ghost("pdf-f-select").icon("pointer").selected(self.forms.tool.is_none()).tip_label(tr("选择", "Select").into(), TipSide::Below).on_click(cx.listener(|v, _, _, cx| { v.forms.tool = None; cx.notify() })))
+        let bar = super::tools::Row::default()
+            .child(Button::ghost("pdf-f-select").icon("pointer").selected(self.forms.tool.is_none()).tip_label(tr("选择", "Select").into(), TipSide::Above).on_click(cx.listener(|v, _, _, cx| { v.forms.tool = None; cx.notify() })))
             .child(sep())
             .children(NEW.into_iter().enumerate().map(|(i, (k, icon))| {
                 let on = self.forms.tool == Some(k);
-                Button::ghost(("pdf-f-new", i)).icon(icon).selected(on).tip_label(k.name().into(), TipSide::Below).on_click(cx.listener(move |v, _, window, cx| {
+                Button::ghost(("pdf-f-new", i)).icon(icon).selected(on).tip_label(k.name().into(), TipSide::Above).on_click(cx.listener(move |v, _, window, cx| {
                     window.focus(&v.focus, cx);
                     (v.forms.tool, v.forms.picked, v.forms.group) = (if on { None } else { Some(k) }, None, None);
                     cx.notify()
                 }))
             }))
             .child(sep())
-            .child(Button::ghost("pdf-f-find").label(tr("自动识别", "Find fields")).tip_label(tr("在有横线和方框的地方加上表单项", "Adds fields where the page has lines and boxes to fill in").into(), TipSide::Below).on_click(cx.listener(|v, _, _, cx| v.find_fields(cx))))
+            .child(Button::ghost("pdf-f-find").label(tr("自动识别", "Find fields")).tip_label(tr("在有横线和方框的地方加上表单项", "Adds fields where the page has lines and boxes to fill in").into(), TipSide::Above).on_click(cx.listener(|v, _, _, cx| v.find_fields(cx))))
             .child(Button::ghost("pdf-f-clear").label(tr("清空填写", "Clear")).disabled(!some).on_click(cx.listener(|v, _, _, cx| v.ask(Edit::ClearForm, vec![], None, false, cx))))
             .child(sep())
-            .child(Button::ghost("pdf-f-undo").icon("arrow-undo").disabled(self.edit.undo == 0).tip_label(crate::design::tooltip::doc_tip(text("撤销"), Some("⌘ + Z"), None), TipSide::Below).on_click(cx.listener(|v, _, _, cx| v.step_edit(true, cx))))
-            .child(Button::ghost("pdf-f-redo").icon("arrow-redo").disabled(self.edit.redo == 0).tip_label(crate::design::tooltip::doc_tip(text("重做"), Some("⌘ + Shift + Z"), None), TipSide::Below).on_click(cx.listener(|v, _, _, cx| v.step_edit(false, cx))))
+            .child(Button::ghost("pdf-f-undo").icon("arrow-undo").disabled(self.edit.undo == 0).tip_label(crate::design::tooltip::doc_tip(text("撤销"), Some("⌘ + Z"), None), TipSide::Above).on_click(cx.listener(|v, _, _, cx| v.step_edit(true, cx))))
+            .child(Button::ghost("pdf-f-redo").icon("arrow-redo").disabled(self.edit.redo == 0).tip_label(crate::design::tooltip::doc_tip(text("重做"), Some("⌘ + Shift + Z"), None), TipSide::Above).on_click(cx.listener(|v, _, _, cx| v.step_edit(false, cx))))
             .child(sep())
             .child(Button::ghost("pdf-f-done").label(tr("完成", "Done")).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.make_form(false, cx) })));
-        let top = if self.find.is_some() { 56. } else { 8. };
-        Some(div().absolute().top(px(top)).left_0().right_0().px(px(8.)).flex().justify_center().child(bar).into_any_element())
+        Some(bar)
     }
 
     /// By the field picked: what it is called, its settings, and taking it away.

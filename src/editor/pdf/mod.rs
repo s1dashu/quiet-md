@@ -301,7 +301,7 @@ impl PdfView {
         self.outline = Default::default();
         self.side = side::Side::anew(self.side.tab, self.side.opened);
         self.asking = None;
-        self.edit = edit::Editing::anew(self.edit.on);
+        self.edit = Default::default();
         self.forms = forms::Forms::anew(self.forms.on);
         self.content = content::Content::anew(self.content.on);
         self.drop_lifts();
@@ -864,7 +864,7 @@ impl Render for PdfView {
         if laid {
             pages = pages.children(self.page_notes(cx)).child(self.bar.render(&self.scroll))
                 .when(shows == Shows::Button, |d| d.child(self.outline_corner(right, cx)))
-                .children(self.form_view(cx)).children(self.content_view(cx)).children(self.worded(cx)).children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.tool_bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx)).children(self.notes_tab(cx));
+                .children(self.form_view(cx)).children(self.content_view(cx)).children(self.worded(cx)).children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx)).children(self.notes_tab(cx));
         }
         let panel = matches!(shows, Shows::Docked | Shows::Floating).then(|| self.side_panel(shows, if shows == Shows::Floating { pane_h - 16. } else { pane_h }, window, cx));
         let row = div().absolute().inset_0().flex().map(|d| match (shows, panel) {
@@ -903,7 +903,7 @@ impl Render for PdfView {
                 v.scroll_by(if m.shift { -h } else { h }, cx);
                 cx.stop_propagation();
             }))
-            .child(row).children(self.zoom_list(cx)).children(self.right_click_menu(cx)).children(self.tool_menu(window, cx)).children(self.side_menu(cx)).children(self.signing_dialog(window, cx)).children(self.dialog(window, cx)).children(self.black_dialog(window, cx)).children(self.field_menu(cx)).children(self.field_dialog(window, cx)).into_any_element()
+            .child(row).children(self.zoom_list(cx)).children(self.right_click_menu(cx)).children(self.tool_menu(window, cx)).children(self.tool_submenu(cx)).children(self.side_menu(cx)).children(self.signing_dialog(window, cx)).children(self.dialog(window, cx)).children(self.black_dialog(window, cx)).children(self.field_menu(cx)).children(self.field_dialog(window, cx)).into_any_element()
     }
 }
 

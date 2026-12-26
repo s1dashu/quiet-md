@@ -178,7 +178,7 @@ impl PdfView {
     pub(super) fn can_paste(&self, cx: &App) -> bool { self.can_edit() && { let (words, image) = clipboard(cx); image.is_some() || !words.trim().is_empty() || CLIP.with_borrow(|c| c.as_ref().is_some_and(|c| c.said == (words, 0))) } }
 
     pub(super) fn paste(&mut self, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !(self.content.on || self.edit.on) || self.black.on || self.forms.on || self.content.typing.is_some() || self.edit.words.is_some() { return false }
+        if !self.can_edit() || self.black.on || self.forms.on || self.content.typing.is_some() || self.edit.words.is_some() { return false }
         if !self.can_edit() { self.say(tr("这个文件现在不能编辑", "This file can’t be edited now"), cx); return true }
         self.edit.menu = None;
         if self.edit.copying > 0 {
@@ -215,7 +215,7 @@ impl PdfView {
 
     fn put_clip(&mut self, c: &mut Clip, at: Option<Point<Pixels>>, here: bool, cx: &mut Context<Self>) {
         // it is picked where such things are
-        if c.marks > 0 && self.content.on { self.edit_content(false, cx); self.edit.on = true }
+        if c.marks > 0 && self.content.on { self.edit_content(false, cx) }
         if c.marks == 0 && !self.content.on { self.edit_content(true, cx) }
         let Some((n, p)) = self.spot_for(at) else { return };
         let n = if here { c.page } else { n };
@@ -318,7 +318,7 @@ impl PdfView {
         let whole = some && !markup;
         l.when(whole && !locked, |l| l.child(row("pdf-t-cut", None, tr("剪切", "Cut"), "⌘X", cx, |v, window, cx| { v.copy_picked(To::Cut, window, cx); })))
             .when(some, |l| l.child(row("pdf-t-copy", Some("copy"), if markup { tr("复制文字", "Copy text") } else { text("复制") }, "⌘C", cx, |v, window, cx| { v.copy_picked(To::Clipboard, window, cx); })))
-            .when(self.content.on || self.edit.on, |l| l.child(row("pdf-t-paste", None, tr("粘贴", "Paste"), "⌘V", cx, move |v, window, cx| { v.paste(Some(at), window, cx); }).disabled(!paste)))
+            .when(self.can_edit(), |l| l.child(row("pdf-t-paste", None, tr("粘贴", "Paste"), "⌘V", cx, move |v, window, cx| { v.paste(Some(at), window, cx); }).disabled(!paste)))
             .when(whole, |l| l.child(row("pdf-t-twice", None, tr("创建副本", "Duplicate"), "⌘D", cx, |v, window, cx| { v.copy_picked(To::Twice, window, cx); })))
             .when(!many && self.content.on && self.picture().is_some(), |l| l.child(MenuSeparator::new())
                 .child(row("pdf-t-front", Some("excalidraw/bring-to-front"), tr("移到最前", "Bring to front"), "", cx, |v, _, cx| v.alter(Alter::Front, vec![], cx)))

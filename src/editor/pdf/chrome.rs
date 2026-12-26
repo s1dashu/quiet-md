@@ -26,8 +26,8 @@ fn page_error(e: &Error) -> (&'static str, bool) {
 }
 
 impl PdfView {
-    /// The bar at the bottom: the page out of how many (a click types one), the size, and the way
-    /// back after a jump.
+    /// The bar at the bottom: the page out of how many (a click types one), the size, the tools, and
+    /// the way back after a jump.
     pub(super) fn bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let count = self.sheets.all.len();
         let (_, top, _, vh) = self.window_on();
@@ -42,22 +42,25 @@ impl PdfView {
         };
         let at = self.zoom_at.clone();
         let tool = |id: &'static str, icon: &'static str, tip: &str, keys: &str| Button::ghost(id).icon(icon).tip_label(crate::design::tooltip::doc_tip(tip, Some(keys), None), TipSide::Above);
-        let bar = Toolbar::new("pdf-bar").occlude().cursor(CursorStyle::Arrow)
+        let tools = self.tools(cx);
+        let (items, look) = tools.map_or_else(Default::default, |t| (t.items, t.look));
+        // where there is no room for both in one row, the tools go under the page and the size, whole
+        let narrow = self.window_on().2 < if self.forms.on { 750. } else { 514. };
+        let group = || div().max_w_full().min_h(px(32.)).flex().flex_wrap().items_center().justify_center().gap(px(2.));
+        let bar = Toolbar::new("pdf-bar").wraps().occlude().cursor(CursorStyle::Arrow)
             .on_mouse_down(MouseButton::Left, cx.listener(|v, _, window, cx| { cx.stop_propagation(); if v.page_field.is_none() { window.focus(&v.focus, cx) } }))
-            .child(where_)
+            .child(group().child(where_)
             .child(ButtonGroupSeparator::new().my(px(6.)))
             .child(tool("pdf-out", "minus", tr("缩小", "Zoom out"), "⌘ + −").on_click(cx.listener(|v, _, _, cx| v.step_zoom(false, None, cx))))
             .child(Button::ghost("pdf-zoom").min_w(px(56.)).label(format!("{}%", (self.sheets.zoom * 100.).round())).selected(self.zoom_menu).has_popup()
                 .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().inset_0())
                 .on_click(cx.listener(|v, _, _, cx| { v.zoom_menu = !v.zoom_menu; cx.notify(); })))
-            .child(tool("pdf-in", "plus", tr("放大", "Zoom in"), "⌘ + +").on_click(cx.listener(|v, _, _, cx| v.step_zoom(true, None, cx))))
-            .when(self.can_edit(), |b| b.child(ButtonGroupSeparator::new().my(px(6.)))
-                .child(Button::ghost("pdf-edit").icon("pen-line").tip_label(tr("标注", "Annotate").into(), TipSide::Above).selected(self.edit.on)
-                    .on_click(cx.listener(|v, _, _, cx| { v.take_tool(None, cx); v.edit.on = !v.edit.on; cx.notify() }))))
+            .child(tool("pdf-in", "plus", tr("放大", "Zoom in"), "⌘ + +").on_click(cx.listener(|v, _, _, cx| v.step_zoom(true, None, cx)))))
+            .when(!items.is_empty(), |b| b.when(!narrow, |b| b.child(ButtonGroupSeparator::new().my(px(6.)))).child(group().children(items)))
             .when_some(self.back.map(|at| at.0 + 1), |b, n| b.child(ButtonGroupSeparator::new().my(px(6.)))
                 .child(Button::ghost("pdf-back").icon("arrow-undo").label(crate::localized_format!("回到第 {} 页", "Back to page {}", n))
                     .on_click(cx.listener(|v, _, _, cx| v.go_back(cx)))));
-        div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().child(bar).into_any_element()
+        div().absolute().bottom(px(16.)).left_0().right_0().px(px(8.)).flex().flex_col().items_center().gap(px(6.)).children(look).child(bar).into_any_element()
     }
 
     pub(super) fn zoom_list(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -121,7 +124,7 @@ impl PdfView {
             .when_some(url, |p, u| p.child(row("pdf-m-link", "copy", text("复制链接"))
                 .on_click(cx.listener(move |v, _, _, cx| { close(v, cx); cx.write_to_clipboard(ClipboardItem::new_string(u.clone())); }))))
             .when(some, |p| p.child(row("pdf-m-copy", "copy", text("复制")).shortcut("⌘C").on_click(cx.listener(move |v, _, _, cx| { close(v, cx); v.copy(cx); }))))
-            .when(self.edit.on, |p| p.child(MenuItem::new("pdf-m-paste").inset().label(tr("粘贴", "Paste")).shortcut("⌘V").disabled(!self.can_paste(cx)).on_click(cx.listener(move |v, _, window, cx| { close(v, cx); window.focus(&v.focus, cx); v.paste(Some(at), window, cx); }))))
+            .when(self.can_edit(), |p| p.child(MenuItem::new("pdf-m-paste").inset().label(tr("粘贴", "Paste")).shortcut("⌘V").disabled(!self.can_paste(cx)).on_click(cx.listener(move |v, _, window, cx| { close(v, cx); window.focus(&v.focus, cx); v.paste(Some(at), window, cx); }))))
             .child(row("pdf-m-all", "batch", text("全选")).shortcut("⌘A").on_click(cx.listener(move |v, _, _, cx| { close(v, cx); v.select_all(cx); })))
             .child(row("pdf-m-find", "search", text("查找")).shortcut("⌘F").on_click(cx.listener(move |v, _, window, cx| { close(v, cx); v.open_find(window, cx); })))
             .child(MenuSeparator::new())

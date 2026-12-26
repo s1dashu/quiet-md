@@ -6,7 +6,6 @@
 use super::PdfView;
 use super::edit::{Seen, boxed, inside};
 use super::select::{self, By, Sel};
-use crate::design::toolbar::Toolbar;
 use crate::design::tooltip::{TipExt, TipSide};
 use crate::design::{Button, ButtonGroupSeparator, Dialog, DialogFocus, color};
 use crate::l10n::{text, tr};
@@ -206,21 +205,20 @@ impl PdfView {
         if !say.is_empty() { let t = crate::design::Toast::new(crate::ui::ToastKind::Info, say.join(tr("；", ". "))); self.tell(cx, move |e, cx| e.toast_with(t, cx)) }
     }
 
-    pub(super) fn black_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn black_bar(&self, cx: &mut Context<Self>) -> Option<super::tools::Row> {
         if !self.black.on { return None }
         let n = self.black.areas.len();
         let sep = || ButtonGroupSeparator::new().my(px(6.));
         let said = if n == 0 { tr("拖选文字，或拖出方框", "Drag over words, or draw a box").to_string() } else { crate::localized_count!(n, "已选 {} 处", "{} area", "{} areas", n) };
-        let bar = Toolbar::new("pdf-black-tools").wraps().occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let bar = super::tools::Row::default()
             .child(div().h(px(32.)).px(px(8.)).flex().items_center().text_size(px(13.)).text_color(if n == 0 { color::muted_foreground() } else { color::foreground() }).whitespace_nowrap().child(said))
             .child(sep())
-            .child(Button::ghost("pdf-k-find").icon("search").label(text("查找")).selected(self.find.is_some()).tip_label(tr("找出一个词，全部选中", "Find a word and choose every one").into(), TipSide::Below).on_click(cx.listener(|v, _, window, cx| if v.find.is_some() { v.close_find(window, cx); v.sel = None } else { v.open_find(window, cx) })))
-            .child(Button::ghost("pdf-k-back").icon("arrow-undo").disabled(n == 0).tip_label(crate::design::tooltip::doc_tip(tr("去掉上一处", "Take back the last"), Some("⌘ + Z"), None), TipSide::Below).on_click(cx.listener(|v, _, _, cx| { v.black_back(cx); })))
+            .child(Button::ghost("pdf-k-find").icon("search").label(text("查找")).selected(self.find.is_some()).tip_label(tr("找出一个词，全部选中", "Find a word and choose every one").into(), TipSide::Above).on_click(cx.listener(|v, _, window, cx| if v.find.is_some() { v.close_find(window, cx); v.sel = None } else { v.open_find(window, cx) })))
+            .child(Button::ghost("pdf-k-back").icon("arrow-undo").disabled(n == 0).tip_label(crate::design::tooltip::doc_tip(tr("去掉上一处", "Take back the last"), Some("⌘ + Z"), None), TipSide::Above).on_click(cx.listener(|v, _, _, cx| { v.black_back(cx); })))
             .child(sep())
             .child(Button::ghost("pdf-k-no").label(text("取消")).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.black_out(false, cx) })))
             .child(Button::destructive("pdf-k-yes").label(tr("涂黑", "Black out")).disabled(n == 0).on_click(cx.listener(|v, _, window, cx| v.ask_black(true, window, cx))));
-        let top = if self.find.is_some() { 56. } else { 8. };
-        Some(div().absolute().top(px(top)).left_0().right_0().px(px(8.)).flex().justify_center().child(bar).into_any_element())
+        Some(bar)
     }
 
     pub(super) fn black_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {

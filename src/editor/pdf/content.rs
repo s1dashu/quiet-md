@@ -6,7 +6,7 @@
 use super::edit::{INKS, Rgb, SIZES, Seen, boxed, handles, inside, sized};
 use super::clip::{More, around, meets};
 use super::lift::{Kind, shifted};
-use super::tools::{Frame, Menu, Pick};
+use super::tools::{Frame, Menu, Pick, Row};
 use super::{PdfView, select};
 use crate::design::tooltip::{TipExt, TipSide};
 use crate::design::{Button, ButtonGroupSeparator, MenuItem, MenuSeparator, Pointer as _, Popover, Swatch, Toolbar};
@@ -795,14 +795,14 @@ impl PdfView {
         out
     }
 
-    pub(super) fn content_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn content_bar(&self, cx: &mut Context<Self>) -> Option<Row> {
         if !self.content.on { return None }
         let sep = || ButtonGroupSeparator::new().my(px(6.));
         let (words, picture) = (matches!(self.content.tool, Some(New::Words)), matches!(self.content.tool, Some(New::Picture(..))));
         let undo = |id: &'static str, icon: &'static str, tip: &str, keys: &str, back: bool, n: usize, cx: &mut Context<Self>| Button::ghost(id).icon(icon).disabled(n == 0)
-            .tip_label(crate::design::tooltip::doc_tip(tip, Some(keys), None), TipSide::Below).on_click(cx.listener(move |v, _, _, cx| v.step_edit(back, cx)));
-        let bar = Toolbar::new("pdf-content-tools").wraps().occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(Button::ghost("pdf-c-select").icon("pointer").selected(!words && !picture).tip_label(tr("选择", "Select").into(), TipSide::Below).on_click(cx.listener(|v, _, _, cx| { v.content.tool = None; cx.notify() })))
+            .tip_label(crate::design::tooltip::doc_tip(tip, Some(keys), None), TipSide::Above).on_click(cx.listener(move |v, _, _, cx| v.step_edit(back, cx)));
+        let bar = Row::default()
+            .child(Button::ghost("pdf-c-select").icon("pointer").selected(!words && !picture).tip_label(tr("选择", "Select").into(), TipSide::Above).on_click(cx.listener(|v, _, _, cx| { v.content.tool = None; cx.notify() })))
             .child(sep())
             .child(Button::ghost("pdf-c-words").editor_icon("type").label(tr("加文字", "Add text")).selected(words).on_click(cx.listener(move |v, _, window, cx| {
                 v.finish_content(cx);
@@ -816,9 +816,8 @@ impl PdfView {
             .child(undo("pdf-c-redo", "arrow-redo", text("重做"), "⌘ + Shift + Z", false, self.edit.redo, cx))
             .child(sep())
             .child(Button::ghost("pdf-c-done").label(tr("完成", "Done")).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.edit_content(false, cx) })));
-        let top = if self.find.is_some() { 56. } else { 8. };
         let look = words.then(|| self.dress_bar(None, &self.content.look, cx));
-        Some(div().absolute().top(px(top)).left_0().right_0().px(px(8.)).flex().flex_col().items_center().gap(px(6.)).child(bar).children(look).into_any_element())
+        Some(Row { look: look.map(|l| l.into_any_element()), ..bar })
     }
 
     /// How words look: face, size, weight, colour, where their lines stand.

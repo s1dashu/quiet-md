@@ -150,8 +150,6 @@ struct Pen { page: usize, marker: bool, strokes: Vec<Vec<Pt>>, look: Look, _up: 
 
 #[derive(Default)]
 pub(super) struct Editing {
-    /// The tools show.
-    pub on: bool,
     pub tool: Option<Tool>,
     pub marks: Option<Arc<Vec<Mark>>>,
     pub picked: Option<At>,
@@ -165,6 +163,7 @@ pub(super) struct Editing {
     pub words: Option<Words>,
     pub card: Option<Card>,
     pub menu: Option<super::tools::Menu>,
+    pub sub: Option<super::tools::More>,
     pub signing: Option<super::tools::Signing>,
     /// The bytes a picture or an attached file is made of, its name, and a picture's height for its width.
     pub carry: Option<Carried>,
@@ -270,8 +269,6 @@ pub(super) fn placed(strokes: &[Vec<Pt>], at: Pt, w: f32) -> Vec<Vec<Pt>> {
 pub(super) const SIGN_W: f32 = 140.;
 pub(super) const STAMP_H: f32 = 34.;
 pub(super) const TICK: f32 = 16.;
-
-impl Editing { pub(super) fn anew(on: bool) -> Self { Editing { on, ..Default::default() } } }
 
 impl PdfView {
     // ---- the pages' pictures
@@ -588,7 +585,6 @@ impl PdfView {
         if t.is_some() { self.black.on = false; (self.forms.on, self.forms.at, self.forms.choosing) = (false, None, None); if self.content.on { self.finish_content(cx); self.content.on = false } }
         // words selected first, then the tool: they are marked, and the tool stays away
         if let Some(Tool::Mark(k)) = &t && self.sel.is_some_and(|s| !s.is_empty()) { self.mark_selection(*k, None, cx); return }
-        self.edit.on |= t.is_some();
         self.edit.tool = t;
         (self.edit.picked, self.edit.act, self.edit.menu, self.edit.pointer, self.sel) = (None, None, None, None, None);
         self.hover = Hover::None;
@@ -718,7 +714,7 @@ impl PdfView {
         }
         // away from the words, among annotations: a box around some of them
         let adds = ev.modifiers.shift || ev.modifiers.secondary(cx);
-        let far = self.edit.on && self.target_at(ev.position).is_none() && !self.cache.texts.get(&n).is_some_and(|t| [(0., 0.), (12., 0.), (-12., 0.), (0., 8.), (0., -8.)].iter().any(|d| super::select::on_text(t, x + d.0, y + d.1)));
+        let far = self.can_edit() && self.target_at(ev.position).is_none() && !self.cache.texts.get(&n).is_some_and(|t| [(0., 0.), (12., 0.), (-12., 0.), (0., 8.), (0., -8.)].iter().any(|d| super::select::on_text(t, x + d.0, y + d.1)));
         if far && !self.marks_in(n, None).is_empty() {
             let base = if adds { self.marks_picked().into_iter().filter(|a| a.0 == n).collect() } else { vec![] };
             self.sel = None;

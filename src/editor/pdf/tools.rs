@@ -18,7 +18,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Menu { Marks, Shapes, Stamps, Signs, Insert, Size, Family, Align, Opacity, Picture }
+pub(super) enum Menu { Marks, Stamps, Signs, /// The tools that aren't on the bar, and what is done to the file.
+    More, Size, Family, Align, Opacity, Picture }
+/// The open submenu of `Menu::More`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum More { Shapes, Stamps, File }
+impl More { fn row(self) -> &'static str { match self { More::Shapes => "pdf-more-shapes", More::Stamps => "pdf-more-stamps", More::File => "pdf-more-file" } } }
+
+/// A stretch of the bar's buttons, and the bar over it that says how the one in hand draws.
+#[derive(Default)]
+pub(super) struct Row { pub items: Vec<AnyElement>, pub look: Option<AnyElement> }
+impl ParentElement for Row { fn extend(&mut self, e: impl IntoIterator<Item = AnyElement>) { self.items.extend(e) } }
 
 /// What a file is chosen for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,62 +78,54 @@ pub(super) fn when(d: &str) -> Option<String> {
 fn stamps() -> [&'static str; 5] { [tr("已批准", "APPROVED"), tr("草稿", "DRAFT"), tr("机密", "CONFIDENTIAL"), tr("已作废", "VOID"), tr("已收到", "RECEIVED")] }
 
 impl PdfView {
-    /// The bar of tools, and under it how the one in hand draws.
-    pub(super) fn tool_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The bar's tools: those used most, the others under `⋯`. Always there, so they are found; while the
+    /// page's own content, its form or what is to be blacked out is worked on, that one's instead.
+    pub(super) fn tools(&self, cx: &mut Context<Self>) -> Option<Row> {
+        if !self.can_edit() { return None }
         if self.black.on { return self.black_bar(cx) }
         if self.content.on { return self.content_bar(cx) }
         if self.forms.on { return self.form_bar(cx) }
-        if !self.edit.on { return None }
         let tool = self.edit.tool.as_ref();
-        let pick = |id: &'static str, icon: &'static str, editor: bool, tip: &str, t: Option<Tool>, cx: &mut Context<Self>| {
-            let on = tool == t.as_ref();
+        let pick = |id: &'static str, icon: &'static str, editor: bool, tip: &str, t: Tool, cx: &mut Context<Self>| {
+            let on = tool == Some(&t);
             let b = Button::ghost(id);
-            (if editor { b.editor_icon(icon) } else { b.icon(icon) }).selected(on).tip_label(tip.to_string(), TipSide::Below)
-                .on_click(cx.listener(move |v, _, window, cx| { window.focus(&v.focus, cx); v.take_tool(if on { None } else { t.clone() }, cx) }))
+            (if editor { b.editor_icon(icon) } else { b.icon(icon) }).selected(on).tip_label(tip.to_string(), TipSide::Above)
+                .on_click(cx.listener(move |v, _, window, cx| { window.focus(&v.focus, cx); v.take_tool(if on { None } else { Some(t.clone()) }, cx) }))
         };
         let drop = |id: &'static str, icon: &'static str, tip: &str, m: Menu, on: bool, cx: &mut Context<Self>| {
             let spots = self.spots.clone();
-            Button::ghost(id).icon(icon).icon_end("chevron-down").selected(on || self.edit.menu == Some(m)).has_popup().tip_label(tip.to_string(), TipSide::Below)
+            Button::ghost(id).icon(icon).selected(on || self.edit.menu == Some(m)).has_popup().tip_label(tip.to_string(), TipSide::Above)
                 .child(canvas(move |b, _, _| { spots.borrow_mut().insert(m, b); }, |_, _, _, _| {}).absolute().inset_0())
-                .on_click(cx.listener(move |v, _, _, cx| { v.forms.sign = None; v.edit.menu = if v.edit.menu == Some(m) { None } else { Some(m) }; cx.notify() }))
+                .on_click(cx.listener(move |v, _, _, cx| { v.forms.sign = None; v.edit.sub = None; v.edit.menu = if v.edit.menu == Some(m) { None } else { Some(m) }; cx.notify() }))
         };
         let marks = match tool { Some(Tool::Mark(Markup::Underline)) => "underline", Some(Tool::Mark(Markup::StrikeOut)) => "strikethrough", Some(Tool::Marker) => "pdf-marker", _ => "pdf-highlight" };
-        let shapes = match tool {
-            Some(Tool::Box(Outline::Oval)) => "shape-circle", Some(Tool::Line { arrow: false }) => "shape-line", Some(Tool::Line { arrow: true }) => "excalidraw/arrow",
-            Some(Tool::Callout) => "pdf-callout", Some(Tool::Tick(Tick::Check)) => "check", Some(Tool::Tick(Tick::Cross)) => "x", Some(Tool::Tick(Tick::Dot)) => "circle-filled", _ => "shape-square",
+        // one in hand that isn't on the bar shows where it is
+        let hidden = match tool {
+            Some(Tool::Box(Outline::Rectangle)) => Some("shape-square"), Some(Tool::Box(Outline::Oval)) => Some("shape-circle"),
+            Some(Tool::Line { arrow: false }) => Some("shape-line"), Some(Tool::Line { arrow: true }) => Some("excalidraw/arrow"),
+            Some(Tool::Callout) => Some("pdf-callout"), Some(Tool::Tick(Tick::Check)) => Some("check"), Some(Tool::Tick(Tick::Cross)) => Some("x"), Some(Tool::Tick(Tick::Dot)) => Some("circle-filled"),
+            Some(Tool::Eraser) => Some("eraser"), Some(Tool::Stamp(_)) => Some("pdf-stamp"), Some(Tool::Picture | Tool::File) => Some("excalidraw/image"),
+            _ => None,
         };
-        let sep = || ButtonGroupSeparator::new().my(px(6.));
         let undo = |id: &'static str, icon: &'static str, tip: &str, keys: &str, back: bool, n: usize, cx: &mut Context<Self>| Button::ghost(id).icon(icon).disabled(n == 0)
-            .tip_label(crate::design::tooltip::doc_tip(tip, Some(keys), None), TipSide::Below).on_click(cx.listener(move |v, _, _, cx| v.step_edit(back, cx)));
-        let bar = Toolbar::new("pdf-tools").wraps().occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(pick("pdf-t-select", "pointer", false, tr("选择", "Select"), None, cx))
-            .child(Button::ghost("pdf-t-content").icon("pdf-content").tip_label(tr("编辑原有的文字和图片", "Edit the page’s own text and pictures").into(), TipSide::Below).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.edit_content(true, cx) })))
-            .child(sep())
-            .child(drop("pdf-t-mark", marks, tr("标记文字", "Mark text"), Menu::Marks, matches!(tool, Some(Tool::Mark(_) | Tool::Marker)), cx))
-            .child(pick("pdf-t-note", "sticky-note", false, tr("便签", "Note"), Some(Tool::Note), cx))
-            .child(pick("pdf-t-text", "type", true, tr("文本框", "Text box"), Some(Tool::Text), cx))
-            .child(pick("pdf-t-pen", "pen-line", false, tr("画笔", "Pen"), Some(Tool::Pen), cx))
-            .child(pick("pdf-t-eraser", "eraser", false, tr("橡皮", "Eraser"), Some(Tool::Eraser), cx))
-            .child(drop("pdf-t-shape", shapes, tr("形状", "Shapes"), Menu::Shapes, matches!(tool, Some(Tool::Box(_) | Tool::Line { .. } | Tool::Callout | Tool::Tick(_))), cx))
-            .child(sep())
-            .child(drop("pdf-t-sign", "pdf-sign", tr("签名", "Signature"), Menu::Signs, matches!(tool, Some(Tool::Sign(_))), cx))
-            .child(drop("pdf-t-stamp", "pdf-stamp", tr("图章", "Stamp"), Menu::Stamps, matches!(tool, Some(Tool::Stamp(_))), cx))
-            .child(drop("pdf-t-insert", "excalidraw/image", tr("插入", "Insert"), Menu::Insert, matches!(tool, Some(Tool::Picture | Tool::File)), cx))
-            .child(Button::ghost("pdf-t-more").icon("ellipsis").has_popup().tip_label(tr("页码、水印、拆分等", "Page numbers, watermark, split…").into(), TipSide::Below).child(canvas({ let s = self.side.spots[2].clone(); move |b, _, _| s.set(b) }, |_, _, _, _| {}).absolute().inset_0())
-                .on_click(cx.listener(|v, _, _, cx| { let at = v.side.spots[2].get(); v.open_side_menu(at, super::side::SideMenu::File, cx) })))
-            .child(sep())
+            .tip_label(crate::design::tooltip::doc_tip(tip, Some(keys), None), TipSide::Above).on_click(cx.listener(move |v, _, _, cx| v.step_edit(back, cx)));
+        let mut row = Row::default()
+            .child(drop("pdf-t-mark", marks, tr("标记文字", "Mark text"), Menu::Marks, matches!(tool, Some(Tool::Mark(_) | Tool::Marker)), cx).icon_end("chevron-down"))
+            .child(pick("pdf-t-note", "sticky-note", false, tr("便签", "Note"), Tool::Note, cx))
+            .child(pick("pdf-t-text", "type", true, tr("文本框", "Text box"), Tool::Text, cx))
+            .child(pick("pdf-t-pen", "pen-line", false, tr("画笔", "Pen"), Tool::Pen, cx))
+            .child(drop("pdf-t-sign", "pdf-sign", tr("签名", "Signature"), Menu::Signs, matches!(tool, Some(Tool::Sign(_))), cx).icon_end("chevron-down"))
+            .child(Button::ghost("pdf-t-content").icon("pdf-content").tip_label(tr("编辑原有的文字和图片", "Edit the page’s own text and pictures").into(), TipSide::Above).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.edit_content(true, cx) })))
+            .child(drop("pdf-t-more", hidden.unwrap_or("ellipsis"), tr("更多工具", "More tools"), Menu::More, hidden.is_some(), cx))
+            .child(ButtonGroupSeparator::new().my(px(6.)))
             .child(undo("pdf-t-undo", "arrow-undo", text("撤销"), "⌘ + Z", true, self.edit.undo + self.wet().is_some() as usize, cx))
-            .child(undo("pdf-t-redo", "arrow-redo", text("重做"), "⌘ + Shift + Z", false, self.edit.redo, cx))
-            .child(sep())
-            .child(Button::ghost("pdf-t-close").icon("x").tip_label(tr("收起工具", "Hide tools").into(), TipSide::Below).on_click(cx.listener(|v, _, window, cx| { v.take_tool(None, cx); v.edit.on = false; window.focus(&v.focus, cx); cx.notify() })));
-        let looks = tool.and_then(|t| t.style()).filter(|_| self.edit.picked.is_none()).map(|s| {
+            .child(undo("pdf-t-redo", "arrow-redo", text("重做"), "⌘ + Shift + Z", false, self.edit.redo, cx));
+        row.look = tool.and_then(|t| t.style()).filter(|_| self.edit.picked.is_none()).map(|s| {
             let (l, size) = edit::look(s);
             let line = matches!(s, Style::Pen | Style::Shape) && !matches!(tool, Some(Tool::Tick(_)));
-            self.look_bar("pdf-look", s, l.color, line.then_some(l.width), (s == Style::Shape && matches!(tool, Some(Tool::Box(_)))).then_some(l.fill), (s == Style::Words).then_some(size), vec![], cx)
+            self.look_bar("pdf-look", s, l.color, line.then_some(l.width), (s == Style::Shape && matches!(tool, Some(Tool::Box(_)))).then_some(l.fill), (s == Style::Words).then_some(size), vec![], cx).into_any_element()
         });
-        // under the bar 查找 has at the top right, when that is open
-        let top = if self.find.is_some() { 56. } else { 8. };
-        Some(div().absolute().top(px(top)).left_0().right_0().px(px(8.)).flex().flex_col().items_center().gap(px(6.)).child(bar).children(looks).into_any_element())
+        Some(row)
     }
 
     /// Colours, and what else a kind of thing has: a line's width, a ground, the size of its words.
@@ -171,7 +173,7 @@ impl PdfView {
         let (top, bottom) = (s.y + r.y0 * s.k - vy, s.y + r.y1 * s.k - vy);
         if bottom < 0. || top > vh { return None }
         let h = crate::design::toolbar::TOOLBAR_H;
-        let clear = if self.edit.on { 56. } else { 8. };
+        let clear = 8.;
         let y = if top >= h + 12. + clear { top - h - 12. } else { (bottom + 12.).min(vh - h - 72.).max(clear) };
         let x = (s.x + (r.x0 + r.x1) / 2. * s.k - vx).clamp(200_f32.min(vw / 2.), (vw - 200.).max(vw / 2.));
         let at = (m.page, m.index);
@@ -198,8 +200,7 @@ impl PdfView {
         let at = match self.forms.sign.filter(|_| m == Menu::Signs) { Some((page, r)) => self.in_window(page, &r)?, None => *self.spots.borrow().get(&m)? };
         let me = cx.entity().downgrade();
         let tool = self.edit.tool.clone();
-        let row = |id: usize, icon: &'static str, label: &str, t: Tool, cx: &mut Context<Self>| MenuItem::new(("pdf-tool", id)).icon(icon).label(label.to_string()).selected(tool.as_ref() == Some(&t))
-            .on_click(cx.listener(move |v, _, window, cx| { window.focus(&v.focus, cx); v.take_tool(Some(t.clone()), cx) }));
+        let row = |id: usize, icon: &'static str, label: &str, t: Tool, cx: &mut Context<Self>| tool_row(id, icon, label, t, tool.as_ref(), cx);
         let list = Popover::new("pdf-tool-menu").menu().modal(move |_, cx| { let _ = me.update(cx, |v, cx| { v.edit.menu = None; cx.notify() }); });
         let (list, rows, seps) = match m {
             _ if self.content.on => self.content_menu(m, list, cx),
@@ -210,24 +211,10 @@ impl PdfView {
                 .child(row(2, "strikethrough", tr("删除线", "Strikethrough"), Tool::Mark(Markup::StrikeOut), cx))
                 .child(MenuSeparator::new())
                 .child(row(3, "pdf-marker", tr("荧光笔", "Freehand highlighter"), Tool::Marker, cx)), 4, 1),
-            Menu::Shapes => (list.w(px(crate::design::menu_w::SM))
-                .child(row(0, "shape-square", tr("矩形", "Rectangle"), Tool::Box(Outline::Rectangle), cx))
-                .child(row(1, "shape-circle", tr("椭圆", "Oval"), Tool::Box(Outline::Oval), cx))
-                .child(row(2, "shape-line", tr("直线", "Line"), Tool::Line { arrow: false }, cx))
-                .child(row(3, "excalidraw/arrow", tr("箭头", "Arrow"), Tool::Line { arrow: true }, cx))
-                .child(row(4, "pdf-callout", tr("引线标注", "Callout"), Tool::Callout, cx))
-                .child(MenuSeparator::new())
-                .child(row(5, "check", tr("对勾", "Check mark"), Tool::Tick(Tick::Check), cx))
-                .child(row(6, "x", tr("叉", "Cross"), Tool::Tick(Tick::Cross), cx))
-                .child(row(7, "circle-filled", tr("圆点", "Dot"), Tool::Tick(Tick::Dot), cx)), 8, 1),
+            // a stamp's own words, typed
             Menu::Stamps => {
-                let own = self.stamp_words.as_ref().map(|(f, _)| f.clone());
-                let mut list = list.w(px(crate::design::menu_w::SM));
-                for (i, s) in stamps().into_iter().enumerate() { list = list.child(row(i, "pdf-stamp", s, Tool::Stamp(s.into()), cx)) }
-                (list.child(MenuSeparator::new()).child(match own {
-                    Some(f) => div().px(px(4.)).py(px(2.)).child(Field::new("pdf-stamp-own").sized(FieldSize::Sm).focused(f.read(cx).focus_handle(cx).is_focused(window)).w_full().child(f)).into_any_element(),
-                    None => MenuItem::new("pdf-stamp-other").icon("plus").label(tr("自定义文字", "Custom text")).on_click(cx.listener(|v, _, window, cx| v.own_stamp(window, cx))).into_any_element(),
-                }), 6, 1)
+                let f = self.stamp_words.as_ref().map(|(f, _)| f.clone())?;
+                (list.w(px(crate::design::menu_w::SM)).child(div().px(px(4.)).py(px(2.)).child(Field::new("pdf-stamp-own").sized(FieldSize::Sm).focused(f.read(cx).focus_handle(cx).is_focused(window)).w_full().child(f))), 1, 0)
             }
             Menu::Signs => {
                 let all = kept::all();
@@ -247,9 +234,24 @@ impl PdfView {
                     .child(MenuItem::new("pdf-sign-image").icon("excalidraw/image").label(tr("用图片签名", "Use a picture")).on_click(cx.listener(|v, _, _, cx| v.pick_file(Pick::Picture, cx))));
                 (list, 2 + 2 * n, (n > 0) as usize)
             }
-            Menu::Insert => (list.w(px(crate::design::menu_w::SM))
-                .child(MenuItem::new("pdf-add-image").icon("excalidraw/image").label(tr("图片", "Picture")).on_click(cx.listener(|v, _, _, cx| v.pick_file(Pick::Picture, cx))))
-                .child(MenuItem::new("pdf-add-file").editor_icon("paperclip").label(tr("附件", "Attachment")).on_click(cx.listener(|v, _, _, cx| v.pick_file(Pick::File, cx)))), 2, 0),
+            Menu::More => {
+                let open = self.edit.sub;
+                let me = cx.entity().downgrade();
+                let rest = |to: Option<More>| { let me = me.clone(); crate::design::sub_hover(move |on: &bool, _: &mut Window, cx: &mut App| if *on { let _ = me.update(cx, |v, cx| if v.edit.sub != to { v.edit.sub = to; cx.notify() }); }) };
+                let more = |k: More, icon: &'static str, label: &str, cx: &mut Context<Self>| MenuItem::new(k.row()).icon(icon).label(label.to_string()).submenu(true).open(open == Some(k)).child(crate::design::record_row(k.row()))
+                    .on_hover(rest(Some(k))).on_click(cx.listener(move |v, _, _, cx| { v.edit.sub = Some(k); cx.notify() }));
+                (list.w(px(crate::design::menu_w::SM))
+                    .child(more(More::Shapes, "shape-square", tr("形状", "Shapes"), cx))
+                    .child(more(More::Stamps, "pdf-stamp", tr("图章", "Stamp"), cx))
+                    .child(row(20, "eraser", tr("橡皮", "Eraser"), Tool::Eraser, cx).on_hover(rest(None)))
+                    .child(MenuItem::new("pdf-add-image").icon("excalidraw/image").label(tr("插入图片", "Insert a picture")).on_hover(rest(None)).on_click(cx.listener(|v, _, _, cx| v.pick_file(Pick::Picture, cx))))
+                    .child(MenuItem::new("pdf-add-file").editor_icon("paperclip").label(tr("插入附件", "Attach a file")).on_hover(rest(None)).on_click(cx.listener(|v, _, _, cx| v.pick_file(Pick::File, cx))))
+                    .child(MenuSeparator::new())
+                    .child(super::side::act_row("pdf-s-black", "pdf-blackout", tr("涂黑", "Black out"), |v, _, cx| v.black_out(true, cx), cx).on_hover(rest(None)))
+                    .child(super::side::act_row("pdf-s-form", "ft-check", tr("编辑表单", "Edit form"), |v, _, cx| v.make_form(true, cx), cx).on_hover(rest(None)))
+                    .child(MenuSeparator::new())
+                    .child(more(More::File, "doc-pdf", tr("页面和文件", "Pages and file"), cx)), 8, 2)
+            }
             Menu::Size => {
                 let now = self.edit.picked.and_then(|at| self.mark(at)).and_then(|m| m.size).unwrap_or(edit::look(Style::Words).1);
                 (list.w(px(crate::design::menu_w::SM)).children(SIZES.iter().enumerate().map(|(i, z)| MenuItem::new(("pdf-words-size", i)).label(format!("{z}")).checked((now - z).abs() < 0.1)
@@ -260,6 +262,32 @@ impl PdfView {
         let (p, corner) = menu::hang(at, menu::Align::Start, Some(h));
         Some(deferred(anchored().position(p).anchor(corner).snap_to_window_with_margin(menu::margin())
             .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(list.fit(menu::room(p, corner))))).with_priority(crate::design::layer::MENU).into_any_element())
+    }
+
+    /// The submenu of the row open under `⋯`.
+    pub(super) fn tool_submenu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let k = self.edit.sub.filter(|_| self.edit.menu == Some(Menu::More))?;
+        let at = crate::design::painted_row(k.row())?;
+        let tool = self.edit.tool.clone();
+        let row = |id: usize, icon: &'static str, label: &str, t: Tool, cx: &mut Context<Self>| tool_row(id, icon, label, t, tool.as_ref(), cx);
+        let list = Popover::new("pdf-more-sub").menu().submenu().w(px(crate::design::menu_w::SM));
+        let list = match k {
+            More::Shapes => list
+                .child(row(0, "shape-square", tr("矩形", "Rectangle"), Tool::Box(Outline::Rectangle), cx))
+                .child(row(1, "shape-circle", tr("椭圆", "Oval"), Tool::Box(Outline::Oval), cx))
+                .child(row(2, "shape-line", tr("直线", "Line"), Tool::Line { arrow: false }, cx))
+                .child(row(3, "excalidraw/arrow", tr("箭头", "Arrow"), Tool::Line { arrow: true }, cx))
+                .child(row(4, "pdf-callout", tr("引线标注", "Callout"), Tool::Callout, cx))
+                .child(MenuSeparator::new())
+                .child(row(5, "check", tr("对勾", "Check mark"), Tool::Tick(Tick::Check), cx))
+                .child(row(6, "x", tr("叉", "Cross"), Tool::Tick(Tick::Cross), cx))
+                .child(row(7, "circle-filled", tr("圆点", "Dot"), Tool::Tick(Tick::Dot), cx)),
+            More::Stamps => stamps().into_iter().enumerate().fold(list, |l, (i, s)| l.child(row(i, "pdf-stamp", s, Tool::Stamp(s.into()), cx)))
+                .child(MenuSeparator::new())
+                .child(MenuItem::new("pdf-stamp-other").icon("plus").label(tr("自定义文字", "Custom text")).on_click(cx.listener(|v, _, window, cx| v.own_stamp(window, cx)))),
+            More::File => super::side::file_rows(list, cx),
+        };
+        Some(deferred(crate::design::beside_row(at, false).child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(list))).with_priority(crate::design::layer::MENU).into_any_element())
     }
 
     fn own_stamp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,6 +304,10 @@ impl PdfView {
         });
         window.focus(&f.focus_handle(cx), cx);
         self.stamp_words = Some((f, sub));
+        // in the menu's place
+        let at = self.spots.borrow().get(&Menu::More).copied();
+        if let Some(at) = at { self.spots.borrow_mut().insert(Menu::Stamps, at); }
+        (self.edit.menu, self.edit.sub) = (Some(Menu::Stamps), None);
         cx.notify();
     }
 
@@ -381,7 +413,7 @@ impl PdfView {
         if b.bottom() < px(0.) || b.top() > px(vh) { return None }
         let (l, r, t) = (f32::from(b.left()), f32::from(b.right()), f32::from(b.top()));
         let x = if r + 12. + W <= vw - 8. { r + 12. } else if l - 12. - W >= 8. { l - 12. - W } else { ((l + r - W) / 2.).clamp(8., (vw - W - 8.).max(8.)) };
-        let y = t.clamp(if self.edit.on { 56. } else { 8. }, (vh - 240.).max(56.));
+        let y = t.clamp(8., (vh - 240.).max(8.));
         let mut talk: Vec<AnyElement> = vec![];
         if let Of::Mark(at) = c.of && let Some(all) = &self.edit.marks {
             if let Some(m) = self.mark(at).filter(|m| m.text.is_some() && !c.again) { talk.push(self.said(m, true, cx)) }
@@ -539,6 +571,13 @@ impl PdfView {
         else if edit::sizes(m) { f.dots = edit::handles(&m.rect).map(|h| h.1).to_vec() }
         Some(f)
     }
+}
+
+/// A tool's row in a menu: taken, or put down when it is the one in hand.
+fn tool_row(id: usize, icon: &'static str, label: &str, t: Tool, now: Option<&Tool>, cx: &mut Context<PdfView>) -> MenuItem {
+    let on = now == Some(&t);
+    MenuItem::new(("pdf-tool", id)).icon(icon).label(label.to_string()).selected(on)
+        .on_click(cx.listener(move |v, _, window, cx| { window.focus(&v.focus, cx); v.take_tool((!on).then(|| t.clone()), cx) }))
 }
 
 /// The one a chain of answers begins with.

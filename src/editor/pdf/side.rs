@@ -55,7 +55,7 @@ pub(super) struct Side {
     /// Open, and what it hangs from: a button, or the pointer.
     menu: Option<(Bounds<Pixels>, SideMenu)>,
     /// Where the buttons with a menu are: 插入页面, 更多, and the tool bar's.
-    pub spots: [Rc<Cell<Bounds<Pixels>>>; 3],
+    pub spots: [Rc<Cell<Bounds<Pixels>>>; 2],
     marks: UniformListScrollHandle,
     marks_bar: Rc<crate::design::scroll::ScrollBar>,
     /// A bookmark's new name, being typed.
@@ -456,17 +456,14 @@ impl PdfView {
         let (at, what) = self.side.menu.clone()?;
         let me = cx.entity().downgrade();
         let list = Popover::new("pdf-side-menu").menu().w(px(crate::design::menu_w::SM)).modal(move |_, cx| { let _ = me.update(cx, |v, cx| { v.side.menu = None; cx.notify() }); });
-        let row = |id: &'static str, icon: &'static str, label: &str, f: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| MenuItem::new(id).icon(icon).label(label.to_string())
-            .on_click(cx.listener(move |v, _, window, cx| { v.side.menu = None; f(v, window, cx); cx.notify() }));
+        let row = act_row;
         let blank = |cx: &mut Context<Self>| row("pdf-s-blank", "doc", tr("空白页", "Blank page"), |v, _, cx| v.blank_page(cx), cx);
         let other = |cx: &mut Context<Self>| row("pdf-s-file", "doc-pdf", tr("其他 PDF…", "Another PDF…"), |v, _, cx| v.insert_files(None, None, cx), cx);
-        let size = |cx: &mut Context<Self>| row("pdf-s-size", "page-width", tr("页面尺寸…", "Page size…"), |v, w, cx| v.open_dialog(Kind::Size, w, cx), cx);
-        let crop = |cx: &mut Context<Self>| row("pdf-s-crop", "excalidraw/crop", tr("裁剪…", "Crop…"), |v, w, cx| v.open_dialog(Kind::Crop, w, cx), cx);
         let list = match what {
             SideMenu::Pages => list
                 .child(row("pdf-s-right", "pdf-turn-right", tr("向右转", "Rotate right"), |v, _, cx| v.turn_pages(90, cx), cx))
                 .child(row("pdf-s-left", "pdf-turn-left", tr("向左转", "Rotate left"), |v, _, cx| v.turn_pages(-90, cx), cx))
-                .child(crop(cx)).child(size(cx))
+                .child(crop_row(cx)).child(size_row(cx))
                 .child(MenuSeparator::new())
                 .child(row("pdf-s-copy", "copy", tr("复制一份", "Duplicate"), |v, _, cx| { let p = v.picked_pages(); v.ask(Edit::DuplicatePages(p), vec![], None, false, cx) }, cx))
                 .child(blank(cx).label(tr("插入空白页", "Insert a blank page"))).child(other(cx).label(tr("插入其他 PDF…", "Insert another PDF…")))
@@ -474,27 +471,15 @@ impl PdfView {
                 .child(MenuSeparator::new())
                 .child(row("pdf-s-delete", "bin", text("删除"), |v, _, cx| v.delete_pages(cx), cx).destructive(true)),
             SideMenu::Insert => list.child(blank(cx)).child(other(cx)),
-            SideMenu::File => list
-                .child(row("pdf-s-header", "ft-number", tr("页码和页眉页脚…", "Page numbers and headers…"), |v, w, cx| v.open_dialog(Kind::Header, w, cx), cx))
-                .child(row("pdf-s-mark", "ft-text", tr("水印…", "Watermark…"), |v, w, cx| v.open_dialog(Kind::Watermark, w, cx), cx))
-                .child(row("pdf-s-ground", "palette", tr("背景颜色…", "Background…"), |v, w, cx| v.open_dialog(Kind::Background, w, cx), cx))
-                .child(crop(cx)).child(size(cx))
+            SideMenu::File => file_rows(list, cx)
                 .child(MenuSeparator::new())
-                .child(row("pdf-s-merge", "doc-pdf", tr("并入其他 PDF…", "Merge in another PDF…"), |v, _, cx| { let n = v.sheets.all.len(); v.insert_files(None, Some(n), cx) }, cx))
-                .child(row("pdf-s-split", "excalidraw/distribute-vertically", tr("拆成多个文件…", "Split into files…"), |v, w, cx| v.open_dialog(Kind::Split, w, cx), cx))
-                .child(MenuSeparator::new())
-                .child(row("pdf-s-content", "pdf-content", tr("编辑文字和图片", "Edit text and pictures"), |v, _, cx| v.edit_content(true, cx), cx))
                 .child(row("pdf-s-black", "pdf-blackout", tr("涂黑", "Black out"), |v, _, cx| v.black_out(true, cx), cx))
-                .child(row("pdf-s-form", "ft-check", tr("编辑表单", "Edit form"), |v, _, cx| v.make_form(true, cx), cx))
-                .when(self.has_form(), |l| l.child(row("pdf-s-form-clear", "eraser", tr("清空填写的内容", "Clear the form"), |v, _, cx| v.ask(Edit::ClearForm, vec![], None, false, cx), cx)))
-                .child(MenuSeparator::new())
-                .child(row("pdf-s-lock", "lock", tr("密码…", "Password…"), |v, w, cx| v.open_dialog(Kind::Password, w, cx), cx))
-                .child(row("pdf-s-info", "info", tr("文档信息…", "Document info…"), |v, w, cx| v.open_dialog(Kind::Info, w, cx), cx)),
+                .child(row("pdf-s-form", "ft-check", tr("编辑表单", "Edit form"), |v, _, cx| v.make_form(true, cx), cx)),
             SideMenu::Bookmark(i) => list
                 .child(MenuItem::new("pdf-b-name").icon("pen-line").label(text("重命名")).on_click(cx.listener(move |v, _, window, cx| { v.side.menu = None; v.name_bookmark(i, window, cx) })))
                 .child(MenuItem::new("pdf-b-delete").icon("bin").label(text("删除")).destructive(true).on_click(cx.listener(move |v, _, _, cx| { v.side.menu = None; if let Some(p) = v.outline.path(i) { v.ask(Edit::DeleteBookmark(p), vec![], None, false, cx) } cx.notify() }))),
         };
-        let (rows, seps) = match self.side.menu.as_ref()?.1 { SideMenu::Pages => (9, 2), SideMenu::Insert | SideMenu::Bookmark(_) => (2, 0), SideMenu::File => (12 + self.has_form() as usize, 3) };
+        let (rows, seps) = match self.side.menu.as_ref()?.1 { SideMenu::Pages => (9, 2), SideMenu::Insert | SideMenu::Bookmark(_) => (2, 0), SideMenu::File => (11, 3) };
         let (p, corner) = menu::hang(at, menu::Align::Start, Some(2. * menu::PAD + rows as f32 * menu::ROW_H + seps as f32 * menu::SEP_H));
         Some(deferred(anchored().position(p).anchor(corner).snap_to_window_with_margin(menu::margin())
             .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(list.fit(menu::room(p, corner))))).with_priority(crate::design::layer::MENU).into_any_element())
@@ -592,6 +577,26 @@ impl PdfView {
     /// What the file carries of ours goes.
     pub(super) fn remove_print(&mut self, what: Print, cx: &mut Context<Self>) { let pages = (0..self.sheets.all.len()).collect(); self.ask(Edit::RemovePrint { pages, what }, vec![], None, false, cx) }
     pub(super) fn is_open(&self) -> bool { matches!(self.state, State::Open) }
+}
+
+/// A row that does something to the file, whichever menu it is in.
+pub(super) fn act_row(id: &'static str, icon: &'static str, label: &str, f: fn(&mut PdfView, &mut Window, &mut Context<PdfView>), cx: &mut Context<PdfView>) -> MenuItem {
+    MenuItem::new(id).icon(icon).label(label.to_string()).on_click(cx.listener(move |v, _, window, cx| { (v.side.menu, v.edit.menu) = (None, None); f(v, window, cx); cx.notify() }))
+}
+fn size_row(cx: &mut Context<PdfView>) -> MenuItem { act_row("pdf-s-size", "page-width", tr("页面尺寸…", "Page size…"), |v, w, cx| v.open_dialog(Kind::Size, w, cx), cx) }
+fn crop_row(cx: &mut Context<PdfView>) -> MenuItem { act_row("pdf-s-crop", "excalidraw/crop", tr("裁剪…", "Crop…"), |v, w, cx| v.open_dialog(Kind::Crop, w, cx), cx) }
+/// What is done to every page, or to the file: nine rows and two rules.
+pub(super) fn file_rows(list: Popover, cx: &mut Context<PdfView>) -> Popover {
+    list.child(act_row("pdf-s-header", "ft-number", tr("页码和页眉页脚…", "Page numbers and headers…"), |v, w, cx| v.open_dialog(Kind::Header, w, cx), cx))
+        .child(act_row("pdf-s-mark", "ft-text", tr("水印…", "Watermark…"), |v, w, cx| v.open_dialog(Kind::Watermark, w, cx), cx))
+        .child(act_row("pdf-s-ground", "palette", tr("背景颜色…", "Background…"), |v, w, cx| v.open_dialog(Kind::Background, w, cx), cx))
+        .child(crop_row(cx)).child(size_row(cx))
+        .child(MenuSeparator::new())
+        .child(act_row("pdf-s-merge", "doc-pdf", tr("并入其他 PDF…", "Merge in another PDF…"), |v, _, cx| { let n = v.sheets.all.len(); v.insert_files(None, Some(n), cx) }, cx))
+        .child(act_row("pdf-s-split", "excalidraw/distribute-vertically", tr("拆成多个文件…", "Split into files…"), |v, w, cx| v.open_dialog(Kind::Split, w, cx), cx))
+        .child(MenuSeparator::new())
+        .child(act_row("pdf-s-lock", "lock", tr("密码…", "Password…"), |v, w, cx| v.open_dialog(Kind::Password, w, cx), cx))
+        .child(act_row("pdf-s-info", "info", tr("文档信息…", "Document info…"), |v, w, cx| v.open_dialog(Kind::Info, w, cx), cx))
 }
 
 #[cfg(test)]
