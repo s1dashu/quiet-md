@@ -801,7 +801,7 @@ impl PdfView {
         let (words, picture) = (matches!(self.content.tool, Some(New::Words)), matches!(self.content.tool, Some(New::Picture(..))));
         let undo = |id: &'static str, icon: &'static str, tip: &str, keys: &str, back: bool, n: usize, cx: &mut Context<Self>| Button::ghost(id).icon(icon).disabled(n == 0)
             .tip_label(crate::design::tooltip::doc_tip(tip, Some(keys), None), TipSide::Below).on_click(cx.listener(move |v, _, _, cx| v.step_edit(back, cx)));
-        let bar = Toolbar::new("pdf-content-tools").occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let bar = Toolbar::new("pdf-content-tools").wraps().occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Button::ghost("pdf-c-select").icon("pointer").selected(!words && !picture).tip_label(tr("选择", "Select").into(), TipSide::Below).on_click(cx.listener(|v, _, _, cx| { v.content.tool = None; cx.notify() })))
             .child(sep())
             .child(Button::ghost("pdf-c-words").editor_icon("type").label(tr("加文字", "Add text")).selected(words).on_click(cx.listener(move |v, _, window, cx| {
@@ -818,7 +818,7 @@ impl PdfView {
             .child(Button::ghost("pdf-c-done").label(tr("完成", "Done")).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.edit_content(false, cx) })));
         let top = if self.find.is_some() { 56. } else { 8. };
         let look = words.then(|| self.dress_bar(None, &self.content.look, cx));
-        Some(div().absolute().top(px(top)).left_0().right_0().flex().flex_col().items_center().gap(px(6.)).child(bar).children(look).into_any_element())
+        Some(div().absolute().top(px(top)).left_0().right_0().px(px(8.)).flex().flex_col().items_center().gap(px(6.)).child(bar).children(look).into_any_element())
     }
 
     /// How words look: face, size, weight, colour, where their lines stand.

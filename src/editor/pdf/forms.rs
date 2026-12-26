@@ -459,7 +459,7 @@ impl PdfView {
         if !self.forms.on { return None }
         let sep = || ButtonGroupSeparator::new().my(px(6.));
         let some = self.has_form();
-        let bar = Toolbar::new("pdf-form-tools").occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let bar = Toolbar::new("pdf-form-tools").wraps().occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Button::ghost("pdf-f-select").icon("pointer").selected(self.forms.tool.is_none()).tip_label(tr("选择", "Select").into(), TipSide::Below).on_click(cx.listener(|v, _, _, cx| { v.forms.tool = None; cx.notify() })))
             .child(sep())
             .children(NEW.into_iter().enumerate().map(|(i, (k, icon))| {
@@ -479,7 +479,7 @@ impl PdfView {
             .child(sep())
             .child(Button::ghost("pdf-f-done").label(tr("完成", "Done")).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.make_form(false, cx) })));
         let top = if self.find.is_some() { 56. } else { 8. };
-        Some(div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(bar).into_any_element())
+        Some(div().absolute().top(px(top)).left_0().right_0().px(px(8.)).flex().justify_center().child(bar).into_any_element())
     }
 
     /// By the field picked: what it is called, its settings, and taking it away.

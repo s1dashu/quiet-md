@@ -1024,7 +1024,7 @@ impl SettingsView {
                         |w, i, cx| { if let Err(e) = w.store.set_assets_beside(i == 0) { log::warn!("图片存放位置: {e}"); } cx.notify(); }, cx)).into_any_element(),
             ]))
             .child(group("group-comments", Some(tr("评论", "Comments")), vec![
-                row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档不再自动展开评论栏，点顶栏的评论按钮打开；鼠标停在评论的文字上可以快速查看。", "When needed: documents don’t open the pane on their own; the Comments button in the top bar opens it. Rest the pointer on commented text for a quick look.")),
+                row(tr("评论栏", "Comments pane"), desc(tr("需要时打开：文档和 PDF 不再自动展开评论栏。文档点顶栏的评论按钮打开，PDF 点页面右上角的评论按钮；在文档里，鼠标停在评论的文字上可以快速查看。", "When needed: documents and PDFs don’t open the pane on their own. The Comments button opens it: in the top bar for a document, at the top right of the page for a PDF. In a document, rest the pointer on commented text for a quick look.")),
                     segmented("pref-comment-pane", &[tr("始终显示", "Always"), tr("需要时打开", "When needed")], usize::from(p.comment_pane == "demand"),
                         |w, i, cx| w.set_pref(|p| p.comment_pane = if i == 1 { "demand".into() } else { String::new() }, cx), cx)).into_any_element(),
             ]))

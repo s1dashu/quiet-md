@@ -95,7 +95,7 @@ impl PdfView {
         let sep = || ButtonGroupSeparator::new().my(px(6.));
         let undo = |id: &'static str, icon: &'static str, tip: &str, keys: &str, back: bool, n: usize, cx: &mut Context<Self>| Button::ghost(id).icon(icon).disabled(n == 0)
             .tip_label(crate::design::tooltip::doc_tip(tip, Some(keys), None), TipSide::Below).on_click(cx.listener(move |v, _, _, cx| v.step_edit(back, cx)));
-        let bar = Toolbar::new("pdf-tools").occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let bar = Toolbar::new("pdf-tools").wraps().occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(pick("pdf-t-select", "pointer", false, tr("选择", "Select"), None, cx))
             .child(Button::ghost("pdf-t-content").icon("pdf-content").tip_label(tr("编辑原有的文字和图片", "Edit the page’s own text and pictures").into(), TipSide::Below).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.edit_content(true, cx) })))
             .child(sep())
@@ -123,7 +123,7 @@ impl PdfView {
         });
         // under the bar 查找 has at the top right, when that is open
         let top = if self.find.is_some() { 56. } else { 8. };
-        Some(div().absolute().top(px(top)).left_0().right_0().flex().flex_col().items_center().gap(px(6.)).child(bar).children(looks).into_any_element())
+        Some(div().absolute().top(px(top)).left_0().right_0().px(px(8.)).flex().flex_col().items_center().gap(px(6.)).child(bar).children(looks).into_any_element())
     }
 
     /// Colours, and what else a kind of thing has: a line's width, a ground, the size of its words.

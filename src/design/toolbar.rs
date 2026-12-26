@@ -240,10 +240,12 @@ impl RenderOnce for ButtonGroupSeparator {
 /// A floating toolbar: the popover's face and edge (`shadow::popover()`), p-1, its items 4 apart
 /// in one row. `overlay` hangs dropdowns off it (absolutely placed, from its top-left corner).
 #[derive(IntoElement)]
-pub struct Toolbar { pop: super::Popover, items: Vec<AnyElement>, over: Vec<AnyElement> }
+pub struct Toolbar { pop: super::Popover, items: Vec<AnyElement>, over: Vec<AnyElement>, wraps: bool }
 
 impl Toolbar {
-    pub fn new(id: impl Into<ElementId>) -> Self { Toolbar { pop: super::Popover::new(id).still(), items: vec![], over: vec![] } }
+    pub fn new(id: impl Into<ElementId>) -> Self { Toolbar { pop: super::Popover::new(id).still(), items: vec![], over: vec![], wraps: false } }
+    /// As wide as what holds it at most: what has no room goes on in another row.
+    pub fn wraps(mut self) -> Self { self.wraps = true; self }
     pub fn overlay(mut self, e: impl IntoElement) -> Self { self.over.push(e.into_any_element()); self }
     pub fn overlays(mut self, e: impl IntoIterator<Item = impl IntoElement>) -> Self { self.over.extend(e.into_iter().map(|e| e.into_any_element())); self }
 }
@@ -254,8 +256,9 @@ impl StatefulInteractiveElement for Toolbar {}
 
 impl RenderOnce for Toolbar {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.pop.relative().p(px(TOOLBAR_PAD))
-            .child(div().h(px(TOOLBAR_H - 2. * TOOLBAR_PAD)).flex().items_center().gap(px(TOOLBAR_GAP)).children(self.items))
+        let row = px(TOOLBAR_H - 2. * TOOLBAR_PAD);
+        self.pop.relative().p(px(TOOLBAR_PAD)).when(self.wraps, |d| d.max_w_full())
+            .child(div().map(|d| if self.wraps { d.min_h(row).flex_wrap().justify_center() } else { d.h(row) }).flex().items_center().gap(px(TOOLBAR_GAP)).children(self.items))
             .children(self.over)
     }
 }
