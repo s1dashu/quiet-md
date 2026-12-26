@@ -56,6 +56,7 @@ fn stamps() -> [&'static str; 5] { [tr("已批准", "APPROVED"), tr("草稿", "D
 impl PdfView {
     /// The bar of tools, and under it how the one in hand draws.
     pub(super) fn tool_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.forms.on { return self.form_bar(cx) }
         if !self.edit.on { return None }
         let tool = self.edit.tool.as_ref();
         let pick = |id: &'static str, icon: &'static str, editor: bool, tip: &str, t: Option<Tool>, cx: &mut Context<Self>| {
@@ -68,7 +69,7 @@ impl PdfView {
             let spots = self.spots.clone();
             Button::ghost(id).icon(icon).icon_end("chevron-down").selected(on || self.edit.menu == Some(m)).has_popup().tip_label(tip.to_string(), TipSide::Below)
                 .child(canvas(move |b, _, _| { spots.borrow_mut().insert(m, b); }, |_, _, _, _| {}).absolute().inset_0())
-                .on_click(cx.listener(move |v, _, _, cx| { v.edit.menu = if v.edit.menu == Some(m) { None } else { Some(m) }; cx.notify() }))
+                .on_click(cx.listener(move |v, _, _, cx| { v.forms.sign = None; v.edit.menu = if v.edit.menu == Some(m) { None } else { Some(m) }; cx.notify() }))
         };
         let marks = match tool { Some(Tool::Mark(Markup::Underline)) => "underline", Some(Tool::Mark(Markup::StrikeOut)) => "strikethrough", Some(Tool::Marker) => "pdf-marker", _ => "pdf-highlight" };
         let shapes = match tool {
@@ -172,7 +173,7 @@ impl PdfView {
     /// The menu a button of the bar opened.
     pub(super) fn tool_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.edit.menu?;
-        let at = *self.spots.borrow().get(&m)?;
+        let at = match self.forms.sign.filter(|_| m == Menu::Signs) { Some((page, r)) => self.in_window(page, &r)?, None => *self.spots.borrow().get(&m)? };
         let me = cx.entity().downgrade();
         let tool = self.edit.tool.clone();
         let row = |id: usize, icon: &'static str, label: &str, t: Tool, cx: &mut Context<Self>| MenuItem::new(("pdf-tool", id)).icon(icon).label(label.to_string()).selected(tool.as_ref() == Some(&t))
@@ -334,8 +335,9 @@ impl PdfView {
 
     // ---- a comment
 
+    pub(super) fn in_window(&self, page: usize, r: &Rect) -> Option<Bounds<Pixels>> { self.in_pane(page, r).map(|b| b + self.area.get().origin) }
     /// Where a rectangle of a page is in the pane.
-    fn in_pane(&self, page: usize, r: &Rect) -> Option<Bounds<Pixels>> {
+    pub(super) fn in_pane(&self, page: usize, r: &Rect) -> Option<Bounds<Pixels>> {
         let s = self.sheets.all.get(page)?;
         let (vx, vy, ..) = self.window_on();
         Some(Bounds::new(point(px(s.x + r.x0 * s.k - vx), px(s.y + r.y0 * s.k - vy)), size(px((r.x1 - r.x0) * s.k), px((r.y1 - r.y0) * s.k))))
@@ -489,7 +491,7 @@ fn thread(all: &[Mark], mut at: (usize, usize)) -> (usize, usize) {
     at
 }
 
-fn side_cursor(s: (i8, i8)) -> CursorStyle {
+pub(super) fn side_cursor(s: (i8, i8)) -> CursorStyle {
     match s { (0, _) => CursorStyle::ResizeUpDown, (_, 0) => CursorStyle::ResizeLeftRight, (a, b) if a == b => CursorStyle::ResizeUpLeftDownRight, _ => CursorStyle::ResizeUpRightDownLeft }
 }
 
@@ -497,7 +499,7 @@ fn side_cursor(s: (i8, i8)) -> CursorStyle {
 pub(super) enum Over { #[default] None, Mark, Handle(edit::Handle) }
 
 #[derive(Clone)]
-pub(super) struct Frame { boxes: Vec<Rect>, dots: Vec<Pt> }
+pub(super) struct Frame { pub boxes: Vec<Rect>, pub dots: Vec<Pt> }
 
 /// Strokes, each point where `at` puts it, in the curve the file draws.
 fn ink(strokes: &[Vec<Pt>], at: impl Fn(&Pt) -> Point<Pixels>, width: f32, c: Hsla, window: &mut Window) {
@@ -534,7 +536,7 @@ fn oval(b: Bounds<Pixels>, mut pb: PathBuilder) -> Option<gpui::Path> {
 }
 
 /// `what` on a sheet at `at` whose points are `k` pixels; `pictures` is what the sheet shows.
-pub(super) fn paint_seen(what: &Seen, at: Point<Pixels>, k: f32, pictures: &[(super::Box4, Arc<RenderImage>)], window: &mut Window) {
+pub(super) fn paint_seen(what: &Seen, at: Point<Pixels>, k: f32, pictures: &[(super::Box4, Arc<RenderImage>)], window: &mut Window, cx: &mut App) {
     let p = |q: &Pt| at + point(px(q.0 * k), px(q.1 * k));
     let b = |r: &Rect| Bounds::from_corners(p(&(r.x0, r.y0)), p(&(r.x1, r.y1)));
     match what {
@@ -545,6 +547,21 @@ pub(super) fn paint_seen(what: &Seen, at: Point<Pixels>, k: f32, pictures: &[(su
             window.with_content_mask(Some(ContentMask { bounds: b(to) }), |window| for (pic, im) in pictures {
                 let place = Bounds::new(p(&(to.x0 - from.x0 * sx, to.y0 - from.y0 * sy)) + point(px(pic.0 * sx), px(pic.1 * sy)), size(px(pic.2 * sx), px(pic.3 * sy)));
                 let _ = window.paint_image(place, place, Corners::default(), im.clone(), 0, false);
+            });
+        }
+        Seen::Words { rect, text, size: z, lines, align } => {
+            let q = b(rect).inset(px(k));
+            window.paint_quad(fill(q, gpui::white()));
+            let (z, high) = (px(z * k), px(z * k * 1.15));
+            let run = |t: &str| TextRun { len: t.len(), font: font(if cfg!(target_os = "linux") { "DejaVu Sans" } else { "Arial" }), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            let pad = px(k);
+            let Ok(shaped) = window.text_system().shape_text(text.clone().into(), z, &[run(text)], lines.then_some(q.size.width - pad * 2.), None) else { return };
+            let mut y = if *lines { q.top() + pad } else { q.center().y - high / 2. };
+            window.with_content_mask(Some(ContentMask { bounds: q }), |window| for l in shaped {
+                let x = match align { 1 => q.center().x - l.width() / 2., 2 => q.right() - pad - l.width(), _ => q.left() + pad };
+                let tall = l.size(high).height;
+                let _ = l.paint(point(x, y), high, TextAlign::Left, None, window, cx);
+                y += tall;
             });
         }
         Seen::New(shape, l) => {

@@ -100,6 +100,8 @@ pub(super) struct Ghost { id: u64, pub page: usize, pub what: Seen, until: Optio
 #[derive(Clone)]
 pub(super) enum Seen {
     New(Shape, Look),
+    /// What was typed in a form's field, over what it had.
+    Words { rect: Rect, text: String, size: f32, lines: bool, align: u8 },
     /// What is at `from` on the page's picture, at `to`.
     Moved { from: Rect, to: Rect },
 }
@@ -189,7 +191,7 @@ fn hit_line(a: Pt, b: Pt, p: Pt) -> f32 {
     let t = if dx == 0. && dy == 0. { 0. } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0., 1.) };
     (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
-fn inside(r: &Rect, p: Pt, by: f32) -> bool { p.0 >= r.x0 - by && p.0 <= r.x1 + by && p.1 >= r.y0 - by && p.1 <= r.y1 + by }
+pub(super) fn inside(r: &Rect, p: Pt, by: f32) -> bool { p.0 >= r.x0 - by && p.0 <= r.x1 + by && p.1 >= r.y0 - by && p.1 <= r.y1 + by }
 
 /// Whether a press at `p` is on `m`; `by` is what counts as near, in points.
 pub(super) fn on_mark(m: &Mark, p: Pt, by: f32) -> bool {
@@ -209,7 +211,7 @@ pub(super) fn sizes(m: &Mark) -> bool { !is_markup(m) && !is_line(m) && !m.locke
 pub(super) fn moves(m: &Mark) -> bool { !is_markup(m) && !m.locked }
 
 /// `r` with the corner or side `side` at `p`; `even` keeps its proportions.
-fn sized(r: &Rect, side: (i8, i8), p: Pt, even: bool) -> Rect {
+pub(super) fn sized(r: &Rect, side: (i8, i8), p: Pt, even: bool) -> Rect {
     const LEAST: f32 = 6.;
     let mut o = *r;
     match side.0 { -1 => o.x0 = p.0.min(o.x1 - LEAST), 1 => o.x1 = p.0.max(o.x0 + LEAST), _ => {} }
@@ -259,6 +261,9 @@ impl PdfView {
         let up = self.tiles_seen(n).iter().all(|(k, _): &(Key, _)| self.cache.sharp.get(k).is_some_and(|p| p.rev == rev));
         if up { self.edit.ghosts.retain(|g| g.page != n || g.until.is_none_or(|u| u > rev)) }
     }
+
+    /// No change is on its way.
+    pub(super) fn quiet_now(&self) -> bool { self.edit.busy.is_none() && self.edit.queue.is_empty() }
 
     pub(super) fn can_edit(&self) -> bool { cfg!(test) || self.doc.as_ref().is_some_and(|d| d.isolated()) }
 
@@ -311,26 +316,29 @@ impl PdfView {
         let work = cx.background_executor().spawn(async move {
             let (ask, done) = make(&*doc, &m)?;
             let marks = if matches!(done, Ok(Some(_))) { doc.marks().ok() } else { None };
-            Some((ask, done, marks))
+            let form = match (&done, &ask) { (Ok(Some(d)), Ask::Do { edit, .. }) => super::forms::touches(edit) || d.touched == Touched::All, (Ok(Some(_)), _) => true, _ => false };
+            let fields = if form { doc.fields().ok() } else { None };
+            Some((ask, done, marks, fields))
         });
         self.edit.busy = Some((cx.spawn(async move |this, cx| {
-            let Some((ask, done, marks)) = work.await else { return };
+            let Some((ask, done, marks, fields)) = work.await else { return };
             let _ = this.update(cx, |v, cx| {
                 v.edit.busy = None;
-                v.asked(ask, done, marks, cx);
+                v.asked(ask, done, marks, fields, cx);
                 v.next_ask(cx);
                 cx.notify();
             });
         }), making));
     }
 
-    fn asked(&mut self, ask: Ask, done: Result<Option<quiet_pdf::Edited>, quiet_pdf::Error>, marks: Option<Vec<Mark>>, cx: &mut Context<Self>) {
+    fn asked(&mut self, ask: Ask, done: Result<Option<quiet_pdf::Edited>, quiet_pdf::Error>, marks: Option<Vec<Mark>>, fields: Option<Vec<quiet_pdf::edit::Field>>, cx: &mut Context<Self>) {
         let (ghost, pick, quiet) = match &ask { Ask::Do { ghost, pick, quiet, .. } => (*ghost, *pick, *quiet), Ask::Step(_) => (None, false, false) };
         match done {
             Ok(None) => {}
             Ok(Some(done)) => {
                 (self.edit.undo, self.edit.redo) = (done.undo, done.redo);
                 if let Some(m) = marks { self.edit.marks = Some(Arc::new(m)) }
+                if let Some(f) = fields { self.fields_came(f, match &ask { Ask::Do { edit, .. } => Some(edit), _ => None }, cx) }
                 match &done.touched {
                     Touched::Pages(pages) => for p in pages {
                         *self.edit.revs.entry(*p).or_insert(0) += 1;
@@ -356,7 +364,10 @@ impl PdfView {
                 if cfg!(test) { eprintln!("pdf edit: {e}") }
                 log::info!("pdf edit: {e}");
                 if quiet { return }
+                let filled = matches!(&ask, Ask::Do { edit: Edit::Fill { .. }, .. });
                 self.say(match e {
+                    quiet_pdf::Error::Nothing => tr("没有找到可以填写的地方", "Nothing to fill in was found"),
+                    quiet_pdf::Error::Refused(_) if filled => tr("这里填不了这个内容，检查一下格式", "That doesn’t fit this field. Check how it is written."),
                     quiet_pdf::Error::Forbidden => tr("文件的作者不允许修改", "The file’s author doesn’t allow changes"),
                     quiet_pdf::Error::Password => tr("那个文件有密码，先在 Quiet 里打开它，去掉密码再插入", "That file has a password. Take it off first, then insert it."),
                     _ => tr("没能修改这个文件", "The change couldn’t be made"),
@@ -420,6 +431,7 @@ impl PdfView {
     /// Saved before going on: the window or the app closes.
     pub(super) fn save_now(&mut self, cx: &mut Context<Self>) {
         self.finish_words(cx);
+        self.end_typing(cx);
         self.lift_pen(cx);
         // what is still on its way, here and now
         if let Some(doc) = self.doc.clone() {
@@ -429,8 +441,8 @@ impl PdfView {
             let queue = std::mem::take(&mut self.edit.queue);
             for m in first.into_iter().chain(queue.into_iter().map(|a| Arc::new(std::sync::Mutex::new(Some(a))))) {
                 if let Some((a, done)) = make(&*doc, &m) {
-                    let marks = doc.marks().ok();
-                    self.asked(a, done, marks, cx);
+                    let (marks, fields) = (doc.marks().ok(), doc.fields().ok());
+                    self.asked(a, done, marks, fields, cx);
                 }
             }
             if !self.edit.unsaved && !self.edit.writing { return }
@@ -462,7 +474,7 @@ impl PdfView {
 
     /// The view goes: what it hasn't saved is, off the main thread.
     pub(super) fn save_leaving(&mut self, cx: &mut App) {
-        let words = self.words_edit(cx);
+        let words = self.words_edit(cx).or_else(|| self.typing_edit(cx));
         let pen = self.edit.pen.take().map(|p| (pen_edit(&p), Vec::new()));
         let first = self.edit.busy.take().map(|b| b.1);
         let queue: Vec<Ask> = std::mem::take(&mut self.edit.queue).into();
@@ -484,8 +496,20 @@ impl PdfView {
 
     pub(super) fn take_tool(&mut self, t: Option<Tool>, cx: &mut Context<Self>) {
         self.finish_words(cx);
+        self.end_typing(cx);
         self.close_card(cx);
         self.lift_pen(cx);
+        // signed where the form asks for it
+        if let Some(Tool::Sign(s)) = &t && let Some((page, r)) = self.forms.sign.take() {
+            let tall = s.iter().flatten().map(|p| p.1).fold(0.01, f32::max);
+            let w = (r.width() * 0.9).min(r.height() * 0.9 / tall);
+            let shape = Shape::Signature(placed(s, ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.), w));
+            let l = look(Style::Sign).0;
+            self.edit.menu = None;
+            return self.ask(Edit::Add { page, shape: shape.clone(), look: l, text: String::new() }, vec![], Some((page, Seen::New(shape, l))), true, cx)
+        }
+        self.forms.sign = None;
+        if t.is_some() { (self.forms.on, self.forms.at, self.forms.choosing) = (false, None, None) }
         // words selected first, then the tool: they are marked, and the tool stays away
         if let Some(Tool::Mark(k)) = &t && self.sel.is_some_and(|s| !s.is_empty()) { self.mark_selection(*k, None, cx); return }
         self.edit.on |= t.is_some();
@@ -523,7 +547,7 @@ impl PdfView {
     }
 
     /// A point of the window on page `n`, kept inside it.
-    fn within(&self, n: usize, p: Point<Pixels>) -> Option<Pt> {
+    pub(super) fn within(&self, n: usize, p: Point<Pixels>) -> Option<Pt> {
         let (vx, vy, ..) = self.window_on();
         let at = p - self.area.get().origin;
         let s = self.sheets.all.get(n)?;

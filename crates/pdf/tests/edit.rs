@@ -248,8 +248,37 @@ fn a_form_is_made_and_filled() {
     c.edit(&Edit::ClearForm, &[]).unwrap();
     let g = c.fields().unwrap();
     assert!(g[0].value.join("").is_empty() && !g[1].boxes[0].2);
-    c.edit(&Edit::DeleteField(f[0].name.clone()), &[]).unwrap();
+    c.edit(&Edit::DeleteField { name: f[0].name.clone(), at: 0 }, &[]).unwrap();
     assert_eq!(c.fields().unwrap().len(), 2);
+}
+
+#[test]
+fn fields_are_worked_out_and_found() {
+    let c = open(hello(false));
+    let e = |x: Edit| c.edit(&x, &[]).unwrap_or_else(|e| panic!("{x:?}: {e}"));
+    for (i, n) in ["单价", "数量", "合计"].into_iter().enumerate() {
+        let y = 300. + 40. * i as f32;
+        let was: Vec<String> = c.fields().unwrap().into_iter().map(|f| f.name).collect();
+        e(Edit::AddField { page: 0, rect: r(100., y, 300., y + 24.), kind: FieldKind::Text { lines: false } });
+        let new = c.fields().unwrap().into_iter().find(|f| !was.contains(&f.name)).unwrap().name;
+        e(Edit::SetField { name: new, props: Props { name: Some(n.into()), format: Some(Format::Number { decimals: 2 }), ..Default::default() } });
+    }
+    e(Edit::SetField { name: "合计".into(), props: Props { calc: Some(Calc::Of(Op::Product, vec!["单价".into(), "数量".into()])), read_only: Some(true), tip: Some("算出来的".into()), size: Some(14.), rect: Some((0, r(100., 400., 260., 430.))), ..Default::default() } });
+    e(Edit::Fill { field: "单价".into(), value: Value::Text("1200.5".into()) });
+    e(Edit::Fill { field: "数量".into(), value: Value::Text("2".into()) });
+    let f = open(saved(&c)).fields().unwrap();
+    let t = f.iter().find(|f| f.name == "合计").unwrap();
+    assert_eq!((t.value.concat().parse::<f32>().unwrap(), t.read_only, t.size, &t.format), (2401., true, 14., &Format::Number { decimals: 2 }), "{t:?}");
+    assert_eq!(t.calc, Calc::Of(Op::Product, vec!["单价".into(), "数量".into()]));
+    assert!(near(&t.boxes[0].1, &r(100., 400., 260., 430.), 1.));
+    assert!(ink(&c, 0, t.boxes[0].1, None) > 30, "and shown");
+    // two buttons of one choice
+    for (i, y) in [(1, 500.), (2, 530.)] { e(Edit::AddField { page: 0, rect: r(100., y, 116., y + 16.), kind: FieldKind::Radio { group: Some("选一个".into()), name: i.to_string() } }); }
+    let radio = |c: &Client| c.fields().unwrap().into_iter().find(|f| f.kind == Kind::Radio).unwrap();
+    e(Edit::Fill { field: "选一个".into(), value: Value::Radio(1) });
+    assert_eq!(radio(&c).boxes.iter().map(|b| b.2).collect::<Vec<_>>(), [false, true]);
+    e(Edit::DeleteField { name: "选一个".into(), at: 0 });
+    assert_eq!(radio(&c).boxes.len(), 1);
 }
 
 #[test]
@@ -327,6 +356,16 @@ fn sheet() {
 }
 
 /// How long a change takes in real files, and that each still opens: `FDL_PDF_REAL=<folder>`.
+#[test]
+#[ignore]
+fn fields_found() {
+    let c = open(std::fs::read(std::env::var("FDL_PDF").unwrap()).unwrap());
+    let t = std::time::Instant::now();
+    let n = c.pages().len().min(5);
+    println!("{:?} {:?}", c.edit(&Edit::FindFields((0..n).collect()), &[]).map(|e| e.touched), t.elapsed());
+    for f in c.fields().unwrap() { println!("{:?} {} {:?}", f.kind, f.name, f.boxes) }
+}
+
 #[test]
 #[ignore]
 fn real() {

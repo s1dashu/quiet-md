@@ -16,6 +16,7 @@ use pdfcraft_annot as an;
 use pdfcraft_cos as cos;
 use pdfcraft_edit as ed;
 use pdfcraft_forms as forms;
+use pdfcraft_forms::af;
 use pdfcraft_organize as org;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -70,6 +71,29 @@ pub enum Value { Text(String), Check(bool), /// A radio button, by its place amo
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FieldKind { Text { lines: bool }, Date, CheckBox, Radio { group: Option<String>, name: String }, Combo(Vec<String>), List(Vec<String>), Signature }
+
+/// How what is typed in a field reads: `1234.5` as `1,234.50`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Format { None, Number { decimals: u8 }, Percent { decimals: u8 }, Date, /// One this kernel keeps but doesn't set.
+    Other }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Op { Sum, Product, Average, Least, Most }
+
+/// A field worked out from others.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Calc { None, Of(Op, Vec<String>), /// `Price * Count`, by the fields' names.
+    Formula(String), /// A script of the file's own, which isn't run.
+    Other }
+
+/// What of a field to change; `None` leaves it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Props {
+    pub name: Option<String>, pub tip: Option<String>, pub required: Option<bool>, pub read_only: Option<bool>, pub lines: Option<bool>,
+    pub max_len: Option<Option<usize>>, pub options: Option<Vec<String>>, /// 0 fits the words to the box.
+    pub size: Option<f32>, pub format: Option<Format>, pub calc: Option<Calc>, /// Which of its boxes, and where to.
+    pub rect: Option<(usize, Rect)>,
+}
 
 /// Which edge of a page a line of text goes along.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -137,7 +161,11 @@ pub enum Edit {
     Fill { field: String, value: Value },
     ClearForm,
     AddField { page: usize, rect: Rect, kind: FieldKind },
-    DeleteField(String),
+    SetField { name: String, props: Props },
+    /// One of its boxes: a radio button of several. The last takes the field with it.
+    DeleteField { name: String, at: usize },
+    /// Fields where a page has blanks, boxes and rules for them (its words come with the call, `words`).
+    FindFields(Pages),
 
     /// Asked for on opening from now on; `None` takes the password off.
     SetPassword(Option<String>),
@@ -181,6 +209,16 @@ pub struct Field {
     pub read_only: bool,
     pub required: bool,
     pub max_len: Option<usize>,
+    /// Several of its choices at once.
+    pub multi: bool,
+    /// 0 left, 1 middle, 2 right.
+    pub align: u8,
+    /// Its words' size; 0 fits them to the box.
+    pub size: f32,
+    pub format: Format,
+    pub calc: Calc,
+    /// Its place in the order Tab goes in.
+    pub tab: usize,
     /// Where it shows: page, box, and for a check or radio button whether it is on.
     pub boxes: Vec<(usize, Rect, bool)>,
 }
@@ -322,7 +360,7 @@ impl Session {
             Edit::Fill { .. } | Edit::ClearForm => p.fill_forms() || p.annotate(),
             Edit::Rotate { .. } | Edit::DeletePages(_) | Edit::MovePages { .. } | Edit::DuplicatePages(_) | Edit::InsertBlank { .. } | Edit::InsertFile { .. } | Edit::AddBookmark { .. } | Edit::RenameBookmark { .. } | Edit::DeleteBookmark(_) => p.assemble() || p.modify(),
             Edit::SetPassword(_) => p.owner,
-            Edit::CropPages { .. } | Edit::ResizePages { .. } | Edit::Header { .. } | Edit::Watermark { .. } | Edit::Background { .. } | Edit::RemovePrint { .. } | Edit::SetInfo(_) | Edit::AddField { .. } | Edit::DeleteField(_) => p.modify(),
+            Edit::CropPages { .. } | Edit::ResizePages { .. } | Edit::Header { .. } | Edit::Watermark { .. } | Edit::Background { .. } | Edit::RemovePrint { .. } | Edit::SetInfo(_) | Edit::AddField { .. } | Edit::DeleteField { .. } | Edit::SetField { .. } | Edit::FindFields(_) => p.modify(),
         };
         if ok { Ok(()) } else { Err(Error::Forbidden) }
     }
@@ -513,7 +551,48 @@ impl Session {
                 forms::add_field(doc, *page, on(*page)?.rect(rect), &kind, None).map_err(no)?;
                 Touched::one(*page)
             }
-            Edit::DeleteField(name) => { let p = pages_of(doc, name); forms::delete_field(doc, name).map_err(no)?; Touched::Pages(p) }
+            Edit::SetField { name, props: p } => {
+                let before = pages_of(doc, name);
+                let place = match &p.rect { Some((i, r)) => { let page = forms::fields(doc).iter().find(|f| f.name == *name).and_then(|f| f.widgets.get(*i)?.page).ok_or_else(|| Error::Refused("no such field".into()))?; Some((*i, on(page)?.rect(r))) } None => None };
+                let props = forms::FieldProps {
+                    name: p.name.clone(), tooltip: p.tip.clone(), required: p.required, read_only: p.read_only, multiline: p.lines, max_len: p.max_len, options: p.options.clone(), font_size: p.size.map(|s| s.clamp(0., 200.) as f64), rect: place,
+                    format: p.format.as_ref().and_then(|f| Some(match f {
+                        Format::None => af::Format::None, Format::Number { decimals } => af::Format::Number { decimals: *decimals, sep: 0, neg: 0, currency: String::new(), prepend: true },
+                        Format::Percent { decimals } => af::Format::Percent { decimals: *decimals, sep: 0 }, Format::Date => af::Format::Date("yyyy-mm-dd".into()), Format::Other => return None,
+                    })),
+                    calculate: p.calc.as_ref().and_then(|c| Some(match c {
+                        Calc::None => af::Calculate::None, Calc::Formula(s) => af::Calculate::Notation(s.clone()), Calc::Other => return None,
+                        Calc::Of(op, fields) => af::Calculate::Simple { op: match op { Op::Sum => af::CalcOp::Sum, Op::Product => af::CalcOp::Product, Op::Average => af::CalcOp::Average, Op::Least => af::CalcOp::Minimum, Op::Most => af::CalcOp::Maximum }, fields: fields.clone() },
+                    })),
+                    ..Default::default()
+                };
+                forms::set_props(doc, name, &props).map_err(no)?;
+                if p.calc.is_some() || p.format.is_some() { forms::recalculate(doc).map_err(no)?; return Ok(Touched::Pages(form_pages(doc))) }
+                Touched::Pages(before)
+            }
+            Edit::DeleteField { name, at } => { let p = pages_of(doc, name); forms::delete_widget(doc, name, *at).map_err(no)?; Touched::Pages(p) }
+            Edit::FindFields(pages) => {
+                let words: Words = serde_json::from_slice(&with).map_err(no)?;
+                let mut there = forms::fields(doc);
+                let mut touched = vec![];
+                for (page, words) in pages.iter().zip(words) {
+                    let p = on(*page)?;
+                    let words: Vec<_> = words.into_iter().map(|(text, r)| forms::detect::Word { text, rect: p.rect(&r) }).collect();
+                    let taken: Vec<String> = there.iter().map(|f| f.name.clone()).collect();
+                    let boxes: Vec<[f64; 4]> = there.iter().flat_map(|f| &f.widgets).filter(|w| w.page == Some(*page)).map(|w| w.rect).collect();
+                    let found = forms::detect::detect(&words, &forms::detect::page_shapes(doc, *page), &boxes, &taken);
+                    if found.is_empty() { continue }
+                    for f in found {
+                        let kind = if f.kind == forms::detect::Kind::CheckBox { forms::NewField::CheckBox } else { forms::NewField::Text { multiline: f.rect[3] - f.rect[1] > 40. } };
+                        let name = forms::add_field(doc, *page, f.rect, &kind, Some(&f.name)).map_err(no)?;
+                        if let forms::detect::Kind::Comb { cells } = f.kind { forms::set_props(doc, &name, &forms::FieldProps { max_len: Some(Some(cells)), flags: vec![(forms::flags::COMB, true)], ..Default::default() }).map_err(no)?; }
+                    }
+                    there = forms::fields(doc);
+                    touched.push(*page);
+                }
+                if touched.is_empty() { return Err(Error::Nothing) }
+                Touched::Pages(touched)
+            }
 
             Edit::SetPassword(p) => {
                 match p {
@@ -584,6 +663,16 @@ impl Session {
             let on = |w: &forms::Widget| w.on_state.as_ref().is_some_and(|s| w.state.as_ref() == Some(s));
             Field {
                 boxes: f.widgets.iter().filter_map(|w| { let page = w.page?; Some((page, Place::on(geometry, page).ok()?.seen(w.rect.map(|v| v as f32)), on(w))) }).collect(),
+                multi: f.has(flags::MULTI_SELECT), align: f.quadding.clamp(0, 2) as u8,
+                size: forms::appearance::parse_da(&f.da).size as f32, tab: f.widgets.iter().map(|w| w.tab).min().unwrap_or(usize::MAX),
+                format: match &f.actions.format {
+                    af::Format::None if f.actions.unsupported.iter().any(|u| *u != "calculate") => Format::Other, af::Format::None => Format::None,
+                    af::Format::Number { decimals, .. } => Format::Number { decimals: *decimals }, af::Format::Percent { decimals, .. } => Format::Percent { decimals: *decimals }, af::Format::Date(_) => Format::Date, _ => Format::Other,
+                },
+                calc: match &f.actions.calculate {
+                    af::Calculate::None if f.actions.scripts.calculate.is_some() => Calc::Other, af::Calculate::None => Calc::None, af::Calculate::Notation(s) => Calc::Formula(s.clone()), af::Calculate::Custom(_) => Calc::Other,
+                    af::Calculate::Simple { op, fields } => Calc::Of(match op { af::CalcOp::Sum => Op::Sum, af::CalcOp::Product => Op::Product, af::CalcOp::Average => Op::Average, af::CalcOp::Minimum => Op::Least, af::CalcOp::Maximum => Op::Most }, fields.clone()),
+                },
                 read_only: f.read_only(), required: f.has(flags::REQUIRED), max_len: f.max_len,
                 options: f.options.iter().map(|o| o.1.clone()).collect(), selected: f.selected, value: f.value, tip: f.tooltip, name: f.name, kind,
             }
@@ -595,6 +684,21 @@ impl Session {
         let out = org::extract_pages(&self.doc, pages).map_err(no)?;
         cos::write_full(&out, &cos::SaveOptions { mod_date: Some(now()), id_seed: seed(), object_streams: true, ..Default::default() }).map_err(no)
     }
+}
+
+/// The words of the pages `Edit::FindFields` looks at, each with its place.
+pub(crate) type Words = Vec<Vec<(String, Rect)>>;
+pub(crate) fn words(t: &crate::TextPage) -> Vec<(String, Rect)> {
+    let mut out = vec![];
+    let mut from = None;
+    for (i, c) in t.text.char_indices().chain([(t.text.len(), ' ')]) {
+        match (c.is_whitespace(), from) {
+            (false, None) => from = Some(i),
+            (true, Some(a)) => { if let Some(r) = t.rects(a..i).into_iter().reduce(|a, b| Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }) { out.push((t.text[a..i].to_string(), r)) } from = None }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// How tall a box `w` wide must be for all of `text`.

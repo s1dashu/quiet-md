@@ -31,12 +31,12 @@ pub(super) struct Key { pub page: usize, pub w: u32, pub tile: (u32, u32) }
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Job { Preview(usize), /// The panel's, so many pixels wide.
-    Thumb(usize, u32), Tile(Key), Text(usize), Links(usize), Outline, Marks, Scan(Vec<usize>) }
+    Thumb(usize, u32), Tile(Key), Text(usize), Links(usize), Outline, Marks, Fields, Scan(Vec<usize>) }
 
 /// `rev`: the changes its page had had when it was asked for (`edit`).
 pub(super) struct Pic { pub im: Arc<RenderImage>, bytes: usize, pub used: u64, pub rev: u32 }
 
-enum Done { Pic(usize, Arc<RenderImage>), Text(TextPage), Links(Vec<Link>), Outline(Vec<OutlineItem>), Marks(Vec<quiet_pdf::edit::Mark>), Scan(Vec<(usize, String)>) }
+enum Done { Pic(usize, Arc<RenderImage>), Text(TextPage), Links(Vec<Link>), Outline(Vec<OutlineItem>), Marks(Vec<quiet_pdf::edit::Mark>), Fields(Vec<quiet_pdf::edit::Field>), Scan(Vec<(usize, String)>) }
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -97,6 +97,7 @@ fn run(doc: &dyn Reader, job: &Job, size: (f32, f32), region: Option<Region>, c:
         Job::Text(p) => doc.text(*p).map(Done::Text),
         Job::Links(p) => doc.links(*p).map(Done::Links),
         Job::Marks => doc.marks().map(Done::Marks),
+        Job::Fields => doc.fields().map(Done::Fields),
         Job::Outline => doc.outline().map(Done::Outline),
         Job::Scan(pages) => {
             let mut out = vec![];
@@ -136,6 +137,7 @@ impl PdfView {
             if let Some((k, r)) = self.shown.clone().filter(ok).flat_map(|n| self.tiles_seen(n)).find(|(k, _)| !self.sharp(k)) { return Some((Job::Tile(k), Some(r))) }
             if let Some(n) = self.shown.clone().find(|n| !c.texts.contains_key(n)) { return Some((Job::Text(n), None)) }
             if let Some(n) = self.shown.clone().find(|n| !c.links.contains_key(n)) { return Some((Job::Links(n), None)) }
+            if self.forms.fields.is_none() { return Some((Job::Fields, None)) }
             if let Some((n, w)) = self.thumb_wanted() { return Some((Job::Thumb(n, w), None)) }
             if c.outline.is_none() { return Some((Job::Outline, None)) }
             if self.edit.marks.is_none() { return Some((Job::Marks, None)) }
@@ -217,6 +219,7 @@ impl PdfView {
             (Job::Links(p), r) => { c.links.insert(p, Arc::new(match r { Ok(Done::Links(l)) => l, _ => vec![] })); }
             // changes made meanwhile brought theirs
             (Job::Marks, r) => if self.edit.marks.is_none() { self.edit.marks = Some(Arc::new(match r { Ok(Done::Marks(m)) => m, _ => vec![] })) },
+            (Job::Fields, r) => if self.forms.fields.is_none() { self.forms.fields = Some(Arc::new(match r { Ok(Done::Fields(f)) => f, _ => vec![] })) },
             (Job::Outline, r) => self.set_outline(match r { Ok(Done::Outline(o)) => o, _ => vec![] }),
             (Job::Scan(_), Ok(Done::Scan(pages))) => {
                 let new: Vec<usize> = pages.iter().map(|(p, _)| *p).collect();

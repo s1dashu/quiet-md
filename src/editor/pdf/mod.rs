@@ -16,6 +16,7 @@ mod edit;
 mod tools;
 pub(crate) use edit::flush_all;
 mod find;
+mod forms;
 mod layout;
 mod dialogs;
 mod outline;
@@ -147,6 +148,7 @@ pub(super) struct PdfView {
     stamp_words: Option<(Entity<TextField>, Subscription)>,
     side: side::Side,
     asking: Option<dialogs::Asking>,
+    forms: forms::Forms,
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -214,7 +216,7 @@ impl PdfView {
             sheets: Default::default(), laid: None, hold: None, scroll: ScrollHandle::new(), bar: Default::default(), area: Default::default(), whole: Default::default(),
             sf: window.scale_factor(), place, back: None, shown: 0..0, moving: Moving::Still, moved: None, _settle: None, tick: 0, cache: Cache::default(),
             late: Default::default(), bare: Default::default(), _patience: None, sel: None, drag: None, bar_hidden: false, hover: Hover::None, menu: None, find: None,
-            outline: Default::default(), outline_on, outline_over: false, jumped: None, page_field: None, zoom_menu: false, zoom_at: Default::default(), edit: Default::default(), spots: Default::default(), stamp_words: None, side: Default::default(), asking: None,
+            outline: Default::default(), outline_on, outline_over: false, jumped: None, page_field: None, zoom_menu: false, zoom_at: Default::default(), edit: Default::default(), spots: Default::default(), stamp_words: None, side: Default::default(), asking: None, forms: Default::default(),
         };
         v.open(None, cx);
         v
@@ -288,6 +290,7 @@ impl PdfView {
         self.side = side::Side::anew(self.side.tab, self.side.opened);
         self.asking = None;
         self.edit = edit::Editing::anew(self.edit.on);
+        self.forms = forms::Forms::anew(self.forms.on);
         self.open(None, cx);
     }
 
@@ -526,7 +529,7 @@ impl PdfView {
         self.page_field = None;
         self.bar_hidden = false;
         if self.outline_over { self.outline_over = false }
-        if self.edit_press(ev, window, cx) { return }
+        if self.form_press(ev, window, cx) || self.edit_press(ev, window, cx) { return }
         let link = (ev.click_count == 1 && !ev.modifiers.shift).then(|| self.target_at(ev.position)).flatten().filter(|_| self.edit.tool.is_none());
         self.drag = Some(Drag { from: ev.position, now: ev.position, moved: false, link, _scroll: None });
         cx.notify();
@@ -540,7 +543,7 @@ impl PdfView {
     }
 
     fn drag_to(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) {
-        if self.edit_drag(p, shift, cx) { return }
+        if self.form_drag(p, shift, cx) || self.edit_drag(p, shift, cx) { return }
         let Some(d) = &mut self.drag else { return };
         if !d.moved && f32::from((p.x - d.from.x).abs() + (p.y - d.from.y).abs()) < 3. { return }
         (d.moved, d.now) = (true, p);
@@ -574,7 +577,7 @@ impl PdfView {
     }
 
     fn release(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit_release(window, cx) { return }
+        if self.form_release(cx) || self.edit_release(window, cx) { return }
         let Some(d) = self.drag.take() else { return };
         if self.sel.is_some_and(|s| s.is_empty()) { self.sel = None }
         if let Some(edit::Tool::Mark(k)) = self.edit.tool { self.mark_selection(k, None, cx) }
@@ -641,6 +644,7 @@ impl PdfView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.edit.act = None;
         if self.close_side(cx) { return }
+        if self.edit.menu.is_none() && self.edit.tool.is_none() && self.close_form(cx) { return }
         if self.edit.menu.take().is_some() || self.edit.card.take().is_some() || self.edit.picked.take().is_some() { return cx.notify() }
         if self.edit.tool.is_some() { return self.take_tool(None, cx) }
         if self.menu.take().is_some() || std::mem::take(&mut self.zoom_menu) || std::mem::take(&mut self.outline_over) || self.sel.take().is_some() {}
@@ -712,15 +716,15 @@ impl PdfView {
                 }
                 if let Some(r) = self.sel.and_then(|s| s.on(n, t.text.len())) { mark(r, Theme::selection()) }
             }
-            Some(Painted { sheet: (s.x, s.y, s.w, s.h), k: s.k, pictures, marks, over: self.overlay(n), frame: self.picked_frame(n) })
+            Some(Painted { sheet: (s.x, s.y, s.w, s.h), k: s.k, pictures, marks, over: self.overlay(n), frame: self.field_frame(n).or_else(|| self.picked_frame(n)), fields: self.field_boxes(n) })
         }).collect()
     }
 }
 
 type Box4 = (f32, f32, f32, f32);
-struct Painted { sheet: Box4, k: f32, pictures: Vec<(Box4, Arc<RenderImage>)>, marks: Vec<(Box4, Hsla)>, over: Vec<edit::Seen>, frame: Option<tools::Frame> }
+struct Painted { sheet: Box4, k: f32, pictures: Vec<(Box4, Arc<RenderImage>)>, marks: Vec<(Box4, Hsla)>, over: Vec<edit::Seen>, frame: Option<tools::Frame>, fields: Vec<(quiet_pdf::Rect, Option<Hsla>, Option<Hsla>)> }
 
-fn paint(list: Vec<Painted>, area: Bounds<Pixels>, scroll: Point<Pixels>, window: &mut Window) {
+fn paint(list: Vec<Painted>, area: Bounds<Pixels>, scroll: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let sf = window.scale_factor();
     // a sheet starts on a device pixel wherever the scroll stands, so its picture isn't resampled
     let snap = |v: Pixels| px((f32::from(v) * sf).round() / sf);
@@ -734,7 +738,12 @@ fn paint(list: Vec<Painted>, area: Bounds<Pixels>, scroll: Point<Pixels>, window
         window.paint_quad(fill(sheet, gpui::white()));
         window.with_content_mask(Some(ContentMask { bounds: sheet }), |window| {
             for (b, im) in &p.pictures { let _ = window.paint_image(on(*b), on(*b), Corners::default(), im.clone(), 0, false); }
-            for s in &p.over { tools::paint_seen(s, at, p.k, &p.pictures, window) }
+            for (r, ground, edge) in &p.fields {
+                let b = on((r.x0 * p.k, r.y0 * p.k, r.width() * p.k, r.height() * p.k));
+                if let Some(c) = ground { window.paint_quad(fill(b, *c)) }
+                if let Some(c) = edge { window.paint_quad(outline(b, *c, BorderStyle::Solid)) }
+            }
+            for s in &p.over { tools::paint_seen(s, at, p.k, &p.pictures, window, cx) }
             for (b, c) in p.marks { window.paint_quad(fill(on(b), c)); }
         });
         // over the sheet's edge too: a handle there is whole
@@ -772,8 +781,8 @@ impl Render for PdfView {
         let (dragging, held) = (self.drag.is_some(), cx.entity().downgrade());
         let sheets = canvas(move |b, _, cx| {
             if area.replace(b) != b { cx.spawn(async move |cx| { let _ = me.update(cx, |_, cx| cx.notify()); }).detach(); }
-        }, move |b, _, window, _| {
-            paint(list, b, scroll.offset(), window);
+        }, move |b, _, window, cx| {
+            paint(list, b, scroll.offset(), window, cx);
             // held: followed out of the pane and the window too. Always listening, as a press and its
             // release can come within one frame
             let (up, two) = (held.clone(), held.clone());
@@ -786,11 +795,11 @@ impl Render for PdfView {
                 let _ = two.update(cx, |v, cx| v.pinch(ev.delta, ev.position, cx));
             });
         }).absolute().inset_0();
-        let cursor = self.edit_cursor().unwrap_or(match self.hover { _ if dragging => CursorStyle::IBeam, Hover::None => CursorStyle::Arrow, Hover::Text => CursorStyle::IBeam, Hover::Link(..) => CursorStyle::PointingHand });
+        let cursor = self.form_cursor().filter(|_| self.edit.tool.is_none()).or_else(|| self.edit_cursor()).unwrap_or(match self.hover { _ if dragging => CursorStyle::IBeam, Hover::None => CursorStyle::Arrow, Hover::Text => CursorStyle::IBeam, Hover::Link(..) => CursorStyle::PointingHand });
         let over = div().id("pdf-over").absolute().inset_0().cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_press))
-            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| { v.edit_hover(ev.position, cx); v.point_at(ev.position, cx) }))
+            .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, cx| { v.form_hover(ev.position, cx); v.edit_hover(ev.position, cx); v.point_at(ev.position, cx) }))
             // ⌘ and the wheel, Ctrl on a PC: the size, as in a browser
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, _, cx| {
                 if !ev.modifiers.secondary(cx) { return }
@@ -803,7 +812,7 @@ impl Render for PdfView {
         if laid {
             pages = pages.children(self.page_notes(cx)).child(self.bar.render(&self.scroll))
                 .when(shows == Shows::Button, |d| d.child(self.outline_corner(right, cx)))
-                .children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.tool_bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx));
+                .children(self.form_view(cx)).children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.tool_bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx));
         }
         let panel = matches!(shows, Shows::Docked | Shows::Floating).then(|| self.side_panel(shows, if shows == Shows::Floating { pane_h - 16. } else { pane_h }, window, cx));
         let row = div().absolute().inset_0().flex().map(|d| match (shows, panel) {
@@ -813,10 +822,10 @@ impl Render for PdfView {
         });
         let page = |v: &Self| (v.window_on().3 - LINE).max(LINE);
         root
-            .on_action(cx.listener(|v, _: &k::MoveUp, _, cx| if !v.nudge(0., -1., cx) { v.scroll_by(-LINE, cx) }))
-            .on_action(cx.listener(|v, _: &k::MoveDown, _, cx| if !v.nudge(0., 1., cx) { v.scroll_by(LINE, cx) }))
-            .on_action(cx.listener(|v, _: &k::MoveLeft, _, cx| if !v.nudge(-1., 0., cx) { v.turn(-1, cx) }))
-            .on_action(cx.listener(|v, _: &k::MoveRight, _, cx| if !v.nudge(1., 0., cx) { v.turn(1, cx) }))
+            .on_action(cx.listener(|v, _: &k::MoveUp, _, cx| if !v.nudge_field((0., -1.), cx) && !v.turn_choice(-1, cx) && !v.nudge(0., -1., cx) { v.scroll_by(-LINE, cx) }))
+            .on_action(cx.listener(|v, _: &k::MoveDown, _, cx| if !v.nudge_field((0., 1.), cx) && !v.turn_choice(1, cx) && !v.nudge(0., 1., cx) { v.scroll_by(LINE, cx) }))
+            .on_action(cx.listener(|v, _: &k::MoveLeft, _, cx| if !v.nudge_field((-1., 0.), cx) && !v.nudge(-1., 0., cx) { v.turn(-1, cx) }))
+            .on_action(cx.listener(|v, _: &k::MoveRight, _, cx| if !v.nudge_field((1., 0.), cx) && !v.nudge(1., 0., cx) { v.turn(1, cx) }))
             .on_action(cx.listener(move |v, _: &k::PageUp, _, cx| { let h = page(v); v.scroll_by(-h, cx) }))
             .on_action(cx.listener(move |v, _: &k::PageDown, _, cx| { let h = page(v); v.scroll_by(h, cx) }))
             .on_action(cx.listener(|v, _: &k::LineStart, _, cx| { let x = v.window_on().0; v.scroll_to(x, 0., cx) }))
@@ -831,13 +840,14 @@ impl Render for PdfView {
             // space, as a browser's page
             .on_key_down(cx.listener(move |v, ev: &KeyDownEvent, window, cx| {
                 let m = ev.keystroke.modifiers;
-                if matches!(ev.keystroke.key.as_str(), "backspace" | "delete") && v.focus.is_focused(window) && (v.side_key(&ev.keystroke.key, cx) || v.remove_picked(cx)) { return cx.stop_propagation() }
+                if matches!(ev.keystroke.key.as_str(), "backspace" | "delete") && v.focus.is_focused(window) && (v.side_key(&ev.keystroke.key, cx) || v.remove_field(cx) || v.remove_picked(cx)) { return cx.stop_propagation() }
+                if !m.platform && !m.control && !m.alt && v.focus.is_focused(window) && v.field_key(&ev.keystroke.key, m.shift, window, cx) { return cx.stop_propagation() }
                 if ev.keystroke.key != "space" || m.platform || m.control || m.alt || !v.focus.is_focused(window) { return }
                 let h = page(v);
                 v.scroll_by(if m.shift { -h } else { h }, cx);
                 cx.stop_propagation();
             }))
-            .child(row).children(self.zoom_list(cx)).children(self.right_click_menu(cx)).children(self.tool_menu(window, cx)).children(self.side_menu(cx)).children(self.signing_dialog(window, cx)).children(self.dialog(window, cx)).into_any_element()
+            .child(row).children(self.zoom_list(cx)).children(self.right_click_menu(cx)).children(self.tool_menu(window, cx)).children(self.side_menu(cx)).children(self.signing_dialog(window, cx)).children(self.dialog(window, cx)).children(self.field_menu(cx)).children(self.field_dialog(window, cx)).into_any_element()
     }
 }
 

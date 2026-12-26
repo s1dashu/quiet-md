@@ -260,6 +260,11 @@ fn changed(doc: &mut Option<Document>, session: &mut Option<Session>, password: 
         Request::Step(back) => Some(back),
         _ => None,
     };
+    // looked for by the words around them, which the reader has
+    let with = match &req {
+        Request::Edit(Edit::FindFields(pages)) => serde_json::to_vec(&pages.iter().map(|p| Ok(crate::edit::words(&d.text(*p)?))).collect::<Result<Vec<_>, Error>>()?).map_err(|e| Error::Engine(e.to_string()))?,
+        _ => with,
+    };
     let touched = match (&req, back) {
         (_, Some(back)) => match s.step(back) { Some(t) => t, None => return Ok((Reply::Nothing, Vec::new())) },
         (Request::Edit(e), _) => s.apply(e, with, &d.geometry)?,

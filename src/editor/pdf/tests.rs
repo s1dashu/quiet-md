@@ -488,3 +488,52 @@ fn page_numbers_and_a_bookmark(cx: &mut TestAppContext) {
     draw(&mut cx);
     cx.update(|_, cx| { let t = v.read(cx).outline.top_level(); assert!(t.iter().any(|t| t == &(0, "Page 1 begins here".to_string())), "{t:?}") });
 }
+
+#[gpui::test]
+fn a_form_is_made_and_filled(cx: &mut TestAppContext) {
+    use super::forms::New;
+    let (_d, p) = Dir::with(&book(&pages(3)));
+    let (_, v, mut cx) = open(cx, &p, 1200.);
+    let fields = |p: &Path| { use quiet_pdf::Reader as _; quiet_pdf::worker::Local::open(std::fs::read(p).unwrap(), None, quiet_pdf::Options::default()).unwrap().fields().unwrap() };
+    v.update(&mut cx, |v, cx| v.make_form(true, cx));
+    for (i, (name, k)) in [("Price", New::Text), ("Count", New::Text), ("Total", New::Text), ("Agree", New::Check)].into_iter().enumerate() {
+        v.update(&mut cx, |v, cx| { v.forms.tool = Some(k); cx.notify() });
+        let y = 300. + 40. * i as f32;
+        let (a, b) = (spot(&v, &mut cx, 0, 100., y), spot(&v, &mut cx, 0, if k == New::Check { 120. } else { 260. }, y + 20.));
+        drag(&mut cx, &[a, b]);
+        draw(&mut cx);
+        cx.update(|window, cx| v.update(cx, |v, cx| { assert!(v.forms.picked.is_some(), "{name}"); if i == 2 { v.answer_field(&[(0, name), (5, "Price, Count")], 1, 2, window, cx) } else { v.answer_field(&[(0, name)], 0, 0, window, cx) } }));
+        draw(&mut cx);
+    }
+    assert_eq!(fields(&p).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Price", "Count", "Total", "Agree"]);
+    // moved by the pointer
+    v.update(&mut cx, |v, cx| { v.forms.tool = None; cx.notify() });
+    let (a, b) = (spot(&v, &mut cx, 0, 110., 430.), spot(&v, &mut cx, 0, 150., 430.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    let f = fields(&p);
+    assert!((f[3].boxes[0].1.x0 - 140.).abs() < 1.5, "{:?}", f[3].boxes);
+    // filled: a click, typing, Tab, typing; the total is worked out
+    v.update(&mut cx, |v, cx| v.make_form(false, cx));
+    draw(&mut cx);
+    let at = spot(&v, &mut cx, 0, 150., 310.);
+    cx.simulate_click(at, Modifiers::default());
+    draw(&mut cx);
+    cx.simulate_input("12.5");
+    cx.simulate_keystrokes("tab");
+    draw(&mut cx);
+    cx.simulate_input("4");
+    cx.simulate_keystrokes("enter");
+    draw(&mut cx);
+    let f = fields(&p);
+    assert_eq!((f[0].value.concat(), f[1].value.concat(), f[2].value.concat().parse::<f32>().ok()), ("12.5".into(), "4".into(), Some(50.)));
+    // the box, clicked; then by the keys
+    let at = spot(&v, &mut cx, 0, 150., 430.);
+    cx.simulate_click(at, Modifiers::default());
+    draw(&mut cx);
+    assert!(fields(&p)[3].boxes[0].2);
+    cx.simulate_keystrokes("space");
+    draw(&mut cx);
+    assert!(!fields(&p)[3].boxes[0].2);
+    cx.update(|_, cx| assert!(v.read(cx).edit.ghosts.is_empty()));
+}

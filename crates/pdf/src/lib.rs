@@ -173,6 +173,8 @@ pub enum Error {
     Unsupported(String),
     /// A change that can't be made here, and why.
     Refused(String),
+    /// Looked for, and none found.
+    Nothing,
     /// The file's owner doesn't let it be changed this way without the owner's password.
     Forbidden,
 }
