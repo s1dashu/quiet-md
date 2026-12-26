@@ -2567,6 +2567,8 @@ impl Editor {
         let t0 = web_time::Instant::now();
         if self.html_focus.as_ref().is_some_and(|f| !f.is_focused(window)) { self.html_focus = None; }
         if let Some(page) = self.html_page(window, cx) { return page }
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        if let Some(page) = self.pdf_page(cx) { return page }
         // A board open over the whole window covers the note: only the board
         // renders (the note would otherwise be laid out again on every frame
         // the board draws, and its keys and pointer handlers sit under it).

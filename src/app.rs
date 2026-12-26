@@ -1338,6 +1338,7 @@ impl Workspace {
         let pinned = meta.as_ref().is_some_and(|m| !m.catalogue_closed);
         let pinned = if cfg!(mobile) { pinned } else { crate::prefs::prefs().outline_pinned.unwrap_or(pinned) };
         let html_path = meta.as_ref().filter(|m| m.html()).and_then(|_| self.store.file_path(id));
+        let pdf_path = meta.as_ref().filter(|m| m.pdf()).and_then(|_| self.store.file_path(id));
         // 锁定 (lock_ui.rs): read-only whatever the mode, its board in view mode, its table taking no edits
         let locked = self.store.lock_of(id).is_some();
         let editor = cx.new(|cx| {
@@ -1350,12 +1351,13 @@ impl Workspace {
             // an Obsidian `.base` is a table of its folder's pages, over the pane as a 数据表 file is
             e.table_file = meta.as_ref().is_some_and(|m| m.kind == crate::doc_kind::DocKind::Table || m.obsidian_base());
             e.html_file = html_path;
+            e.pdf_file = pdf_path;
             if e.html_file.is_some() { e.html_source = self.store.loaded_html(id); }
             if let Some(m) = &meta {
                 e.created = m.created;
                 e.info = m.info;
-                if locked { e.set_locked(true, m.reading || m.html(), cx); }
-                else if !e.board_file && !e.table_file { e.set_read_only(m.reading || m.html(), cx); }
+                if locked { e.set_locked(true, m.reading || m.only_read(), cx); }
+                else if !e.board_file && !e.table_file { e.set_read_only(m.reading || m.only_read(), cx); }
                 // a build without 数据库 shows a table file's page as a placeholder, not to be edited
             }
             e

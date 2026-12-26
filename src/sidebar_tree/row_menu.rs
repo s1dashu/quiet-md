@@ -53,6 +53,8 @@ pub(crate) struct DocMenu {
     pub template: bool,
     /// 转换为 Markdown / Quiet 文档 offered, and which way (it is Markdown now).
     pub convertible: bool,
+    /// 下载 offered.
+    pub download: bool,
     pub markdown: bool,
 }
 
@@ -153,14 +155,14 @@ pub(crate) fn doc_menu(m: DocMenu, copy: Vec<MenuItem>, lock: MenuItem, sub_boun
         // 锁定 / 解锁 (lock_ui.rs): a page with children, as its folder
         .child(lock.on_hover(set_sub(false)))
         .child(divider())
-        .child(
+        .when(m.download, |d| d.child(
             item("rm-download", "export", crate::l10n::text("下载"))
                 .child(crate::design::record_row("rm-download"))
                 .submenu(true)
                 .open(m.sub)
                 .on_hover(set_sub(true))
                 .opens(move |window, cx| opens(DocAct::Sub(true), window, cx)),
-        )
+        ))
         .when(m.convertible, |d| d.child(
             item("rm-convert", if m.markdown { "doc" } else { "doc-md" }, if m.markdown { crate::l10n::tr("转换为 Quiet 文档", "Convert to Quiet Document") } else { crate::l10n::tr("转换为 Markdown", "Convert to Markdown") })
                 .on_hover(set_sub(false))

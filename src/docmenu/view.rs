@@ -28,7 +28,7 @@ pub(crate) struct Shown {
     pub(crate) more: Option<Bounds<Pixels>>,
     /// 新建子文档 (#357): under a document of the library
     pub(crate) takes_children: bool,
-    /// an `.html` or a `.base` is read, never written: no versions of it to keep or look back on
+    /// an `.html`, a `.base` or a `.pdf` is read, never written: no versions of it to keep or look back on
     pub(crate) read_only_file: bool,
     pub(crate) store: crate::shared_store::SharedStore,
     pub(crate) window: AnyWindowHandle,

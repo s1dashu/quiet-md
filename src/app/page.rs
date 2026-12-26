@@ -9,13 +9,15 @@ use gpui::*;
 impl Workspace {
     /// The open document is in 阅读模式.
     pub fn reading(&self) -> bool {
-        self.current.as_ref().and_then(|id| self.entries.iter().find(|e| &e.id == id)).is_some_and(|e| e.meta.reading || e.meta.html())
+        self.current.as_ref().and_then(|id| self.entries.iter().find(|e| &e.id == id)).is_some_and(|e| e.meta.reading || e.meta.only_read())
     }
 
     pub fn set_mode(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.mode_menu = false;
         cx.notify();
         let Some(id) = self.current.clone() else { return };
+        // A PDF is only read, and offers no editing (#715).
+        if !reading && self.entries.iter().any(|e| e.id == id && e.meta.pdf()) { return }
         // An HTML page is only read (#438).
         if !reading && self.entries.iter().any(|e| e.id == id && e.meta.html()) { self.show_toast_kind(ToastKind::Info, crate::l10n::tr("HTML 文件只能阅读", "HTML files are read-only"), cx); return }
         // 锁定: read-only until unlocked (lock_ui.rs)
@@ -74,7 +76,7 @@ impl Workspace {
     /// taking no edits), as its mode says once unlocked.
     pub(crate) fn follow_lock(&mut self, cx: &mut Context<Self>) {
         let locked = self.current_locked();
-        let reading = self.current.as_deref().and_then(|id| self.entries.iter().find(|e| e.id == id)).is_some_and(|e| e.meta.reading || e.meta.html());
+        let reading = self.current.as_deref().and_then(|id| self.entries.iter().find(|e| e.id == id)).is_some_and(|e| e.meta.reading || e.meta.only_read());
         if let Some(ed) = &self.editor && ed.read(cx).locked != locked { ed.update(cx, |e, cx| e.set_locked(locked, reading, cx)); }
     }
 }
@@ -185,7 +187,7 @@ impl Workspace {
         if !self.doc_menu { return vec![]; }
         let Some(id) = self.current.clone() else { return vec![] };
         let entry = self.entries.iter().find(|e| e.id == id);
-        let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
+        let page = self.editor.as_ref().map_or(Page::Doc, |e| { let e = e.read(cx); if e.table_file || e.pdf_file.is_some() { Page::Table } else if e.board_file { Page::BoardFile } else if e.board_open() { Page::Board } else { Page::Doc } });
         let shown = Shown {
             title: entry.map(|e| crate::l10n::display_title(&e.title).to_string()).unwrap_or_default().into(),
             pinned: entry.is_some_and(|e| e.meta.pinned),

@@ -27,7 +27,7 @@ impl Store {
 
     /// Whether page `id` keeps files of its own beside it (a document in the library's folders).
     fn keeps_own_files(&self, id: &str) -> bool {
-        self.index.get(id).is_some_and(|m| !self.flat && !m.local() && m.folder.is_none() && m.kind.is_doc() && !m.rel.is_empty() && !m.obsidian_base() && !self.is_html(id))
+        self.index.get(id).is_some_and(|m| !self.flat && !m.local() && m.folder.is_none() && m.kind.is_doc() && !m.rel.is_empty() && !m.obsidian_base() && !m.only_read())
     }
 
     /// The folder (relative to the library) the page whose file is at `rel` keeps its files in:

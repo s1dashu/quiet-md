@@ -17,7 +17,7 @@ impl Workspace {
         let doc = self.note_or(&m.id);
         // iOS offers no 新建子文档: child pages are kept low-key, for Feishu's documents (#357)
         let child = !m.batch && !cfg!(mobile) && self.takes_children(&m.id);
-        let Some((pinned, kind, markdown, html)) = self.entries.iter().find(|e| e.id == doc).map(|e| (e.meta.pinned, e.meta.kind, e.meta.markdown, e.meta.html())) else { return vec![] };
+        let Some((pinned, kind, markdown, html, pdf)) = self.entries.iter().find(|e| e.id == doc).map(|e| (e.meta.pinned, e.meta.kind, e.meta.markdown, e.meta.html(), e.meta.pdf())) else { return vec![] };
         let ws = cx.entity().downgrade();
         if m.batch {
             let to: OnBatch = Rc::new(move |a, window, cx| { let _ = ws.update(cx, |w, cx| w.batch_act(a, window, cx)); });
@@ -28,8 +28,10 @@ impl Workspace {
         let info = DocMenu {
             pos: m.pos, corner: m.corner, pointer: m.from.is_none(), sub: m.sub, child, pinned, in_folder, folder_pinned,
             template: crate::templates::can_save_as(&self.entries, &doc),
-            // 转换为 Markdown / 转换为 Quiet 文档: documents only, not a 画板, a 数据表, a folder's 正文 or an HTML page.
-            convertible: kind.is_doc() && !html && doc == m.id, markdown,
+            // 转换为 Markdown / 转换为 Quiet 文档: documents only, not a 画板, a 数据表, a folder's 正文, an HTML page or a PDF.
+            convertible: kind.is_doc() && !html && !pdf && doc == m.id, markdown,
+            // a PDF is one already
+            download: !pdf,
         };
         let copy = crate::copy_path::items(&m.id, true, self.closes_row_menu(cx));
         let lock = crate::lock_ui::lock_row("rm-lock", &m.id, &self.store, self.window);

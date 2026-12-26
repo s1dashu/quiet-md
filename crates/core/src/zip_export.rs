@@ -266,9 +266,10 @@ fn markdown_text(p: &mut Planner, text: &str, rel: &str) -> String {
             let m = c.get(2).unwrap();
             let raw = m.as_str();
             let dest = raw.strip_prefix('<').and_then(|d| d.strip_suffix('>')).unwrap_or(raw);
-            // a link to a note stays a link; only a picture or another file is carried along
+            // a link to a note stays a link; only a picture or another file (a PDF too) is carried along
             let image = !c[1].is_empty();
-            if !image && (crate::doc_kind::kind_of_name(&crate::paths::percent_decode(dest)).is_some() || dest.ends_with('/')) { continue }
+            let to = crate::paths::percent_decode(dest);
+            if !image && (crate::doc_kind::kind_of_name(&to).is_some() && !crate::doc_kind::is_pdf_name(&to) || dest.ends_with('/')) { continue }
             if let Some(new) = p.markdown_src(dest, rel) { edits.push((m.range(), encode(&new))) }
         }
         for c in IMG.captures_iter(line) {

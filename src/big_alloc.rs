@@ -6,6 +6,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
 
 pub struct Alloc;
 
@@ -20,12 +21,26 @@ const MAP_ANON: i32 = 0x20;
 unsafe extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn _exit(code: i32) -> !;
+}
+
+/// Whether this process may hold only so much, and what is left of it (`limit`).
+static LIMITED: AtomicBool = AtomicBool::new(false);
+static LEFT: AtomicIsize = AtomicIsize::new(0);
+
+/// From here on, a process whose big blocks pass `bytes` in all ends there and then: a helper reading a
+/// file from anywhere (`pdf.rs`), which may ask for more memory than there is. Never the app itself.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub fn limit(bytes: usize) {
+    LEFT.store(bytes as isize, Relaxed);
+    LIMITED.store(true, Relaxed);
 }
 
 /// Mapped memory is page aligned, which covers any smaller alignment.
 fn big(l: &Layout) -> bool { l.size() >= BIG && l.align() <= 4096 }
 
 unsafe fn map(size: usize) -> *mut u8 {
+    if LIMITED.load(Relaxed) && LEFT.fetch_sub(size as isize, Relaxed) < size as isize { unsafe { _exit(5) } }
     let p = unsafe { mmap(std::ptr::null_mut(), size, PROT_READ_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0) };
     if p as isize == -1 { std::ptr::null_mut() } else { p as *mut u8 }
 }
@@ -39,7 +54,10 @@ unsafe impl GlobalAlloc for Alloc {
         if big(&l) { unsafe { map(l.size()) } } else { unsafe { System.alloc_zeroed(l) } }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        if big(&l) { unsafe { munmap(p as *mut c_void, l.size()); } } else { unsafe { System.dealloc(p, l) } }
+        if big(&l) {
+            if LIMITED.load(Relaxed) { LEFT.fetch_add(l.size() as isize, Relaxed); }
+            unsafe { munmap(p as *mut c_void, l.size()); }
+        } else { unsafe { System.dealloc(p, l) } }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
         let to = unsafe { Layout::from_size_align_unchecked(size, l.align()) };

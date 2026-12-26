@@ -50,7 +50,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
         if t.fs_is_dir() {
             if name.starts_with('.') || crate::library_paths::is_assets_dir(&name) || crate::shown::skips_folder(&e.path(), &name, parent, &names) { continue }
             walk(root, &e.path(), out);
-        } else if t.fs_is_file() && crate::doc_kind::kind_of_name(&name).is_some() && let Ok(rel) = e.path().strip_prefix(root) {
+        } else if t.fs_is_file() && crate::doc_kind::kind_of_name(&name).is_some() && !crate::doc_kind::is_pdf_name(&name) && let Ok(rel) = e.path().strip_prefix(root) {
             out.push(rel.to_string_lossy().replace('\\', "/"))
         }
     }

@@ -423,6 +423,8 @@ pub struct Editor {
     pub table_file: bool,
     /// An `.html` page (#438), at this path: read only, never saved, with browser and source actions in the header.
     pub html_file: Option<std::path::PathBuf>,
+    /// A PDF from a folder: its pages show over the pane (`pdf_view`).
+    pub pdf_file: Option<std::path::PathBuf>,
     pub html_source: Option<std::sync::Arc<str>>,
     pub html_code: Option<Entity<Editor>>,
     pub(super) source_index: Option<Box<super::html_preview::Source>>,
@@ -858,6 +860,7 @@ impl Editor {
             attached: vec![],
             table_file: false,
             html_file: None,
+            pdf_file: None,
             html_source: None,
             html_code: None,
             source_index: None,

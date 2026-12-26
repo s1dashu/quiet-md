@@ -33,7 +33,8 @@ pub(crate) const PAD: f32 = menu::PAD;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Item { Setup, View, Read, Typewriter, Paragraph, FocusToggle, Refs, Mark, OnTop, Find, IndentAll, Move, Pin, Lock, Child, Window, Copy, Template, CopyMenu, Export, UploadPictures, CopyMd, CopyPath, CopyRel, Print, Info, History, PageComment, Comments, Delete, Shortcuts, Settings, Rule }
 
-/// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
+/// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file
+/// (a PDF from a folder too: a file's own things, no text of its own).
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Page { Doc, Board, BoardFile, Table }
 

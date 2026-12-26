@@ -630,12 +630,13 @@ pub(crate) fn body_hit(e: &Entry, q: &str, o: SearchOptions) -> bool {
     !q.is_empty() && !o.title_only && !has_all(&e.title, &if o.case { String::new() } else { e.title.to_lowercase() }, q, o)
 }
 
-/// The glyph of a file titled by its name: Markdown, a 画板; else a page.
+/// The glyph of a file titled by its name: Markdown, a PDF, a 画板; else a page.
 pub(crate) fn file_glyph(m: &crate::store::Meta) -> &'static str {
     match m.kind {
         crate::doc_kind::DocKind::Board => "board",
         crate::doc_kind::DocKind::Table => "doc-table",
         _ if m.markdown => "doc-md",
+        _ if m.pdf() => "doc-pdf",
         _ => "doc",
     }
 }

@@ -102,6 +102,9 @@ pub(super) struct FileUi {
     texts: RefCell<HashMap<PathBuf, Option<SharedString>>>,
     /// Box of every card / preview drawn this frame (window coordinates).
     pub(super) boxes: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
+    /// The PDF read over the pane.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub(super) pdfs: super::pdf_view::Pdfs,
     /// Audio players by file, made when the player first shows.
     players: RefCell<HashMap<PathBuf, Option<Rc<player::Player>>>>,
     /// Progress bars of the audio players drawn this frame.
@@ -120,6 +123,8 @@ impl FileUi {
             sizes: RefCell::default(),
             texts: RefCell::default(),
             boxes: Rc::default(),
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            pdfs: Default::default(),
             players: RefCell::default(),
             bars: Rc::default(),
             muted: false,
@@ -185,16 +190,19 @@ impl FileUi {
     }
 }
 
-/// Where Quick Look's thumbnail of `p` goes (keyed by path, size and time).
-fn thumb_dir(p: &Path) -> PathBuf {
+/// `p` as it is now (its path, size and time), as the name of a folder of what was made from it.
+pub(super) fn stamp(p: &Path) -> String {
     let mut h = rustc_hash::FxHasher::default();
     p.hash(&mut h);
     if let Ok(m) = fdl_core::vfs::metadata(p) {
         m.len().hash(&mut h);
         m.modified().ok().hash(&mut h);
     }
-    Store::assets_dir().join("thumbs").join(format!("{:016x}", h.finish()))
+    format!("{:016x}", h.finish())
 }
+
+/// Where Quick Look's thumbnail of `p` goes.
+fn thumb_dir(p: &Path) -> PathBuf { Store::assets_dir().join("thumbs").join(stamp(p)) }
 
 fn first_png(dir: &Path) -> Option<PathBuf> {
     fdl_core::vfs::read_dir(dir).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png"))
@@ -711,6 +719,8 @@ impl Editor {
     pub(crate) fn files_changed(&mut self, cx: &mut Context<Self>) {
         self.file.sizes.borrow_mut().clear();
         self.file.texts.borrow_mut().clear();
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        self.file.pdfs.files_changed();
         // One still being made stays queued; a preview is kept by the file's size and time (`thumb_dir`).
         self.file.thumbs.borrow_mut().retain(|_, t| *t == Thumb::Pending);
         self.img.generation += 1;
