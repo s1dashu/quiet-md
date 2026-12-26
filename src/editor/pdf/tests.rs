@@ -537,3 +537,77 @@ fn a_form_is_made_and_filled(cx: &mut TestAppContext) {
     assert!(!fields(&p)[3].boxes[0].2);
     cx.update(|_, cx| assert!(v.read(cx).edit.ghosts.is_empty()));
 }
+
+#[gpui::test]
+fn the_page_s_own_words_and_pictures_are_changed(cx: &mut TestAppContext) {
+    let (_d, p) = Dir::with(&book(&pages(3)));
+    let (_, v, mut cx) = open(cx, &p, 1200.);
+    let held = |p: &Path| { use quiet_pdf::Reader as _; quiet_pdf::worker::Local::open(std::fs::read(p).unwrap(), None, quiet_pdf::Options::default()).unwrap().contents(0).unwrap() };
+    let texts = |p: &Path| held(p).words.into_iter().map(|w| w.text).collect::<Vec<_>>();
+    v.update(&mut cx, |v, cx| v.edit_content(true, cx));
+    draw(&mut cx);
+    let r = held(&p).words[0].rect;
+    let at = |r: quiet_pdf::Rect| ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.);
+    let press = |cx: &mut VisualTestContext, q: (f32, f32), n: usize| { let q = spot(&v, cx, 0, q.0, q.1); cx.simulate_event(MouseDownEvent { position: q, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: n, first_mouse: false }); cx.simulate_event(MouseUpEvent { position: q, button: MouseButton::Left, modifiers: Modifiers::default(), click_count: n }); draw(cx) };
+    // picked with a click, typed in with two
+    press(&mut cx, at(r), 1);
+    cx.update(|_, cx| assert!(v.read(cx).paragraph().is_some()));
+    press(&mut cx, at(r), 2);
+    cx.update(|_, cx| assert!(v.read(cx).content.typing.is_some()));
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("Quite other words");
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(texts(&p).iter().any(|t| t.starts_with("Quite other words")), "{:?}", texts(&p));
+    // still picked: larger, then moved by the keys, then by the pointer
+    cx.update(|_, cx| { let v = v.read(cx); assert!(v.edit.ghosts.is_empty() && v.paragraph().is_some_and(|p| p.2.text.starts_with("Quite")), "{:?}", v.content.picked) });
+    v.update(&mut cx, |v, cx| v.dress(quiet_pdf::edit::Type { size: Some(30.), ..Default::default() }, cx));
+    draw(&mut cx);
+    let find = |p: &Path| held(p).words.into_iter().find(|w| w.text.starts_with("Quite")).unwrap();
+    assert!((find(&p).size - 30.).abs() < 0.5);
+    let x = find(&p).rect.x0;
+    cx.simulate_keystrokes("right");
+    draw(&mut cx);
+    assert!((find(&p).rect.x0 - x - 1.).abs() < 0.2);
+    let r = find(&p).rect;
+    let (a, b) = (at(r), (at(r).0 + 50., at(r).1 + 200.));
+    let (a, b) = (spot(&v, &mut cx, 0, a.0, a.1), spot(&v, &mut cx, 0, b.0, b.1));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    assert!((find(&p).rect.y0 - r.y0 - 200.).abs() < 3. && (find(&p).rect.x0 - r.x0 - 50.).abs() < 3.);
+    // new words
+    v.update(&mut cx, |v, cx| { v.content.tool = Some(super::content::New::Words); cx.notify() });
+    press(&mut cx, (150., 380.), 1);
+    cx.simulate_input("Added here");
+    cx.simulate_keystrokes("escape");
+    draw(&mut cx);
+    assert!(texts(&p).contains(&"Added here".to_string()), "{:?}", texts(&p));
+    // a picture: put in, stretched by its corner, turned, cropped, taken out
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    v.update(&mut cx, |v, cx| { v.content.tool = Some(super::content::New::Picture(std::sync::Arc::new(png.into_inner()), 0.5)); cx.notify() });
+    press(&mut cx, (300., 450.), 1);
+    let i = held(&p).images[0].rect;
+    cx.update(|_, cx| assert!(v.read(cx).picture().is_some()));
+    let (a, b) = (spot(&v, &mut cx, 0, i.x1, i.y1), spot(&v, &mut cx, 0, i.x1 + 40., i.y1 + 20.));
+    drag(&mut cx, &[a, b]);
+    draw(&mut cx);
+    let j = held(&p).images[0].rect;
+    assert!((j.width() - i.width() - 40.).abs() < 3. && (j.width() / j.height() - 2.).abs() < 0.05, "{i:?} {j:?}");
+    v.update(&mut cx, |v, cx| v.alter(quiet_pdf::edit::Alter::Turn(1), vec![], cx));
+    draw(&mut cx);
+    assert!((held(&p).images[0].rect.height() - j.width()).abs() < 1.);
+    v.update(&mut cx, |v, cx| { let r = v.picture().unwrap().1.rect; v.content.crop = Some(quiet_pdf::Rect { y1: (r.y0 + r.y1) / 2., ..r }); cx.notify() });
+    cx.simulate_keystrokes("enter");
+    draw(&mut cx);
+    assert!(held(&p).images[0].cropped && (held(&p).images[0].rect.height() - j.width() / 2.).abs() < 1.);
+    cx.simulate_keystrokes("backspace");
+    draw(&mut cx);
+    assert!(held(&p).images.is_empty());
+    // all of it undone
+    for _ in 0..12 { cx.dispatch_action(super::k::Undo); draw(&mut cx) }
+    assert!(texts(&p)[0].starts_with("Page 1 begins here"), "{:?}", texts(&p));
+    // esc leaves
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, cx| assert!(!v.read(cx).content.on));
+}

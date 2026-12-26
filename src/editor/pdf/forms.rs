@@ -227,6 +227,7 @@ impl PdfView {
     pub(super) fn make_form(&mut self, on: bool, cx: &mut Context<Self>) {
         self.take_tool(None, cx);
         self.end_typing(cx);
+        if on && self.content.on { self.edit_content(false, cx) }
         self.forms.on = on;
         (self.forms.tool, self.forms.picked, self.forms.at, self.forms.choosing, self.forms.act, self.forms.group) = (None, None, None, None, None, None);
         cx.notify();

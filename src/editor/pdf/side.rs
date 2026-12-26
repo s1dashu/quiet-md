@@ -463,6 +463,7 @@ impl PdfView {
                 .child(row("pdf-s-merge", "doc-pdf", tr("并入其他 PDF…", "Merge in another PDF…"), |v, _, cx| { let n = v.sheets.all.len(); v.insert_files(None, Some(n), cx) }, cx))
                 .child(row("pdf-s-split", "excalidraw/distribute-vertically", tr("拆成多个文件…", "Split into files…"), |v, w, cx| v.open_dialog(Kind::Split, w, cx), cx))
                 .child(MenuSeparator::new())
+                .child(row("pdf-s-content", "pdf-content", tr("编辑文字和图片", "Edit text and pictures"), |v, _, cx| v.edit_content(true, cx), cx))
                 .child(row("pdf-s-form", "ft-check", tr("编辑表单", "Edit form"), |v, _, cx| v.make_form(true, cx), cx))
                 .when(self.has_form(), |l| l.child(row("pdf-s-form-clear", "eraser", tr("清空填写的内容", "Clear the form"), |v, _, cx| v.ask(Edit::ClearForm, vec![], None, false, cx), cx)))
                 .child(MenuSeparator::new())
@@ -471,7 +472,7 @@ impl PdfView {
                 .child(MenuItem::new("pdf-b-name").icon("pen-line").label(text("重命名")).on_click(cx.listener(move |v, _, window, cx| { v.side.menu = None; v.name_bookmark(i, window, cx) })))
                 .child(MenuItem::new("pdf-b-delete").icon("bin").label(text("删除")).destructive(true).on_click(cx.listener(move |v, _, _, cx| { v.side.menu = None; if let Some(p) = v.outline.path(i) { v.ask(Edit::DeleteBookmark(p), vec![], None, false, cx) } cx.notify() }))),
         };
-        let (rows, seps) = match self.side.menu.as_ref()?.1 { SideMenu::Pages => (9, 2), SideMenu::Insert | SideMenu::Bookmark(_) => (2, 0), SideMenu::File => (9 + self.has_form() as usize, 3) };
+        let (rows, seps) = match self.side.menu.as_ref()?.1 { SideMenu::Pages => (9, 2), SideMenu::Insert | SideMenu::Bookmark(_) => (2, 0), SideMenu::File => (10 + self.has_form() as usize, 3) };
         let (p, corner) = menu::hang(at, menu::Align::Start, Some(2. * menu::PAD + rows as f32 * menu::ROW_H + seps as f32 * menu::SEP_H));
         Some(deferred(anchored().position(p).anchor(corner).snap_to_window_with_margin(menu::margin())
             .child(div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(list.fit(menu::room(p, corner))))).with_priority(crate::design::layer::MENU).into_any_element())

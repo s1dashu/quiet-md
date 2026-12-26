@@ -102,6 +102,8 @@ pub(super) enum Seen {
     New(Shape, Look),
     /// What was typed in a form's field, over what it had.
     Words { rect: Rect, text: String, size: f32, lines: bool, align: u8 },
+    /// What was typed in the page itself (`content`), its field left over it.
+    Typed(std::rc::Rc<super::content::Typed>),
     /// What is at `from` on the page's picture, at `to`.
     Moved { from: Rect, to: Rect },
 }
@@ -301,7 +303,8 @@ impl PdfView {
         }
         self.lift_pen(cx);
         if self.doc.is_none() || (if back { self.edit.undo } else { self.edit.redo }) == 0 && self.edit.queue.is_empty() && self.edit.busy.is_none() { return }
-        (self.edit.picked, self.edit.card) = (None, None);
+        self.finish_content(cx);
+        (self.edit.picked, self.edit.card, self.content.picked, self.content.crop) = (None, None, None, None);
         self.edit.queue.push_back(Ask::Step(back));
         self.next_ask(cx);
         cx.notify();
@@ -343,6 +346,8 @@ impl PdfView {
                     Touched::Pages(pages) => for p in pages {
                         *self.edit.revs.entry(*p).or_insert(0) += 1;
                         self.cache.failed.remove(p);
+                        // its words are others now: read again, and looked through again
+                        if matches!(&ask, Ask::Step(_)) || matches!(&ask, Ask::Do { edit, .. } if super::content::rewrites(edit)) { self.cache.texts.remove(p); self.cache.plain.remove(p); self.sel = None; if self.find.is_some() { self.find = None } }
                     },
                     Touched::All => { let edit = match &ask { Ask::Do { edit, .. } => Some(edit), _ => None }; self.pages_changed(edit, cx) }
                 }
@@ -360,13 +365,16 @@ impl PdfView {
                 self.changed(cx);
             }
             Err(e) => {
+                self.content.lost();
                 if let Some(id) = ghost { self.edit.ghosts.retain(|g| g.id != id) }
                 if cfg!(test) { eprintln!("pdf edit: {e}") }
                 log::info!("pdf edit: {e}");
                 if quiet { return }
+                let words = matches!(&ask, Ask::Do { edit, .. } if super::content::rewrites(edit));
                 let filled = matches!(&ask, Ask::Do { edit: Edit::Fill { .. }, .. });
                 self.say(match e {
                     quiet_pdf::Error::Nothing => tr("没有找到可以填写的地方", "Nothing to fill in was found"),
+                    quiet_pdf::Error::Refused(_) if words => tr("这段文字改不了，里面有这台电脑写不出来的字", "These words can’t be changed here. No font on this computer can write some of them."),
                     quiet_pdf::Error::Refused(_) if filled => tr("这里填不了这个内容，检查一下格式", "That doesn’t fit this field. Check how it is written."),
                     quiet_pdf::Error::Forbidden => tr("文件的作者不允许修改", "The file’s author doesn’t allow changes"),
                     quiet_pdf::Error::Password => tr("那个文件有密码，先在 Quiet 里打开它，去掉密码再插入", "That file has a password. Take it off first, then insert it."),
@@ -391,6 +399,7 @@ impl PdfView {
             None => { self.drop_cache(cx); self.side.picked.clear() }
         }
         self.side.reading = None;
+        self.content = super::content::Content::anew(self.content.on);
         self.edit.revs.clear();
         self.edit.ghosts.clear();
         (self.laid, self.sel, self.back, self.jumped, self.edit.picked, self.edit.pointer) = (None, None, None, None, None, None);
@@ -431,6 +440,7 @@ impl PdfView {
     /// Saved before going on: the window or the app closes.
     pub(super) fn save_now(&mut self, cx: &mut Context<Self>) {
         self.finish_words(cx);
+        self.finish_content(cx);
         self.end_typing(cx);
         self.lift_pen(cx);
         // what is still on its way, here and now
@@ -474,7 +484,7 @@ impl PdfView {
 
     /// The view goes: what it hasn't saved is, off the main thread.
     pub(super) fn save_leaving(&mut self, cx: &mut App) {
-        let words = self.words_edit(cx).or_else(|| self.typing_edit(cx));
+        let words = self.words_edit(cx).or_else(|| self.typing_edit(cx)).or_else(|| self.content_edit(cx));
         let pen = self.edit.pen.take().map(|p| (pen_edit(&p), Vec::new()));
         let first = self.edit.busy.take().map(|b| b.1);
         let queue: Vec<Ask> = std::mem::take(&mut self.edit.queue).into();
@@ -509,7 +519,7 @@ impl PdfView {
             return self.ask(Edit::Add { page, shape: shape.clone(), look: l, text: String::new() }, vec![], Some((page, Seen::New(shape, l))), true, cx)
         }
         self.forms.sign = None;
-        if t.is_some() { (self.forms.on, self.forms.at, self.forms.choosing) = (false, None, None) }
+        if t.is_some() { (self.forms.on, self.forms.at, self.forms.choosing) = (false, None, None); if self.content.on { self.finish_content(cx); self.content.on = false } }
         // words selected first, then the tool: they are marked, and the tool stays away
         if let Some(Tool::Mark(k)) = &t && self.sel.is_some_and(|s| !s.is_empty()) { self.mark_selection(*k, None, cx); return }
         self.edit.on |= t.is_some();

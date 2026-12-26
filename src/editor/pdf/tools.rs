@@ -17,7 +17,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Menu { Marks, Shapes, Stamps, Signs, Insert, Size }
+pub(super) enum Menu { Marks, Shapes, Stamps, Signs, Insert, Size, Family, Align, Opacity, Picture }
+
+/// What a file is chosen for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Pick { /// Laid over the page, as an annotation.
+    Picture, File, /// Part of the page itself (`content`), new or in place of the one picked.
+    OnPage, Instead }
 
 /// Where each menu's button is.
 pub(super) type Spots = Rc<RefCell<HashMap<Menu, Bounds<Pixels>>>>;
@@ -56,6 +62,7 @@ fn stamps() -> [&'static str; 5] { [tr("已批准", "APPROVED"), tr("草稿", "D
 impl PdfView {
     /// The bar of tools, and under it how the one in hand draws.
     pub(super) fn tool_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.content.on { return self.content_bar(cx) }
         if self.forms.on { return self.form_bar(cx) }
         if !self.edit.on { return None }
         let tool = self.edit.tool.as_ref();
@@ -81,6 +88,7 @@ impl PdfView {
             .tip_label(crate::design::tooltip::doc_tip(tip, Some(keys), None), TipSide::Below).on_click(cx.listener(move |v, _, _, cx| v.step_edit(back, cx)));
         let bar = Toolbar::new("pdf-tools").occlude().cursor(CursorStyle::Arrow).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(pick("pdf-t-select", "pointer", false, tr("选择", "Select"), None, cx))
+            .child(Button::ghost("pdf-t-content").icon("pdf-content").tip_label(tr("编辑原有的文字和图片", "Edit the page’s own text and pictures").into(), TipSide::Below).on_click(cx.listener(|v, _, window, cx| { window.focus(&v.focus, cx); v.edit_content(true, cx) })))
             .child(sep())
             .child(drop("pdf-t-mark", marks, tr("标记文字", "Mark text"), Menu::Marks, matches!(tool, Some(Tool::Mark(_) | Tool::Marker)), cx))
             .child(pick("pdf-t-note", "sticky-note", false, tr("便签", "Note"), Some(Tool::Note), cx))
@@ -180,6 +188,8 @@ impl PdfView {
             .on_click(cx.listener(move |v, _, window, cx| { window.focus(&v.focus, cx); v.take_tool(Some(t.clone()), cx) }));
         let list = Popover::new("pdf-tool-menu").menu().modal(move |_, cx| { let _ = me.update(cx, |v, cx| { v.edit.menu = None; cx.notify() }); });
         let (list, rows, seps) = match m {
+            _ if self.content.on => self.content_menu(m, list, cx),
+            Menu::Family | Menu::Align | Menu::Opacity | Menu::Picture => return None,
             Menu::Marks => (list.w(px(crate::design::menu_w::SM))
                 .child(row(0, "pdf-highlight", tr("高亮", "Highlight"), Tool::Mark(Markup::Highlight), cx))
                 .child(row(1, "underline", tr("下划线", "Underline"), Tool::Mark(Markup::Underline), cx))
@@ -220,12 +230,12 @@ impl PdfView {
                 }
                 let list = list.when(n > 0, |l| l.child(MenuSeparator::new()))
                     .child(MenuItem::new("pdf-sign-new").icon("pen-line").label(tr("手写签名", "Draw a signature")).on_click(cx.listener(|v, _, window, cx| v.start_signing(window, cx))))
-                    .child(MenuItem::new("pdf-sign-image").icon("excalidraw/image").label(tr("用图片签名", "Use a picture")).on_click(cx.listener(|v, _, _, cx| v.pick_file(true, cx))));
+                    .child(MenuItem::new("pdf-sign-image").icon("excalidraw/image").label(tr("用图片签名", "Use a picture")).on_click(cx.listener(|v, _, _, cx| v.pick_file(Pick::Picture, cx))));
                 (list, 2 + 2 * n, (n > 0) as usize)
             }
             Menu::Insert => (list.w(px(crate::design::menu_w::SM))
-                .child(MenuItem::new("pdf-add-image").icon("excalidraw/image").label(tr("图片", "Picture")).on_click(cx.listener(|v, _, _, cx| v.pick_file(true, cx))))
-                .child(MenuItem::new("pdf-add-file").editor_icon("paperclip").label(tr("附件", "Attachment")).on_click(cx.listener(|v, _, _, cx| v.pick_file(false, cx)))), 2, 0),
+                .child(MenuItem::new("pdf-add-image").icon("excalidraw/image").label(tr("图片", "Picture")).on_click(cx.listener(|v, _, _, cx| v.pick_file(Pick::Picture, cx))))
+                .child(MenuItem::new("pdf-add-file").editor_icon("paperclip").label(tr("附件", "Attachment")).on_click(cx.listener(|v, _, _, cx| v.pick_file(Pick::File, cx)))), 2, 0),
             Menu::Size => {
                 let now = self.edit.picked.and_then(|at| self.mark(at)).and_then(|m| m.size).unwrap_or(edit::look(Style::Words).1);
                 (list.w(px(crate::design::menu_w::SM)).children(SIZES.iter().enumerate().map(|(i, z)| MenuItem::new(("pdf-words-size", i)).label(format!("{z}")).checked((now - z).abs() < 0.1)
@@ -256,7 +266,8 @@ impl PdfView {
     }
 
     /// A picture, or any file, to put on a page: chosen, then a click says where.
-    fn pick_file(&mut self, picture: bool, cx: &mut Context<Self>) {
+    pub(super) fn pick_file(&mut self, to: Pick, cx: &mut Context<Self>) {
+        let picture = to != Pick::File;
         self.edit.menu = None;
         let picked = crate::devtools::take_pick();
         let extensions = picture.then(|| ["png", "jpg", "jpeg"].map(SharedString::from).to_vec());
@@ -271,6 +282,8 @@ impl PdfView {
                 Some((Arc::new(b), p.file_name()?.to_string_lossy().into_owned(), tall))
             }).await;
             let _ = this.update(cx, |v, cx| match read {
+                Some((b, _, tall)) if to == Pick::OnPage => { (v.content.tool, v.content.picked, v.content.crop) = (Some(super::content::New::Picture(b, tall)), None, None); cx.notify() }
+                Some((b, ..)) if to == Pick::Instead => v.alter(quiet_pdf::edit::Alter::Replace, b.to_vec(), cx),
                 Some(r) => { v.take_tool(Some(if picture { Tool::Picture } else { Tool::File }), cx); v.edit.carry = Some(r); cx.notify() }
                 None => v.say(tr("这个文件读不出来，或者太大了", "This file can’t be read, or is too large"), cx),
             });
@@ -426,6 +439,7 @@ impl PdfView {
     /// What of the changes goes over page `n`, whose scale is `k`.
     pub(super) fn overlay(&self, n: usize) -> Vec<Seen> {
         let mut out: Vec<Seen> = self.edit.ghosts.iter().filter(|g| g.page == n).map(|g| g.what.clone()).collect();
+        out.extend(self.content_moved(n));
         if let Some((p, s, l)) = self.wet() && p == n { out.push(Seen::New(s, l)) }
         match &self.edit.act {
             Some(Act::Stroke { page, pts }) if *page == n => {
@@ -549,6 +563,7 @@ pub(super) fn paint_seen(what: &Seen, at: Point<Pixels>, k: f32, pictures: &[(su
                 let _ = window.paint_image(place, place, Corners::default(), im.clone(), 0, false);
             });
         }
+        Seen::Typed(_) => {}
         Seen::Words { rect, text, size: z, lines, align } => {
             let q = b(rect).inset(px(k));
             window.paint_quad(fill(q, gpui::white()));
