@@ -506,6 +506,9 @@ fn main() {
     }).expect("start the library's thread");
     // Whether closing the last window quits is decided below (on_window_closed: macOS and the tray keep running).
     let app = fdl_core::perf::timed("gpui.app", || platform_application().with_assets(assets::Assets).with_quit_mode(gpui::QuitMode::Explicit));
+    // A script whose windows stay off the screen has no Dock icon or menu bar either: nobody sees it run.
+    #[cfg(target_os = "macos")]
+    let app = if devtools::parks() { app.with_windowing(gpui::WindowingRequest::Headless) } else { app };
     let urls = incoming.clone();
     app.on_open_urls(move |u| urls.push_urls(u));
     // macOS keeps running after ⌘W closes the last window (quick notes stay

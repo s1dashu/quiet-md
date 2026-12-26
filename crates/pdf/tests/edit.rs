@@ -539,7 +539,10 @@ fn what_is_blacked_out_is_gone_from_the_file() {
         assert!(c.about().unwrap().info.iter().all(|i| !i.1.contains("Quiet")), "{:?}", c.about().unwrap().info);
         if lock.is_none() {
             assert!(has(&before, b"a secret note") && !has(&after, b"a secret note"));
-            assert!(!has(&after, b"All about Quiet") && !has(&after, b"6222"));
+            // the file's own number is made by chance, and may well have these digits in it
+            let mut bare = after.clone();
+            while let Some(i) = bare.windows(5).position(|w| w == b"/ID [" || w == b"/ID[<") { let end = bare[i..].iter().position(|c| *c == b']').unwrap(); bare.drain(i..=i + end); }
+            assert!(!has(&bare, b"All about Quiet") && !has(&bare, b"6222"));
         } else {
             assert_eq!(open_with(after.clone(), None).err(), Some(Error::Password));
             assert!(open_with(after, lock).is_ok());
@@ -629,4 +632,42 @@ fn blacked_out_real() {
             }
         }
     }
+}
+
+/// Lifted off, and laid back on what was under it: the page as it was. Nothing in the file changes.
+#[test]
+fn a_thing_lifted_off_its_page() {
+    let c = open(hello(false));
+    add(&c, 0, Shape::Box(Outline::Rectangle, r(60., 60., 260., 160.)), Look { color: [0., 0., 1.], opacity: 1., width: 4., fill: Some([0.9, 0.9, 1.]) }, "");
+    add(&c, 0, Shape::Box(Outline::Oval, r(100., 80., 220., 200.)), Look { color: [1., 0., 0.], opacity: 0.5, width: 6., fill: Some([1., 1., 0.]) }, "");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_fn(40, 20, |x, _| image::Rgb(if x < 20 { [255; 3] } else { [0, 160, 0] })).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    c.edit(&Edit::PutImage { page: 0, rect: r(150., 90., 350., 190.) }, png.get_ref()).unwrap();
+    let (before, depth) = (saved(&c), c.marks().unwrap().len());
+    let words = c.contents(0).unwrap().words[0].clone();
+    let q = RenderRequest::page(0, 2.);
+    let whole = c.render(&q, None).unwrap();
+    for (e, clear) in [(Edit::Remove(vec![(0, 0)]), false), (Edit::Remove(vec![(0, 1)]), true), (Edit::Image { page: 0, at: 0, change: Alter::Delete }, false),
+        (Edit::Reword { page: 0, at: 0, was: words.text.clone(), text: String::new(), set: Type::default(), to: None }, false)] {
+        let (own, under) = c.lift(&e, &q).unwrap();
+        assert_eq!(under, c.trial(&e, &[], &q).unwrap().0);
+        assert_ne!(under.rgba, whole.rgba, "{e:?}");
+        let off = own.rgba.chunks(4).zip(under.rgba.chunks(4)).zip(whole.rgba.chunks(4)).filter(|((o, u), w)| (0..3).any(|i| (o[i] as i32 + u[i] as i32 * (255 - o[3] as i32) / 255 - w[i] as i32).abs() > 3)).count();
+        assert!(off < 20, "{off} pixels are other than they were: {e:?}");
+        // it has an inside as clear as it was made, and nothing around it
+        let share = own.rgba.chunks(4).filter(|p| p[3] > 0).count() as f32 / (own.rgba.len() / 4) as f32;
+        assert!(share > 0.0005 && share < 0.3, "{share} {e:?}");
+        assert_eq!(own.rgba.chunks(4).filter(|p| (120..136).contains(&p[3])).count() > 1000, clear, "{e:?}");
+    }
+    // the white half of the picture, where nothing is over it, is white and not clear
+    let (own, _) = c.lift(&Edit::Image { page: 0, at: 0, change: Alter::Delete }, &q).unwrap();
+    let i = ((175 * 2 * own.width + 480) * 4) as usize;
+    assert_eq!(own.rgba[i..i + 4], [255; 4]);
+    // where the words would be, set narrower
+    let to = Rect { x1: words.rect.x0 + words.rect.width() / 2., ..words.rect };
+    let e = Edit::Reword { page: 0, at: 0, was: words.text.clone(), text: words.text.clone(), set: Type::default(), to: Some(to) };
+    let at = c.trial(&e, &[], &q).unwrap().1.unwrap();
+    assert!(at.height() > words.rect.height() * 1.5 && at.width() < words.rect.width() * 0.7, "{at:?} {:?}", words.rect);
+    assert_eq!((saved(&c), c.marks().unwrap().len()), (before, depth));
+    assert!(c.step(true).unwrap().is_some());
 }

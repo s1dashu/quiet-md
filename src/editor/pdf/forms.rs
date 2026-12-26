@@ -268,7 +268,25 @@ impl PdfView {
         true
     }
     fn place_field(&mut self, id: Id, page: usize, from: Rect, to: Rect, cx: &mut Context<Self>) {
-        self.set_field(id.0, Props { rect: Some((id.1, to)), ..Default::default() }, Some((page, Seen::Moved { from, to })), cx)
+        let landed = self.land(page, super::lift::Kind::Field, from, to);
+        let seen = self.tried(page).unwrap_or(landed);
+        self.set_field(id.0, Props { rect: Some((id.1, to)), ..Default::default() }, Some((page, seen)), cx)
+    }
+
+    pub(super) fn field_picked(&self) -> Option<(Id, usize, Rect)> { let id = self.forms.picked.clone().filter(|_| self.forms.on)?; let (_, page, r, _) = self.field(&id)?; Some((id, page, r)) }
+    pub(super) fn field_held(&self) -> Option<(usize, super::lift::Kind, Rect)> { match &self.forms.act { Some(Act::Move { page, rect, .. } | Act::Size { page, rect, .. }) => Some((*page, super::lift::Kind::Field, *rect)), _ => None } }
+    /// A field being dragged or drawn is let go of where it was.
+    pub(super) fn drop_field(&mut self, _cx: &mut Context<Self>) -> bool { self.forms.act.take().is_some() }
+    pub(super) fn field_carried(&self, n: usize) -> Option<Seen> {
+        match &self.forms.act {
+            Some(Act::Move { page, rect, by, .. }) if *page == n && *by != (0., 0.) => self.carried(n, super::lift::Kind::Field, *rect, super::lift::shifted(rect, *by)),
+            Some(Act::Size { page, rect, to, .. }) if *page == n && rect != to => self.trying(n).map(|t| Seen::Sheet(t.piece.clone())).or_else(|| self.carried(n, super::lift::Kind::Field, *rect, *to)),
+            _ => None,
+        }
+    }
+    pub(super) fn sizing_field(&self) -> Option<(usize, Edit, Rect)> {
+        let Some(Act::Size { id, page, rect, to, .. }) = &self.forms.act else { return None };
+        (rect != to).then(|| (*page, Edit::SetField { name: id.0.clone(), props: Props { rect: Some((id.1, *to)), ..Default::default() } }, rect.union(to)))
     }
 
     pub(super) fn find_fields(&mut self, cx: &mut Context<Self>) {

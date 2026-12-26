@@ -40,9 +40,11 @@
 //!   wheel x y dy [dx] (one scroll-wheel event; dx: sideways component).
 //!   pinch x y delta (one trackpad pinch event; delta 0.1 zooms in 10%).
 //! For demo videos: glide x y ms (eased pointer move from the last position) |
+//!   pull x y ms (the same with the button `down` left held) |
 //!   scroll x y dy ms (eased wheel scroll) | record <file.mp4> | record stop |
 //!   caption <text> (a timed note in the pointer track, for titles).
-//!   A recording is 30 fps through ffmpeg (`FDL_RECORD_FPS` overrides). Frames are rendered offscreen, so
+//!   A recording is 30 fps through ffmpeg (`FDL_RECORD_FPS` overrides; `FDL_RECORD_EVERY` keeps
+//!   each frame once instead, their times in `<file>.times`). Frames are rendered offscreen, so
 //!   they have no cursor, traffic lights or rounded corners; the pointer track
 //!   goes to `<file>.cursor` for compositing those in afterwards.
 
@@ -330,7 +332,7 @@ pub(crate) fn shifted(cmd: &str, rest: &str) -> String {
     let (ox, oy) = *ORIGIN.lock().unwrap();
     if (ox, oy) == (0., 0.) { return rest.to_string() }
     let points = match cmd {
-        "move" | "click" | "dclick" | "rclick" | "down" | "dragto" | "up" | "mdown" | "mdragto" | "mup" | "rdown" | "rdragto" | "rup" | "wheel" | "pinch" | "glide" | "scroll" | "filedrag" | "filedrop" => 1,
+        "move" | "click" | "dclick" | "rclick" | "down" | "dragto" | "up" | "mdown" | "mdragto" | "mup" | "rdown" | "rdragto" | "rup" | "wheel" | "pinch" | "glide" | "pull" | "scroll" | "filedrag" | "filedrop" => 1,
         "drag" => 2,
         "bench" => {
             let (n, step) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));

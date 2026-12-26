@@ -585,7 +585,7 @@ fn the_page_s_own_words_and_pictures_are_changed(cx: &mut TestAppContext) {
     // a picture: put in, stretched by its corner, turned, cropped, taken out
     let mut png = std::io::Cursor::new(vec![]);
     image::RgbaImage::from_pixel(40, 20, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
-    v.update(&mut cx, |v, cx| { v.content.tool = Some(super::content::New::Picture(std::sync::Arc::new(png.into_inner()), 0.5)); cx.notify() });
+    v.update(&mut cx, |v, cx| { v.content.tool = Some(super::content::New::Picture(std::sync::Arc::new(png.into_inner()), 0.5, None)); cx.notify() });
     press(&mut cx, (300., 450.), 1);
     let i = held(&p).images[0].rect;
     cx.update(|_, cx| assert!(v.read(cx).picture().is_some()));
@@ -610,6 +610,53 @@ fn the_page_s_own_words_and_pictures_are_changed(cx: &mut TestAppContext) {
     // esc leaves
     cx.simulate_keystrokes("escape");
     cx.update(|_, cx| assert!(!v.read(cx).content.on));
+}
+
+/// Moved again and again before the file has the first of it: seen where it is, and there in the end.
+#[gpui::test]
+fn what_is_moved_needn_t_wait_for_the_file(cx: &mut TestAppContext) {
+    let (_d, p) = Dir::with(&book(&pages(1)));
+    let (_, v, mut cx) = open(cx, &p, 1200.);
+    let held = |p: &Path| { use quiet_pdf::Reader as _; quiet_pdf::worker::Local::open(std::fs::read(p).unwrap(), None, quiet_pdf::Options::default()).unwrap().contents(0).unwrap() };
+    v.update(&mut cx, |v, cx| v.edit_content(true, cx));
+    draw(&mut cx);
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let im = std::sync::Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_pixel(40, 20, image::Rgba([0, 0, 255, 255])))]));
+    v.update(&mut cx, |v, cx| { v.content.tool = Some(super::content::New::Picture(std::sync::Arc::new(png.into_inner()), 0.5, Some(im))); cx.notify() });
+    let q = spot(&v, &mut cx, 0, 300., 450.);
+    let mods = Modifiers::default();
+    // all of it in one go, nothing run between
+    cx.update(|window, cx| v.update(cx, |v, cx| {
+        v.press(&MouseDownEvent { position: q, button: MouseButton::Left, modifiers: mods, click_count: 1, first_mouse: false }, window, cx);
+        let i = v.picture().expect("picked at once").1.rect;
+        assert!(!v.quiet_now() && v.edit.ghosts.len() == 1);
+        for _ in 0..3 { assert!(v.nudge_content((10., 0.), cx)) }
+        let now = v.picture().unwrap().1.rect;
+        assert!((now.x0 - i.x0 - 30.).abs() < 0.1 && v.edit.ghosts.len() == 1, "one of it is seen, where it is now");
+    }));
+    let was = cx.update(|_, cx| v.read(cx).picture().unwrap().1.rect);
+    draw(&mut cx);
+    v.update(&mut cx, |v, cx| v.save_now(cx));
+    draw(&mut cx);
+    let r = held(&p).images[0].rect;
+    assert!((r.x0 - was.x0).abs() < 0.5 && (r.y0 - was.y0).abs() < 0.5, "{r:?} {was:?}");
+    cx.update(|_, cx| { let v = v.read(cx); assert!(v.edit.ghosts.is_empty() && v.picture().is_some_and(|p| (p.1.rect.x0 - was.x0).abs() < 0.5)); assert_eq!(v.edit.undo, 2, "put in, and moved once") });
+    // taken back it is still picked, where it was; let go of with esc it goes back
+    cx.dispatch_action(super::k::Undo);
+    draw(&mut cx);
+    cx.update(|_, cx| assert!(v.read(cx).picture().is_some_and(|p| (p.1.rect.x0 - was.x0 + 30.).abs() < 0.5)));
+    let to = spot(&v, &mut cx, 0, 350., 550.);
+    cx.simulate_event(MouseDownEvent { position: q, button: MouseButton::Left, modifiers: mods, click_count: 1, first_mouse: false });
+    cx.simulate_event(MouseMoveEvent { position: to, pressed_button: Some(MouseButton::Left), modifiers: mods });
+    cx.simulate_keystrokes("escape");
+    cx.simulate_event(MouseUpEvent { position: to, button: MouseButton::Left, modifiers: mods, click_count: 1 });
+    draw(&mut cx);
+    cx.update(|_, cx| { let v = v.read(cx); assert!(v.picture().is_some() && v.edit.undo == 1) });
+    // taken back once more there is no picture, and nothing picked
+    cx.dispatch_action(super::k::Undo);
+    draw(&mut cx);
+    cx.update(|_, cx| assert!(v.read(cx).content.picked.is_none()));
 }
 
 #[gpui::test]

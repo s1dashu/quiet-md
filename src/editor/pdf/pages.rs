@@ -31,12 +31,13 @@ pub(super) struct Key { pub page: usize, pub w: u32, pub tile: (u32, u32) }
 
 #[derive(Clone, PartialEq, Debug)]
 pub(super) enum Job { Preview(usize), /// The panel's, so many pixels wide.
-    Thumb(usize, u32), Tile(Key), Text(usize), Links(usize), Outline, Marks, Fields, Contents(usize), Scan(Vec<usize>) }
+    Thumb(usize, u32), Tile(Key), Text(usize), Links(usize), Outline, Marks, Fields, Contents(usize), Scan(Vec<usize>), /// Off the page (`lift`), and the page as a change would leave it.
+    Lift(Box<super::lift::Taking>), Trial(Box<super::lift::Trying>) }
 
 /// `rev`: the changes its page had had when it was asked for (`edit`).
 pub(super) struct Pic { pub im: Arc<RenderImage>, bytes: usize, pub used: u64, pub rev: u32 }
 
-enum Done { Pic(usize, Arc<RenderImage>), Text(TextPage), Links(Vec<Link>), Outline(Vec<OutlineItem>), Marks(Vec<quiet_pdf::edit::Mark>), Fields(Vec<quiet_pdf::edit::Field>), Contents(quiet_pdf::edit::Contents), Scan(Vec<(usize, String)>) }
+enum Done { Pic(usize, Arc<RenderImage>), Text(TextPage), Links(Vec<Link>), Outline(Vec<OutlineItem>), Marks(Vec<quiet_pdf::edit::Mark>), Fields(Vec<quiet_pdf::edit::Field>), Contents(quiet_pdf::edit::Contents), Scan(Vec<(usize, String)>), Lift(Arc<RenderImage>, Arc<RenderImage>), Trial(Arc<RenderImage>, Option<quiet_pdf::Rect>) }
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -97,6 +98,8 @@ fn run(doc: &dyn Reader, job: &Job, size: (f32, f32), region: Option<Region>, c:
         Job::Text(p) => doc.text(*p).map(Done::Text),
         Job::Links(p) => doc.links(*p).map(Done::Links),
         Job::Contents(p) => doc.contents(*p).map(Done::Contents),
+        Job::Lift(t) => super::lift::take_off(doc, t, size).map(|(a, b)| Done::Lift(a, b)),
+        Job::Trial(t) => doc.trial(&t.edit, &[], &RenderRequest::page(t.page, t.w as f32 / size.0.max(0.01)).region(t.region)).and_then(|(b, at)| Ok(Done::Trial(picture(b).ok_or(Error::TooLarge)?, at))),
         Job::Marks => doc.marks().map(Done::Marks),
         Job::Fields => doc.fields().map(Done::Fields),
         Job::Outline => doc.outline().map(Done::Outline),
@@ -135,8 +138,12 @@ impl PdfView {
         let quick = |n: &usize| self.moving == Moving::Still && c.cost.get(n).is_some_and(|d| *d < QUICK);
         if let Some(n) = self.shown.clone().filter(ok).find(|n| !self.has_picture(*n) && !quick(n)) { return Some((Job::Preview(n), None)) }
         if self.moving == Moving::Still {
+            // under the hand: before anything
+            if let Some(t) = self.to_try() { return Some((Job::Trial(Box::new(t)), None)) }
+            if self.held() && let Some(t) = self.to_lift() { return Some((super::lift::job(t), None)) }
             if let Some((k, r)) = self.shown.clone().filter(ok).flat_map(|n| self.tiles_seen(n)).find(|(k, _)| !self.sharp(k)) { return Some((Job::Tile(k), Some(r))) }
             if let Some(n) = self.contents_wanted().filter(|_| self.quiet_now()) { return Some((Job::Contents(n), None)) }
+            if let Some(t) = self.to_lift() { return Some((super::lift::job(t), None)) }
             if let Some(n) = self.shown.clone().find(|n| !c.texts.contains_key(n)) { return Some((Job::Text(n), None)) }
             if let Some(n) = self.shown.clone().find(|n| !c.links.contains_key(n)) { return Some((Job::Links(n), None)) }
             if self.forms.fields.is_none() { return Some((Job::Fields, None)) }
@@ -169,20 +176,20 @@ impl PdfView {
             let wanted = match job {
                 Job::Preview(p) => self.shown.contains(p) || !bare,
                 Job::Tile(k) => !bare && (!self.shown.contains(&k.page) || self.sheets.all.get(k.page).is_some_and(|s| pixels(s.w, s.h, self.sf).0 == k.w)) || self.shown.contains(&k.page) && self.moving == Moving::Still,
-                Job::Thumb(..) => !bare,
-                Job::Scan(_) => !bare && self.shown.clone().all(|n| self.cache.failed.contains_key(&n) || self.tiles_seen(n).iter().all(|(k, _)| self.sharp(k))),
+                Job::Thumb(..) => !bare && !self.held(),
+                Job::Scan(_) => !bare && !self.held() && self.shown.clone().all(|n| self.cache.failed.contains_key(&n) || self.tiles_seen(n).iter().all(|(k, _)| self.sharp(k))),
                 _ => true,
             };
             if !wanted { cancel.cancel() }
             return
         }
         let Some((job, region)) = self.next_job() else { return };
-        let size = match &job { Job::Preview(p) | Job::Thumb(p, _) => Some(*p), Job::Tile(k) => Some(k.page), _ => None }
+        let size = match &job { Job::Preview(p) | Job::Thumb(p, _) => Some(*p), Job::Tile(k) => Some(k.page), Job::Lift(t) => Some(t.page), Job::Trial(t) => Some(t.page), _ => None }
             .and_then(|p| doc.pages().get(p).map(|p| (p.width, p.height))).unwrap_or((1., 1.));
         let cancel = Cancel::new();
         self.cache.running = Some((job.clone(), cancel.clone()));
         let start = Instant::now();
-        let rev = match &job { Job::Preview(p) | Job::Thumb(p, _) | Job::Tile(Key { page: p, .. }) | Job::Contents(p) => self.rev(*p), _ => 0 };
+        let rev = match &job { Job::Preview(p) | Job::Thumb(p, _) | Job::Tile(Key { page: p, .. }) | Job::Contents(p) => self.rev(*p), Job::Lift(t) => self.rev(t.page), Job::Trial(t) => self.rev(t.page), _ => 0 };
         let work = cx.background_executor().spawn({ let job = job.clone(); async move { run(&*doc, &job, size, region, &cancel) } });
         self.cache._task = Some(cx.spawn(async move |this, cx| {
             let done = work.await;
@@ -222,7 +229,9 @@ impl PdfView {
             // changes made meanwhile brought theirs
             (Job::Marks, r) => if self.edit.marks.is_none() { self.edit.marks = Some(Arc::new(match r { Ok(Done::Marks(m)) => m, _ => vec![] })) },
             (Job::Fields, r) => if self.forms.fields.is_none() { self.forms.fields = Some(Arc::new(match r { Ok(Done::Fields(f)) => f, _ => vec![] })) },
-            (Job::Contents(p), r) => self.contents_came(p, rev, match r { Ok(Done::Contents(c)) => c, Err(e) => { log::info!("pdf page {p}: {e}"); Default::default() } _ => Default::default() }),
+            (Job::Contents(p), r) => { self.contents_came(p, rev, match r { Ok(Done::Contents(c)) => c, Err(e) => { log::info!("pdf page {p}: {e}"); Default::default() } _ => Default::default() }); self.run_due(cx) }
+            (Job::Lift(t), r) => self.lift_came(*t, match r { Ok(Done::Lift(a, b)) => Some((a, b)), Err(e) => { log::info!("pdf: nothing taken off a page: {e}"); None } _ => None }, rev, took),
+            (Job::Trial(t), r) => self.trial_came(*t, match r { Ok(Done::Trial(im, at)) => Some((im, at)), _ => None }, took),
             (Job::Outline, r) => self.set_outline(match r { Ok(Done::Outline(o)) => o, _ => vec![] }),
             (Job::Scan(_), Ok(Done::Scan(pages))) => {
                 let new: Vec<usize> = pages.iter().map(|(p, _)| *p).collect();

@@ -9,7 +9,7 @@
 //! a u32 length and that many raw bytes (the file going in, the pixels coming out, else empty).
 
 use crate::edit::{About, Contents, Edit, Field, Mark, Session};
-use crate::{Annotation, Bitmap, Bytes, Cancel, Document, Edited, Error, Fonts, Limits, Link, Options, OutlineItem, PageInfo, Reader, RenderRequest, TextPage};
+use crate::{Annotation, Bitmap, Bytes, Cancel, Document, Edited, Error, Fonts, Limits, Link, Options, OutlineItem, PageInfo, Reader, Rect, RenderRequest, TextPage};
 use serde::{Deserialize, Serialize};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -126,6 +126,10 @@ pub enum Request {
     Annotations(usize),
     /// A picture or a file it speaks of comes as the frame's bytes.
     Edit(Edit),
+    /// The page as the change would leave it, which isn't made.
+    Trial(Edit, RenderRequest),
+    /// The first bitmap's pixels, then the second's (`Reader::lift`).
+    Lift(Edit, RenderRequest),
     /// Undo (true) or redo.
     Step(bool),
     Marks,
@@ -144,6 +148,8 @@ pub enum Reply {
     Opened(Vec<PageInfo>, bool),
     /// The pixels come as the frame's bytes.
     Rendered(Bitmap),
+    /// As `Rendered`, and where the words are (`Reader::trial`).
+    Tried(Bitmap, Option<Rect>),
     Text(TextPage),
     Outline(Vec<OutlineItem>),
     Links(Vec<Link>),
@@ -223,7 +229,7 @@ pub fn serve(fonts: Fonts) {
                     Ok(d) => { (session, pass) = (None, password); let p = d.pages().to_vec(); let r = d.repaired(); doc = Some(d); (Reply::Opened(p, r), Vec::new()) }
                     Err(e) => (Reply::Failed(e), Vec::new()),
                 } }
-                req @ (Request::Edit(_) | Request::Step(_) | Request::Marks | Request::Fields | Request::About | Request::Contents(_) | Request::Extract(_) | Request::Attached(_)) => match changed(&mut doc, &mut session, pass.as_deref(), &options, req, bytes) {
+                req @ (Request::Edit(_) | Request::Trial(..) | Request::Lift(..) | Request::Step(_) | Request::Marks | Request::Fields | Request::About | Request::Contents(_) | Request::Extract(_) | Request::Attached(_)) => match changed(&mut doc, &mut session, pass.as_deref(), &options, req, bytes) {
                     Ok(r) => r,
                     Err(e) => (Reply::Failed(e), Vec::new()),
                 },
@@ -264,6 +270,19 @@ fn changed(doc: &mut Option<Document>, session: &mut Option<Session>, password: 
         Request::Contents(page) => return Ok((Reply::Contents(s.contents(page, &d.geometry)?), Vec::new())),
         Request::Extract(pages) => return Ok((Reply::Extracted, s.extract(&pages)?)),
         Request::Attached(at) => { let (name, b) = s.attached(at)?; return Ok((Reply::Attached(name), b)) }
+        Request::Trial(e, r) => {
+            let (file, at) = s.tried(&e, with, &d.geometry)?;
+            let mut b = Document::open_in(file, s.password(), options, true)?.render(&r, None)?;
+            let px = std::mem::take(&mut b.rgba);
+            return Ok((Reply::Tried(b, at), px))
+        }
+        Request::Lift(e, r) => {
+            let other = Document::open_in(s.tried(&e, with, &d.geometry)?.0, s.password(), options, true)?;
+            // something to be put on the page: that is it with, this is it without
+            let (mut own, under) = if matches!(e, Edit::Add { .. }) { other.lifted_off(d, &r)? } else { d.lifted_off(&other, &r)? };
+            let px = [std::mem::take(&mut own.rgba), under.rgba].concat();
+            return Ok((Reply::Rendered(own), px))
+        }
         Request::Step(back) => Some(back),
         _ => None,
     };
@@ -291,6 +310,15 @@ fn changed(doc: &mut Option<Document>, session: &mut Option<Session>, password: 
     let password = s.password().map(str::to_string);
     *d = new;
     Ok((Reply::Edited { done, keep, password }, tail))
+}
+
+/// Two bitmaps of a size that came as one.
+fn two(r: (Reply, Vec<u8>)) -> Result<(Bitmap, Bitmap), Error> {
+    let (Reply::Rendered(b), mut px) = r else { return Err(Error::Worker("unexpected reply".into())) };
+    let half = b.width as usize * b.height as usize * 4;
+    if px.len() != half * 2 { return Err(Error::Worker("short pixels".into())) }
+    let under = px.split_off(half);
+    Ok((Bitmap { rgba: px, ..b.clone() }, Bitmap { rgba: under, ..b }))
 }
 
 /// The file read and changed in this process: where no other can be started, and in tests. Slower to
@@ -334,6 +362,10 @@ impl Reader for Local {
     fn isolated(&self) -> bool { false }
     fn repaired(&self) -> bool { self.repaired }
     fn edit(&self, edit: &Edit, with: &[u8]) -> Result<Edited, Error> { self.edited(Request::Edit(edit.clone()), with)?.ok_or_else(|| Error::Worker("unexpected reply".into())) }
+    fn trial(&self, edit: &Edit, with: &[u8], req: &RenderRequest) -> Result<(Bitmap, Option<Rect>), Error> {
+        match self.ask(Request::Trial(edit.clone(), req.clone()), with)? { (Reply::Tried(b, at), px) => Ok((Bitmap { rgba: px, ..b }, at)), _ => Err(Error::Worker("unexpected reply".into())) }
+    }
+    fn lift(&self, remove: &Edit, req: &RenderRequest) -> Result<(Bitmap, Bitmap), Error> { two(self.ask(Request::Lift(remove.clone(), req.clone()), &[])?) }
     fn step(&self, back: bool) -> Result<Option<Edited>, Error> { self.edited(Request::Step(back), &[]) }
     fn marks(&self) -> Result<Vec<Mark>, Error> { match self.ask(Request::Marks, &[])?.0 { Reply::Marks(m) => Ok(m), _ => Ok(Vec::new()) } }
     fn fields(&self) -> Result<Vec<Field>, Error> { match self.ask(Request::Fields, &[])?.0 { Reply::Fields(f) => Ok(f), _ => Ok(Vec::new()) } }
@@ -562,6 +594,13 @@ impl Reader for Client {
     fn edit(&self, edit: &Edit, with: &[u8]) -> Result<Edited, Error> {
         self.took(self.call(|_| Request::Edit(edit.clone()), with, None, false)?)?.ok_or_else(|| Error::Worker("unexpected reply".into()))
     }
+    fn trial(&self, edit: &Edit, with: &[u8], req: &RenderRequest) -> Result<(Bitmap, Option<Rect>), Error> {
+        match self.call(|_| Request::Trial(edit.clone(), req.clone()), with, None, false)? {
+            (Reply::Tried(b, at), px) if px.len() as u64 == b.width as u64 * b.height as u64 * 4 => Ok((Bitmap { rgba: px, ..b }, at)),
+            _ => Err(Error::Worker("unexpected reply".into())),
+        }
+    }
+    fn lift(&self, remove: &Edit, req: &RenderRequest) -> Result<(Bitmap, Bitmap), Error> { two(self.call(|_| Request::Lift(remove.clone(), req.clone()), &[], None, false)?) }
     fn step(&self, back: bool) -> Result<Option<Edited>, Error> { self.took(self.call(|_| Request::Step(back), &[], None, false)?) }
     fn marks(&self) -> Result<Vec<Mark>, Error> {
         match self.call(|_| Request::Marks, &[], None, false)?.0 { Reply::Marks(m) => Ok(m), _ => Err(Error::Worker("unexpected reply".into())) }

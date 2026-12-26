@@ -20,6 +20,7 @@ pub(crate) use edit::flush_all;
 mod find;
 mod forms;
 mod layout;
+mod lift;
 mod dialogs;
 mod outline;
 mod side;
@@ -127,8 +128,12 @@ pub(super) struct PdfView {
     bare: std::collections::HashMap<usize, Instant>,
     _patience: Option<Task<()>>,
 
+    /// What has been taken off its page to be dragged.
+    lifts: lift::Lifts,
     sel: Option<Sel>,
     drag: Option<Drag>,
+    /// Something dragged is held at the pane's edge: where, and with ⇧; scrolling on.
+    edge: Option<(Point<Pixels>, bool, Task<()>)>,
     /// The selection's bar was put away (Esc, a hit left selected).
     bar_hidden: bool,
     hover: Hover,
@@ -219,7 +224,7 @@ impl PdfView {
             start: place.get(), path, stamp: None, owner, focus, state: State::Opening, doc: None, _open: None, late_open: false, password, asked: false, _password,
             sheets: Default::default(), laid: None, hold: None, scroll: ScrollHandle::new(), bar: Default::default(), area: Default::default(), whole: Default::default(),
             sf: window.scale_factor(), place, back: None, shown: 0..0, moving: Moving::Still, moved: None, _settle: None, tick: 0, cache: Cache::default(),
-            late: Default::default(), bare: Default::default(), _patience: None, sel: None, drag: None, bar_hidden: false, hover: Hover::None, menu: None, find: None,
+            late: Default::default(), bare: Default::default(), _patience: None, lifts: Default::default(), edge: None, sel: None, drag: None, bar_hidden: false, hover: Hover::None, menu: None, find: None,
             outline: Default::default(), outline_on, outline_over: false, jumped: None, page_field: None, zoom_menu: false, zoom_at: Default::default(), edit: Default::default(), spots: Default::default(), stamp_words: None, side: Default::default(), asking: None, forms: Default::default(), content: Default::default(), black: Default::default(),
         };
         v.open(None, cx);
@@ -296,6 +301,7 @@ impl PdfView {
         self.edit = edit::Editing::anew(self.edit.on);
         self.forms = forms::Forms::anew(self.forms.on);
         self.content = content::Content::anew(self.content.on);
+        self.drop_lifts();
         self.open(None, cx);
     }
 
@@ -547,8 +553,33 @@ impl PdfView {
         }
     }
 
+    fn act_drag(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) -> bool { self.black_drag(p, cx) || self.content_drag(p, shift, cx) || self.form_drag(p, shift, cx) || self.edit_drag(p, shift, cx) }
+
+    /// Something dragged to the pane's top or bottom has its page scroll on, as far as the page goes.
+    fn edge_scroll(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) {
+        let past = |v: &Self, p: Point<Pixels>| -> f32 {
+            let Some(s) = v.dragged_on().and_then(|n| v.sheets.all.get(n)) else { return 0. };
+            let (a, (_, vy, _, vh)) = (v.area.get(), v.window_on());
+            let (up, down) = (f32::from(a.top() - p.y) + 24., f32::from(p.y - a.bottom()) + 24.);
+            if up > 0. && s.y < vy { -up } else if down > 0. && s.y + s.h > vy + vh { down } else { 0. }
+        };
+        if past(self, p) == 0. { self.edge = None; return }
+        let running = self.edge.take();
+        self.edge = Some((p, shift, match running { Some((.., t)) => t, None => cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+            let on = this.update(cx, |v, cx| {
+                let Some((p, shift)) = v.edge.as_ref().map(|e| (e.0, e.1)) else { return false };
+                let by = past(v, p);
+                if by == 0. { return true }
+                v.scroll_by((by * 0.3).clamp(-24., 24.), cx);
+                v.act_drag(p, shift, cx)
+            });
+            if !matches!(on, Ok(true)) { return }
+        }) }));
+    }
+
     fn drag_to(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) {
-        if self.black_drag(p, cx) || self.content_drag(p, shift, cx) || self.form_drag(p, shift, cx) || self.edit_drag(p, shift, cx) { return }
+        if self.act_drag(p, shift, cx) { return self.edge_scroll(p, shift, cx) }
         let Some(d) = &mut self.drag else { return };
         if !d.moved && f32::from((p.x - d.from.x).abs() + (p.y - d.from.y).abs()) < 3. { return }
         (d.moved, d.now) = (true, p);
@@ -582,6 +613,7 @@ impl PdfView {
     }
 
     fn release(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.edge = None;
         if self.black_release(ev, cx) || self.content_release(window, cx) || self.form_release(cx) || self.edit_release(window, cx) { return }
         let Some(d) = self.drag.take() else { return };
         if self.sel.is_some_and(|s| s.is_empty()) { self.sel = None }
@@ -647,7 +679,9 @@ impl PdfView {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit.act = None;
+        self.edge = None;
+        // what is being dragged goes back, and stays picked
+        if self.edit.act.take().is_some() || self.drop_field(cx) { return cx.notify() }
         if self.close_side(cx) || self.close_black(window, cx) || self.close_content(cx) { return }
         if self.edit.menu.is_none() && self.edit.tool.is_none() && self.close_form(cx) { return }
         if self.edit.menu.take().is_some() || self.edit.card.take().is_some() || self.edit.picked.take().is_some() { return cx.notify() }
@@ -743,12 +777,12 @@ fn paint(list: Vec<Painted>, area: Bounds<Pixels>, scroll: Point<Pixels>, window
         window.paint_quad(fill(sheet, gpui::white()));
         window.with_content_mask(Some(ContentMask { bounds: sheet }), |window| {
             for (b, im) in &p.pictures { let _ = window.paint_image(on(*b), on(*b), Corners::default(), im.clone(), 0, false); }
+            for s in &p.over { tools::paint_seen(s, at, p.k, &p.pictures, window, cx) }
             for (r, ground, edge) in &p.fields {
                 let b = on((r.x0 * p.k, r.y0 * p.k, r.width() * p.k, r.height() * p.k));
                 if let Some(c) = ground { window.paint_quad(fill(b, *c)) }
                 if let Some(c) = edge { window.paint_quad(outline(b, *c, BorderStyle::Solid)) }
             }
-            for s in &p.over { tools::paint_seen(s, at, p.k, &p.pictures, window, cx) }
             for (b, c) in p.marks { window.paint_quad(fill(on(b), c)); }
         });
         // over the sheet's edge too: a handle there is whole
@@ -775,6 +809,7 @@ impl Render for PdfView {
             if matches!(self.state, State::Locked { busy: false, .. }) && (first || self.focus.is_focused(window)) { let f = self.password.read(cx).focus_handle(cx); window.focus(&f, cx); }
             return root.child(self.instead(window, cx)).into_any_element()
         }
+        self.sweep_lifts(cx);
         self.lay_out();
         self.follow_scroll(cx);
         let (pane_w, pane_h) = self.whole.get();
@@ -817,7 +852,7 @@ impl Render for PdfView {
         if laid {
             pages = pages.children(self.page_notes(cx)).child(self.bar.render(&self.scroll))
                 .when(shows == Shows::Button, |d| d.child(self.outline_corner(right, cx)))
-                .children(self.form_view(cx)).children(self.content_view(cx)).children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.tool_bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx));
+                .children(self.form_view(cx)).children(self.content_view(cx)).children(self.worded(cx)).children(self.words_view(cx)).children(self.selection_bar(cx)).children(self.picked_bar(cx)).child(self.bar(cx)).children(self.tool_bar(cx)).children(self.find_bar(cx)).children(self.card_view(window, cx));
         }
         let panel = matches!(shows, Shows::Docked | Shows::Floating).then(|| self.side_panel(shows, if shows == Shows::Floating { pane_h - 16. } else { pane_h }, window, cx));
         let row = div().absolute().inset_0().flex().map(|d| match (shows, panel) {

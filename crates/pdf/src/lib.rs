@@ -311,6 +311,14 @@ pub trait Reader: Send + Sync {
     /// from then on is the changed file. Only in a worker process (`worker::Client`).
     #[cfg(not(target_family = "wasm"))]
     fn edit(&self, _edit: &edit::Edit, _with: &[u8]) -> Result<Edited, Error> { Err(Error::Unsupported("changing a file outside a worker".into())) }
+    /// The page as it would look with `edit` made, which it isn't: what is under something being
+    /// dragged, a paragraph at the width it is being pulled to. And where the words it sets would be.
+    #[cfg(not(target_family = "wasm"))]
+    fn trial(&self, _edit: &edit::Edit, _with: &[u8], _req: &RenderRequest) -> Result<(Bitmap, Option<Rect>), Error> { Err(Error::Unsupported("changing a file outside a worker".into())) }
+    /// Something on a page taken off it: `remove` is the change that would delete it, which isn't made;
+    /// or something not on it yet, `Edit::Add` being the one that would put it there. Itself, clear all around and as see-through as it is, and what is under it.
+    #[cfg(not(target_family = "wasm"))]
+    fn lift(&self, _remove: &edit::Edit, _req: &RenderRequest) -> Result<(Bitmap, Bitmap), Error> { Err(Error::Unsupported("changing a file outside a worker".into())) }
     /// Takes the last change back, or makes it again. `None`: there is none.
     #[cfg(not(target_family = "wasm"))]
     fn step(&self, _back: bool) -> Result<Option<Edited>, Error> { Ok(None) }
@@ -432,16 +440,8 @@ impl Document {
         guard::Guard::new(&self.limits, None).run(|| b.page(page, p.raw(), self.limits.max_decoded))?
     }
 
-    fn page_geometry(&self, page: usize) -> Result<&geometry::Geometry, Error> {
-        self.geometry.get(page).ok_or(Error::NoPage(page))
-    }
-}
-
-impl Reader for Document {
-    fn pages(&self) -> Arc<[PageInfo]> { self.pages.clone() }
-
-    fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error> {
-        use vello_cpu::color::palette::css::WHITE;
+    /// `render` on paper of another colour.
+    fn render_on(&self, req: &RenderRequest, cancel: Option<&Cancel>, paper: vello_cpu::color::AlphaColor<vello_cpu::color::Srgb>) -> Result<Bitmap, Error> {
         let g = self.page_geometry(req.page)?;
         if !(req.scale.is_finite() && req.scale > 0.) { return Err(Error::TooLarge) }
         let s = req.scale as f64;
@@ -462,11 +462,38 @@ impl Reader for Document {
             ctx.flush();
             let mut pm = vello_cpu::Pixmap::new(r.width as u16, r.height as u16);
             ctx.render_with(&mut pm, &mut vello_cpu::Resources::default(),
-                vello_cpu::RasterizerSettings { target_init: vello_cpu::TargetInit::Clear(WHITE), ..Default::default() });
+                vello_cpu::RasterizerSettings { target_init: vello_cpu::TargetInit::Clear(paper), ..Default::default() });
             pm
         })?;
         Ok(Bitmap { width: r.width, height: r.height, rgba: pixmap.take_rgba8(vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied), skipped_images: guard.skipped_images.get() })
     }
+
+    /// What this page has that `bare`, the same without something, hasn't (`Reader::lift`). Drawn on
+    /// white paper and on black: as much of the paper as still shows is how clear it is there.
+    #[cfg(not(target_family = "wasm"))]
+    fn lifted_off(&self, bare: &Document, req: &RenderRequest) -> Result<(Bitmap, Bitmap), Error> {
+        use vello_cpu::color::palette::css::{BLACK, WHITE};
+        let under = bare.render_on(req, None, WHITE)?;
+        let (dark, mut own, own_dark) = (bare.render_on(req, None, BLACK)?, self.render_on(req, None, WHITE)?, self.render_on(req, None, BLACK)?);
+        for (((o, od), u), ud) in own.rgba.as_chunks_mut::<4>().0.iter_mut().zip(own_dark.rgba.as_chunks::<4>().0).zip(under.rgba.as_chunks::<4>().0).zip(dark.rgba.as_chunks::<4>().0) {
+            let far = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
+            // how much of the paper shows through what is under, and through all of it
+            let (paper, left) = ((0..3).map(|i| u[i].saturating_sub(ud[i]) as u32).sum::<u32>(), (0..3).map(|i| o[i].saturating_sub(od[i]) as u32).sum::<u32>());
+            let a = if far(o, u) <= 1 && far(od, ud) <= 1 { 0. } else if paper >= 96 { 1. - (left as f32 / paper as f32).min(1.) } else { 1. };
+            *o = if a <= 0.004 { [0; 4] } else { let c = |i: usize| (o[i] as f32 - (1. - a) * u[i] as f32).clamp(0., 255. * a).round() as u8; [c(0), c(1), c(2), (a * 255.).round() as u8] };
+        }
+        Ok((own, under))
+    }
+
+    fn page_geometry(&self, page: usize) -> Result<&geometry::Geometry, Error> {
+        self.geometry.get(page).ok_or(Error::NoPage(page))
+    }
+}
+
+impl Reader for Document {
+    fn pages(&self) -> Arc<[PageInfo]> { self.pages.clone() }
+
+    fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error> { self.render_on(req, cancel, vello_cpu::color::palette::css::WHITE) }
 
     fn text(&self, page: usize) -> Result<TextPage, Error> {
         let g = self.page_geometry(page)?;

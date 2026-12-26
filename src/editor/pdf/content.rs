@@ -4,6 +4,7 @@
 //! `Image`.
 
 use super::edit::{INKS, Rgb, SIZES, Seen, boxed, handles, inside, sized};
+use super::lift::{Kind, shifted};
 use super::tools::{Frame, Menu, Pick};
 use super::{PdfView, select};
 use crate::design::tooltip::{TipExt, TipSide};
@@ -23,10 +24,46 @@ pub(super) enum What { Words(usize), Picture(usize) }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Picked { pub page: usize, pub what: What, pub rect: Rect }
 /// How to find, once the page is read again, what was changed or added.
+#[derive(Clone)]
 enum Want { Words(String, Rect), Picture(Rect) }
+impl Want {
+    fn find(&self, c: &Contents) -> Option<(What, Rect)> {
+        let far = |a: &Rect, b: &Rect| (a.x0 - b.x0).abs() + (a.y0 - b.y0).abs();
+        match self {
+            Want::Words(t, r) => c.words.iter().enumerate().filter(|(_, w)| same_words(&w.text, t)).min_by(|a, b| far(&a.1.rect, r).total_cmp(&far(&b.1.rect, r))).map(|(i, w)| (What::Words(i), w.rect)),
+            Want::Picture(r) => c.images.iter().enumerate().min_by(|a, b| far(&a.1.rect, r).total_cmp(&far(&b.1.rect, r))).map(|(i, w)| (What::Picture(i), w.rect)),
+        }
+    }
+}
+
+/// A change to a paragraph or a picture.
+enum Do { Place(Rect), Alter(Alter, Vec<u8>), Dress(Type), Remove }
+struct Due { page: usize, who: Want, /// Its place in the page as last read, when that is still so.
+    at: Option<What>, what: Do, ghost: Option<u64> }
+impl Do {
+    /// What it makes of what was read of the page, before the page is read again.
+    fn ahead(&self, c: &mut Contents, w: What) {
+        match (self, w) {
+            (Do::Place(to), What::Words(i)) => if let Some(w) = c.words.get_mut(i) { let h = w.rect.height(); w.rect = Rect { y1: to.y0 + h, ..*to } },
+            (Do::Place(to) | Do::Alter(Alter::Crop(to), _), What::Picture(i)) => if let Some(w) = c.images.get_mut(i) { w.rect = *to },
+            (Do::Alter(Alter::Turn(n), _), What::Picture(i)) => if let Some(w) = c.images.get_mut(i) { w.rect = turned(&w.rect, *n) },
+            (Do::Alter(Alter::Opacity(o), _), What::Picture(i)) => if let Some(w) = c.images.get_mut(i) { w.opacity = *o },
+            // nowhere, but the others keep their places
+            (Do::Remove, What::Words(i)) => if let Some(w) = c.words.get_mut(i) { w.rect = Rect::default() },
+            (Do::Remove, What::Picture(i)) => if let Some(w) = c.images.get_mut(i) { w.rect = Rect::default() },
+            _ => {}
+        }
+    }
+}
+/// A box turned about its middle.
+fn turned(r: &Rect, n: i32) -> Rect {
+    if n % 2 == 0 { return *r }
+    let (cx, cy, w, h) = ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2., r.width() / 2., r.height() / 2.);
+    Rect { x0: cx - h, y0: cy - w, x1: cx + h, y1: cy + w }
+}
 
 pub(super) enum New { Words, /// Its bytes, and its height for its width.
-    Picture(Arc<Vec<u8>>, f32) }
+    Picture(Arc<Vec<u8>>, f32, Option<Arc<RenderImage>>) }
 
 enum Act { Draw { page: usize, from: Pt, to: Pt }, Move { from: Pt, by: Pt }, Size { side: (i8, i8), to: Rect } }
 
@@ -50,7 +87,12 @@ pub(super) struct Content {
     grip: Option<(i8, i8)>,
     act: Option<Act>,
     pub typing: Option<Typing>,
+    /// Where in the window the pointer last was.
+    at: Option<Point<Pixels>>,
+    /// Who is picked, to be found again when the page has been read again.
     want: Option<(usize, Want)>,
+    /// Changes asked for while the page was changing: made once what they are about is found on it.
+    due: std::collections::VecDeque<Due>,
     /// The part of the picture picked that is to stay.
     pub crop: Option<Rect>,
     pointer: Option<(usize, Pt)>,
@@ -58,8 +100,8 @@ pub(super) struct Content {
     look: Type,
 }
 impl Content {
-    /// A change wasn't made: nothing new to find.
-    pub(super) fn lost(&mut self) { self.want = None }
+    /// A change wasn't made: nothing new to find, and what was read is to be read again.
+    pub(super) fn lost(&mut self) { self.want = None; for p in self.pages.values_mut() { p.0 = u32::MAX } }
     pub(super) fn anew(on: bool) -> Self { Content { on, ..Default::default() } }
 }
 
@@ -89,21 +131,108 @@ fn caret_in(p: &str, rest: &str, share: f32) -> usize {
 }
 
 impl PdfView {
-    /// What page `n` holds, as it is now.
-    fn contents(&self, n: usize) -> Option<&Arc<Contents>> { let rev = self.rev(n); self.content.pages.get(&n).filter(|c| c.0 == rev).map(|c| &c.1) }
-    pub(super) fn contents_wanted(&self) -> Option<usize> { self.shown.clone().find(|n| self.content.on && self.contents(*n).is_none() && !self.cache.failed.contains_key(n)) }
+    /// What page `n` holds, as last read, with what has been asked for since.
+    fn contents(&self, n: usize) -> Option<&Arc<Contents>> { self.content.pages.get(&n).map(|c| &c.1) }
+    /// The same, when that is how the file has it: places among it are good for a change.
+    pub(super) fn contents_fresh(&self, n: usize) -> Option<&Arc<Contents>> { let rev = self.rev(n); self.content.pages.get(&n).filter(|c| c.0 == rev && self.quiet_now()).map(|c| &c.1) }
+    pub(super) fn contents_wanted(&self) -> Option<usize> {
+        if !self.content.on { return None }
+        let due = self.content.due.front().map(|d| d.page);
+        due.into_iter().chain(self.shown.clone()).find(|n| self.content.pages.get(n).is_none_or(|c| c.0 != self.rev(*n)) && !self.cache.failed.contains_key(n))
+    }
+
+    fn who(&self, p: &Picked) -> Option<Want> { match p.what { What::Words(i) => self.contents(p.page)?.words.get(i).map(|w| Want::Words(w.text.clone(), w.rect)), What::Picture(i) => self.contents(p.page)?.images.get(i).map(|w| Want::Picture(w.rect)) } }
+
+    /// Something is done to what is picked: seen at once, and made as soon as it can be.
+    fn change(&mut self, what: Do, seen: Option<Seen>, cx: &mut Context<Self>) {
+        cx.notify();
+        if !self.can_edit() { return self.say(tr("这个文件现在不能编辑", "This file can’t be edited now"), cx) }
+        let Some(it) = self.content.picked else { return };
+        let Some(who) = self.who(&it) else { return };
+        let ghost = self.show_ahead(seen.map(|s| (it.page, s)).into_iter().collect());
+        // moved again before it was: only where it ends counts
+        let mut who = who;
+        if let (Do::Place(_), Some(Due { what: Do::Place(_), page, .. })) = (&what, self.content.due.back()) && *page == it.page
+            && let Some(d) = self.content.due.pop_back() { if let Some(g) = d.ghost { self.edit.ghosts.retain(|x| x.id != g) } who = d.who }
+        let fresh = self.contents_fresh(it.page).is_some();
+        if let Some(c) = self.content.pages.get_mut(&it.page) { what.ahead(Arc::make_mut(&mut c.1), it.what) }
+        if matches!(what, Do::Remove) { (self.content.picked, self.content.want) = (None, None) }
+        else {
+            let now = self.contents(it.page).and_then(|c| match it.what { What::Words(i) => c.words.get(i).map(|w| w.rect), What::Picture(i) => c.images.get(i).map(|w| w.rect) });
+            if let (Some(p), Some(r)) = (&mut self.content.picked, now) { p.rect = r }
+            self.content.want = self.who(&Picked { rect: now.unwrap_or(it.rect), ..it }).map(|w| (it.page, w));
+        }
+        self.content.over = self.content.at.filter(|_| self.content.tool.is_none()).and_then(|p| self.content_at(p));
+        self.content.due.push_back(Due { page: it.page, who, at: fresh.then_some(it.what), what, ghost });
+        self.run_due(cx);
+    }
+
+    /// The next change waiting, if nothing is on its way and the page it is on has been read since.
+    pub(super) fn run_due(&mut self, cx: &mut Context<Self>) {
+        while self.quiet_now() {
+            let Some(d) = self.content.due.front() else { return };
+            let (page, at) = (d.page, d.at);
+            if self.content.pages.get(&page).is_none_or(|c| c.0 != self.rev(page)) { return }
+            let Some(d) = self.content.due.pop_front() else { return };
+            let c = self.contents(page).cloned();
+            let edit = match (at, &d.who, c) {
+                (Some(What::Words(i)), Want::Words(t, _), _) => {
+                    let (text, set, to) = match &d.what { Do::Place(to) => (t.clone(), Type::default(), Some(*to)), Do::Dress(s) => (t.clone(), s.clone(), None), _ => (String::new(), Type::default(), None) };
+                    Edit::Reword { page, at: i, was: t.clone(), text, set, to }
+                }
+                (Some(What::Picture(i)), _, Some(c)) if i < c.images.len() => Edit::Image { page, at: c.images[i].at, change: match &d.what { Do::Place(to) => Alter::Place(*to), Do::Alter(a, _) => *a, _ => Alter::Delete } },
+                // it isn't there any more
+                _ => { if let Some(g) = d.ghost { self.edit.ghosts.retain(|x| x.id != g) } continue }
+            };
+            let with = if let Do::Alter(_, w) = d.what { w } else { vec![] };
+            for o in &mut self.content.due { o.at = None }
+            self.ask_shown(edit, with, d.ghost, false, cx);
+            return
+        }
+    }
+    /// What was asked for and not made yet won't be.
+    pub(super) fn drop_due(&mut self) {
+        for d in std::mem::take(&mut self.content.due) { if let Some(g) = d.ghost { self.edit.ghosts.retain(|x| x.id != g) } }
+    }
+
+    /// What is picked, and under the pointer.
+    pub(super) fn content_near(&self) -> Vec<Picked> { self.content.picked.into_iter().chain(self.content.over).collect() }
+    pub(super) fn content_drawn(&self) -> Option<usize> { if let Some(Act::Draw { page, .. }) = &self.content.act { Some(*page) } else { None } }
+    pub(super) fn content_held(&self) -> Option<(usize, Kind, Rect)> {
+        let it = self.content.picked.filter(|_| matches!(self.content.act, Some(Act::Move { .. } | Act::Size { .. })))?;
+        Some((it.page, kind_of(it.what), it.rect))
+    }
+    /// The change a paragraph's side being dragged comes to, and what of the page it may move.
+    pub(super) fn sizing_words(&self) -> Option<(usize, Edit, Rect)> {
+        let (Some(Act::Size { to, .. }), Some(it)) = (&self.content.act, self.content.picked) else { return None };
+        let What::Words(at) = it.what else { return None };
+        let p = self.contents_fresh(it.page)?.words.get(at)?;
+        let s = self.sheets.all.get(it.page)?;
+        let (_, vy, _, vh) = self.window_on();
+        let end = ((vy + vh - s.y) / s.k).min(s.h / s.k);
+        (it.rect != *to).then(|| (it.page, Edit::Reword { page: it.page, at, was: p.text.clone(), text: p.text.clone(), set: Type::default(), to: Some(*to) }, Rect { x0: 0., y0: p.rect.y0.min(to.y0), x1: s.w / s.k, y1: end.max(p.rect.y1) }))
+    }
 
     pub(super) fn contents_came(&mut self, n: usize, rev: u32, c: Contents) {
-        self.content.pages.retain(|p, _| self.shown.contains(p));
-        self.content.pages.insert(n, (rev, Arc::new(c)));
-        if rev != self.rev(n) || !self.quiet_now() { return }
+        // changed again since: what is known of it is as good
+        if (rev != self.rev(n) || !self.quiet_now()) && self.content.pages.contains_key(&n) { return }
+        let due: Vec<usize> = self.content.due.iter().map(|d| d.page).collect();
+        self.content.pages.retain(|p, _| self.shown.contains(p) || due.contains(p));
+        let mut c = c;
+        for d in self.content.due.iter_mut().filter(|d| d.page == n) {
+            d.at = d.who.find(&c).map(|f| f.0);
+            if let Some(w) = d.at { d.what.ahead(&mut c, w) }
+        }
+        let had = self.content.pages.insert(n, (rev, Arc::new(c))).map_or(0, |p| p.1.images.len());
+        if self.content.act.is_none() { self.content.over = self.content.at.filter(|_| self.content.tool.is_none() && self.content.crop.is_none()).and_then(|p| self.content_at(p)) }
         let far = |a: &Rect, b: &Rect| (a.x0 - b.x0).abs() + (a.y0 - b.y0).abs();
-        if let Some((_, want)) = self.content.want.take_if(|w| w.0 == n) && let Some(c) = self.contents(n).cloned() {
-            let found = match &want {
-                Want::Words(t, r) => c.words.iter().enumerate().filter(|(_, w)| same_words(&w.text, t)).min_by(|a, b| far(&a.1.rect, r).total_cmp(&far(&b.1.rect, r))).map(|(i, w)| (What::Words(i), w.rect)),
-                Want::Picture(r) => c.images.iter().enumerate().min_by(|a, b| far(&a.1.rect, r).total_cmp(&far(&b.1.rect, r))).map(|(i, w)| (What::Picture(i), w.rect)),
-            };
-            self.content.picked = found.map(|(what, rect)| Picked { page: n, what, rect });
+        if let Some((_, want)) = self.content.want.as_ref().filter(|w| w.0 == n) && let Some(c) = self.contents(n) {
+            // one picture less, and none where it was: it is the one that went
+            let gone = matches!((want, self.content.picked), (Want::Picture(r), Some(_)) if c.images.len() < had && !c.images.iter().any(|i| far(&i.rect, r) < 1.));
+            let found = want.find(c).filter(|_| !gone);
+            // held: it stays the one it was
+            if found.is_some() || self.content.act.is_none() { self.content.picked = found.map(|(what, rect)| Picked { page: n, what, rect }) }
+            if found.is_none() { self.content.want = None }
         } else if let Some(p) = self.content.picked.filter(|p| p.page == n) {
             // still there and still it, or no longer picked
             let now = self.contents(n).and_then(|c| match p.what { What::Words(i) => c.words.get(i).map(|w| w.rect), What::Picture(i) => c.images.get(i).map(|w| w.rect) });
@@ -131,7 +260,7 @@ impl PdfView {
         let c = self.contents(n)?;
         let near = 2. / self.sheets.all.get(n)?.k;
         let size = |r: &Rect| r.width() * r.height();
-        let words = c.words.iter().enumerate().filter(|(_, w)| inside(&w.rect, (x, y), near)).min_by(|a, b| size(&a.1.rect).total_cmp(&size(&b.1.rect))).map(|(i, w)| Picked { page: n, what: What::Words(i), rect: w.rect });
+        let words = c.words.iter().enumerate().filter(|(_, w)| w.rect.width() > 0. && inside(&w.rect, (x, y), near)).min_by(|a, b| size(&a.1.rect).total_cmp(&size(&b.1.rect))).map(|(i, w)| Picked { page: n, what: What::Words(i), rect: w.rect });
         // the picture on top; words over one come first
         words.or_else(|| c.images.iter().enumerate().rev().find(|(_, w)| inside(&w.rect, (x, y), 0.)).map(|(i, w)| Picked { page: n, what: What::Picture(i), rect: w.rect }))
     }
@@ -156,19 +285,30 @@ impl PdfView {
         self.finish_content(cx);
         let Some((n, x, y)) = self.on_page(ev.position) else { return true };
         let Some(p) = self.within(n, ev.position) else { return true };
-        if (x - p.0).abs() > 0.5 || (y - p.1).abs() > 0.5 { (self.content.picked, self.content.crop) = (None, None); return true }
+        if (x - p.0).abs() > 0.5 || (y - p.1).abs() > 0.5 {
+            // a handle may stand out past the page's edge
+            if let Some(side) = self.grip_at(ev.position) && let Some(it) = self.content.picked { self.content.act = Some(Act::Size { side, to: self.content.crop.unwrap_or(it.rect) }); return true }
+            (self.content.picked, self.content.crop, self.content.want) = (None, None, None);
+            return true
+        }
         match self.content.tool.take() {
             Some(New::Words) => { self.content.tool = Some(New::Words); if !typed { self.content.act = Some(Act::Draw { page: n, from: p, to: p }) } return true }
-            Some(New::Picture(bytes, tall)) => {
+            Some(New::Picture(bytes, tall, im)) => {
                 let rect = self.picture_box(n, p, tall);
+                let seen = im.map(|im| (n, self.laid_on(n, Kind::Picture, rect, im)));
+                // there from now on, to be dragged before the file has it
+                if self.can_edit() && let Some(c) = self.content.pages.get_mut(&n) {
+                    let c = Arc::make_mut(&mut c.1);
+                    c.images.push(Image { at: usize::MAX, rect, opacity: 1., pixels: None, cropped: false });
+                    self.content.picked = Some(Picked { page: n, what: What::Picture(c.images.len() - 1), rect });
+                }
                 self.content.want = Some((n, Want::Picture(rect)));
-                self.ask(Edit::PutImage { page: n, rect }, bytes.to_vec(), None, false, cx);
+                self.ask(Edit::PutImage { page: n, rect }, bytes.to_vec(), seen, false, cx);
                 return true
             }
             None => {}
         }
-        // places are about to shift while a change is on its way
-        if !self.quiet_now() || self.contents(n).is_none() { return true }
+        if self.contents(n).is_none() { return true }
         if let Some(side) = self.grip_at(ev.position) && let Some(it) = self.content.picked { self.content.act = Some(Act::Size { side, to: self.content.crop.unwrap_or(it.rect) }); return true }
         if self.content.crop.is_some() {
             // cropping goes on until it is done or put away
@@ -177,9 +317,10 @@ impl PdfView {
         }
         let was = self.content.picked;
         self.content.picked = self.content_at(ev.position);
+        self.content.want = self.content.picked.and_then(|p| Some((p.page, self.who(&p)?)));
         match self.content.picked {
             None => if self.contents(n).is_some_and(|c| c.words.is_empty() && c.images.is_empty()) { self.say(tr("这一页没有能改的文字和图片，文字可能是画出来的", "Nothing on this page can be edited. Its text may be drawn as shapes."), cx) },
-            Some(it) if ev.click_count == 2 && matches!(it.what, What::Words(_)) && was == Some(it) => self.type_content(Some(ev.position), window, cx),
+            Some(it) if ev.click_count == 2 && matches!(it.what, What::Words(_)) && was == Some(it) && self.contents_fresh(n).is_some() => self.type_content(Some(ev.position), window, cx),
             Some(_) => self.content.act = Some(Act::Move { from: p, by: (0., 0.) }),
         }
         true
@@ -187,6 +328,7 @@ impl PdfView {
 
     pub(super) fn content_drag(&mut self, p: Point<Pixels>, shift: bool, cx: &mut Context<Self>) -> bool {
         let Some(act) = &self.content.act else { return false };
+        self.content.at = Some(p);
         let page = match act { Act::Draw { page, .. } => *page, _ => match self.content.picked { Some(it) => it.page, None => return true } };
         let Some(p) = self.within(page, p) else { return true };
         let (it, crop) = (self.content.picked, self.content.crop);
@@ -233,47 +375,55 @@ impl PdfView {
         let Some(it) = self.content.picked else { return };
         let same = (to.width() - it.rect.width()).abs() < 0.01;
         // narrower or wider, words break elsewhere: a stretched picture of them would lie
-        let seen = (same || matches!(it.what, What::Picture(_))).then_some((it.page, Seen::Moved { from: it.rect, to }));
-        let edit = if let Some((page, at, p)) = self.paragraph() {
-            Edit::Reword { page, at, was: p.text.clone(), text: p.text.clone(), set: Type::default(), to: Some(to) }
-        } else if let Some((page, i)) = self.picture() { Edit::Image { page, at: i.at, change: Alter::Place(to) } } else { return };
-        let want = match &edit { Edit::Reword { text, .. } => Want::Words(text.clone(), to), _ => Want::Picture(to) };
-        self.content.want = Some((it.page, want));
-        if let Some(it) = &mut self.content.picked { it.rect = to }
-        self.ask(edit, vec![], seen, false, cx);
+        let seen = if same || matches!(it.what, What::Picture(_)) { Some(self.land(it.page, kind_of(it.what), it.rect, to)) } else { self.tried(it.page) };
+        self.change(Do::Place(to), seen, cx);
     }
 
     pub(super) fn nudge_content(&mut self, by: Pt, cx: &mut Context<Self>) -> bool {
         if !self.content.on || self.content.picked.is_none() || self.content.crop.is_some() { return false }
-        if self.quiet_now() { self.shift_content(by, cx) }
+        self.shift_content(by, cx);
         true
     }
 
     pub(super) fn remove_content(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.content.on || !self.quiet_now() { return false }
-        let edit = if let Some((page, at, p)) = self.paragraph() { Edit::Reword { page, at, was: p.text.clone(), text: String::new(), set: Type::default(), to: None } }
-            else if let Some((page, i)) = self.picture() { Edit::Image { page, at: i.at, change: Alter::Delete } } else { return false };
-        (self.content.picked, self.content.crop, self.content.want) = (None, None, None);
-        self.ask(edit, vec![], None, false, cx);
+        let Some(it) = self.content.picked.filter(|_| self.content.on) else { return false };
+        self.content.crop = None;
+        let seen = self.cut(it.page, kind_of(it.what), &it.rect, None);
+        self.change(Do::Remove, seen, cx);
         true
+    }
+
+    /// Another picture in the frame of the one picked, as large as fits in it.
+    pub(super) fn replace_picture(&mut self, c: super::edit::Carried, cx: &mut Context<Self>) {
+        self.edit.menu = None;
+        self.content.crop = None;
+        let Some(r) = self.picture().map(|p| p.1.rect) else { return };
+        let (w, h) = if r.height() > r.width() * c.tall { (r.width(), r.width() * c.tall) } else { (r.height() / c.tall.max(1e-3), r.height()) };
+        let (mx, my) = ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.);
+        let to = Rect { x0: mx - w / 2., y0: my - h / 2., x1: mx + w / 2., y1: my + h / 2. };
+        let seen = match (self.content.picked, c.im) { (Some(it), Some(im)) => self.swapped(it.page, &r, to, im), _ => None };
+        self.change(Do::Alter(Alter::Replace, c.bytes.to_vec()), seen, cx);
+        // its own shape from now on
+        let Some(it) = self.content.picked else { return };
+        if let (What::Picture(i), Some(p)) = (it.what, self.content.pages.get_mut(&it.page)) && let Some(w) = Arc::make_mut(&mut p.1).images.get_mut(i) { w.rect = to }
+        self.content.picked = Some(Picked { rect: to, ..it });
+        self.content.want = Some((it.page, Want::Picture(to)));
     }
 
     pub(super) fn alter(&mut self, change: Alter, with: Vec<u8>, cx: &mut Context<Self>) {
         self.edit.menu = None;
         cx.notify();
-        if !self.quiet_now() { return }
         let Some((page, i)) = self.picture() else { return };
-        let (at, r) = (i.at, i.rect);
-        // turned about its middle
-        let to = match change { Alter::Turn(n) if n % 2 != 0 => { let (cx, cy, w, h) = ((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2., r.width() / 2., r.height() / 2.); Rect { x0: cx - h, y0: cy - w, x1: cx + h, y1: cy + w } } Alter::Crop(c) => c, _ => r };
+        let r = i.rect;
         self.content.crop = None;
-        self.content.want = Some((page, Want::Picture(to)));
-        self.ask(Edit::Image { page, at, change }, with, None, false, cx);
+        let seen = if let Alter::Crop(c) = change { self.cut(page, Kind::Picture, &r, Some(c)) } else { None };
+        self.change(Do::Alter(change, with), seen, cx);
     }
 
     pub(super) fn content_hover(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         if !self.content.on { return false }
-        let still = self.content.tool.is_none() && self.quiet_now();
+        self.content.at = Some(p);
+        let still = self.content.tool.is_none();
         let grip = self.grip_at(p).filter(|_| still);
         let over = if still && self.content.crop.is_none() { self.content_at(p) } else { None };
         let at = if matches!(self.content.tool, Some(New::Picture(..))) { self.on_page(p).map(|(n, x, y)| (n, (x, y))) } else { None };
@@ -334,7 +484,7 @@ impl PdfView {
     }
 
     /// The colour most of the paper around `r` is.
-    fn ground(&self, page: usize, r: &Rect) -> Rgb {
+    pub(super) fn ground(&self, page: usize, r: &Rect) -> Rgb {
         let Some(s) = self.sheets.all.get(page) else { return [1.; 3] };
         let (mut seen, mut spots) = (HashMap::<[u8; 3], usize>::new(), vec![]);
         for i in 0..=12 { let t = i as f32 / 12.; let x = r.x0 + (r.x1 - r.x0) * t; spots.extend([(x, r.y0 - 1.5), (x, r.y1 + 1.5)]) }
@@ -382,11 +532,7 @@ impl PdfView {
         };
         if let Some(t) = &mut self.content.typing { onto(&mut t.set); if t.of.is_some() { return } }
         if self.content.picked.is_none() { return onto(&mut self.content.look) }
-        if !self.quiet_now() { return }
-        let Some((page, at, p)) = self.paragraph() else { return };
-        let (words, rect) = (p.text.clone(), p.rect);
-        self.content.want = Some((page, Want::Words(words.clone(), rect)));
-        self.ask(Edit::Reword { page, at, was: words.clone(), text: words, set: new, to: None }, vec![], None, false, cx);
+        if self.paragraph().is_some() { self.change(Do::Dress(new), None, cx) }
     }
 
     // ---- as it looks
@@ -400,8 +546,11 @@ impl PdfView {
             let over = |w: What| self.content.over.is_some_and(|o| o.page == n && o.what == w);
             let edge = |on: bool| Some(blue.opacity(if on { 0.9 } else { 0.28 }));
             let wide = |r: &Rect| Rect { x0: r.x0 - 1.5, y0: r.y0 - 1.5, x1: r.x1 + 1.5, y1: r.y1 + 1.5 };
-            out.extend(c.images.iter().enumerate().map(|(i, w)| (w.rect, None, edge(over(What::Picture(i))))));
-            out.extend(c.words.iter().enumerate().map(|(i, w)| (wide(&w.rect), over(What::Words(i)).then_some(blue.opacity(0.06)), edge(over(What::Words(i))))));
+            // a paragraph being set narrower pushes those under it down
+            let still = !matches!((&self.content.act, self.content.picked), (Some(Act::Size { .. }), Some(p)) if p.page == n && matches!(p.what, What::Words(_)));
+            let moving = |w: What| self.content.act.is_some() && self.content.picked.is_some_and(|p| p.page == n && p.what == w);
+            out.extend(c.images.iter().enumerate().filter(|(i, w)| still && w.rect.width() > 0. && !moving(What::Picture(*i))).map(|(i, w)| (w.rect, None, edge(over(What::Picture(i))))));
+            out.extend(c.words.iter().enumerate().filter(|(i, w)| still && w.rect.width() > 0. && !moving(What::Words(*i))).map(|(i, w)| (wide(&w.rect), over(What::Words(i)).then_some(blue.opacity(0.06)), edge(over(What::Words(i))))));
         }
         // what a crop leaves out
         if let (Some(c), Some(it)) = (self.content.crop, self.content.picked) && it.page == n {
@@ -409,7 +558,7 @@ impl PdfView {
             out.extend([Rect { y1: c.y0, ..w }, Rect { y0: c.y1, ..w }, Rect { y0: c.y0, y1: c.y1, x1: c.x0, ..w }, Rect { y0: c.y0, y1: c.y1, x0: c.x1, ..w }].map(|r| (r, dim, None)));
         }
         if let Some(Act::Draw { page, from, to }) = &self.content.act && *page == n { out.push((boxed(*from, *to), Some(blue.opacity(0.08)), Some(blue))) }
-        if let (Some((page, at)), Some(New::Picture(_, tall))) = (self.content.pointer, &self.content.tool) && page == n { out.push((self.picture_box(n, at, *tall), Some(blue.opacity(0.12)), Some(blue))) }
+        if let (Some((page, at)), Some(New::Picture(_, tall, None))) = (self.content.pointer, &self.content.tool) && page == n { out.push((self.picture_box(n, at, *tall), Some(blue.opacity(0.12)), Some(blue))) }
         out
     }
 
@@ -418,17 +567,24 @@ impl PdfView {
         let r = self.content.crop.unwrap_or(it.rect);
         Some(match &self.content.act {
             Some(Act::Move { by, .. }) => Frame { boxes: vec![Rect { x0: r.x0 + by.0, y0: r.y0 + by.1, x1: r.x1 + by.0, y1: r.y1 + by.1 }], dots: vec![] },
-            Some(Act::Size { to, .. }) => Frame { boxes: vec![*to], dots: vec![] },
+            Some(Act::Size { to, .. }) => {
+                // as tall as its words are at that width
+                let high = self.trying(n).filter(|_| matches!(it.what, What::Words(_))).and_then(|t| t.words).map(|w| w.y1);
+                Frame { boxes: vec![Rect { y1: high.unwrap_or(to.y1), ..*to }], dots: vec![] }
+            }
             _ => Frame { boxes: vec![r], dots: self.grips(&it).into_iter().map(|h| h.1).collect() },
         })
     }
     /// What is being moved or sized, there already.
     pub(super) fn content_moved(&self, n: usize) -> Option<Seen> {
+        // a picture in the hand, not put down yet
+        if let (Some((page, at)), Some(New::Picture(_, tall, Some(im)))) = (self.content.pointer, &self.content.tool) && page == n { return Some(Seen::Sheet(super::lift::Piece { at: self.picture_box(n, at, *tall), im: im.clone() })) }
         let it = self.content.picked.filter(|p| p.page == n && self.content.crop.is_none())?;
         let r = it.rect;
         match &self.content.act {
-            Some(Act::Move { by, .. }) if *by != (0., 0.) => Some(Seen::Moved { from: r, to: Rect { x0: r.x0 + by.0, y0: r.y0 + by.1, x1: r.x1 + by.0, y1: r.y1 + by.1 } }),
-            Some(Act::Size { to, .. }) if matches!(it.what, What::Picture(_)) => Some(Seen::Moved { from: r, to: *to }),
+            Some(Act::Move { by, .. }) if *by != (0., 0.) => self.carried(n, kind_of(it.what), r, shifted(&r, *by)),
+            Some(Act::Size { to, .. }) if matches!(it.what, What::Picture(_)) => self.carried(n, Kind::Picture, r, *to),
+            Some(Act::Size { .. }) => self.trying(n).map(|t| Seen::Sheet(t.piece.clone())),
             _ => None,
         }
     }
@@ -453,6 +609,8 @@ impl PdfView {
         if t.set.italic.unwrap_or(p.is_some_and(|p| p.italic)) { face.style = FontStyle::Italic }
         t.field.update(cx, |f, _| {
             (f.size, f.line_height, f.color, f.caret_color, f.hide_caret) = (size * k, size * lead * k, ink, Some(ink), !live);
+            // on the page's own baseline, whatever the face says of itself
+            f.metrics = Some((size * k * 0.8, size * k * 0.2));
             f.align = match align { Align::Center => crate::model::Align::Center, Align::Right => crate::model::Align::Right, _ => crate::model::Align::Left };
             f.font_runs = Some(Rc::new(move |s: &str| vec![(s.len(), face.clone())]));
         });
@@ -461,7 +619,7 @@ impl PdfView {
         if let Some(p) = p.filter(|p| p.rect.height() < p.size * 1.8) { match align { Align::Center => { let c = (r.x0 + r.x1) / 2.; let half = (p.room - c).min(c - 12.).max(r.width() / 2.); (r.x0, r.x1) = (c - half, c + half) } Align::Right => r.x0 = (r.x0 - 40.).max(12.), _ => r.x1 = p.room.max(r.x1) } }
         let b = self.in_pane(t.page, &r)?;
         // a line's words stand in the middle of its height, and the box starts at the words
-        let up = if p.is_some() { (lead - 1.) / 2. * size * k } else { 0. };
+        let up = (lead - 1.) / 2. * size * k;
         let pad = px(3.);
         Some(div().absolute().left(b.left() - pad).top(b.top() - px(up) - pad).w(b.size.width + pad * 2. + px(2.)).min_h(b.size.height + px(up * 2.) + pad * 2.).p(pad).bg(rgb_of(t.ground))
             .when(live, |d| d.occlude().cursor(CursorStyle::IBeam).shadow(vec![BoxShadow { color: rgb(BLUE).into(), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false }]).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
@@ -572,7 +730,9 @@ impl PdfView {
         // typed in, it grows downwards: the bar stays above, or under the tools
         let above = f32::from(b.top()) - h - 14.;
         let y = if above >= 56. || self.content.typing.is_some() { above.max(56.) } else { (f32::from(b.bottom()) + 14.).clamp(56., (vh - h - 72.).max(56.)) };
-        let x = f32::from(b.center().x).clamp(270_f32.min(vw / 2.), (vw - 270.).max(vw / 2.));
+        // all of it in sight
+        let half = if self.picture().is_some() && self.content.typing.is_none() { 180_f32 } else { 310. };
+        let x = f32::from(b.center().x).clamp(half.min(vw / 2.), (vw - half).max(vw / 2.));
         Some(div().absolute().top(px(y)).left(px(x - 350.)).w(px(700.)).flex().justify_center().child(bar).into_any_element())
     }
 
@@ -608,6 +768,7 @@ impl PdfView {
     }
 }
 
+fn kind_of(w: What) -> Kind { match w { What::Words(_) => Kind::Words, What::Picture(_) => Kind::Picture } }
 fn points(z: f32) -> String { let z = (z * 10.).round() / 10.; format!("{z}") }
 fn rgb_of(c: Rgb) -> Hsla { Rgba { r: c[0], g: c[1], b: c[2], a: 1. }.into() }
 /// The same words, however their lines broke.

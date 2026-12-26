@@ -5,6 +5,7 @@
 //! A change shows at once: what was drawn stays over the page (`Ghost`) until the page's own picture
 //! has it.
 
+use super::lift::{Kind, shifted};
 use super::pages::Key;
 use super::{Hover, PdfView};
 use crate::input::{TextField, TextFieldEvent};
@@ -96,7 +97,7 @@ pub(super) enum Act {
 }
 
 /// Drawn over a page until its picture has it.
-pub(super) struct Ghost { id: u64, pub page: usize, pub what: Seen, until: Option<u32> }
+pub(super) struct Ghost { pub id: u64, pub page: usize, pub what: Seen, until: Option<u32> }
 #[derive(Clone)]
 pub(super) enum Seen {
     New(Shape, Look),
@@ -106,8 +107,14 @@ pub(super) enum Seen {
     Typed(std::rc::Rc<super::content::Typed>),
     /// What is on its way out of the file (`blackout`).
     Black(Vec<Rect>),
-    /// What is at `from` on the page's picture, at `to`.
-    Moved { from: Rect, to: Rect },
+    /// What was taken off the page, there; gone from it (`None`), or only `clip` of it left (`lift`).
+    Lifted { it: std::rc::Rc<super::lift::Lifted>, to: Option<Rect>, clip: Option<Rect> },
+    /// What couldn't be: the page's own picture of `from` at `to`, and the paper's colour where it was.
+    Moved { from: Rect, to: Rect, ground: Rgb },
+    /// An annotation's words as they were typed.
+    Worded(std::rc::Rc<Words>),
+    /// A part of the page as it is about to be.
+    Sheet(super::lift::Piece),
 }
 
 /// The change being made: whoever has the lock makes it. The app closing, the main thread waits for
@@ -148,12 +155,14 @@ pub(super) struct Editing {
     pub menu: Option<super::tools::Menu>,
     pub signing: Option<super::tools::Signing>,
     /// The bytes a picture or an attached file is made of, its name, and a picture's height for its width.
-    pub carry: Option<(Arc<Vec<u8>>, String, f32)>,
+    pub carry: Option<Carried>,
     /// The pointer, for what the tool will put down.
     pub pointer: Option<(usize, Pt)>,
     pen: Option<Pen>,
     queue: VecDeque<Ask>,
     busy: Option<(Task<()>, Making)>,
+    /// The change being made may leave others at other places among their page's.
+    shifts: bool,
     ghost_id: u64,
     /// What of its pictures a page has outgrown.
     revs: HashMap<usize, u32>,
@@ -248,7 +257,7 @@ pub(super) fn placed(strokes: &[Vec<Pt>], at: Pt, w: f32) -> Vec<Vec<Pt>> {
 /// How wide a signature is put down.
 pub(super) const SIGN_W: f32 = 140.;
 pub(super) const STAMP_H: f32 = 34.;
-const TICK: f32 = 16.;
+pub(super) const TICK: f32 = 16.;
 
 impl Editing { pub(super) fn anew(on: bool) -> Self { Editing { on, ..Default::default() } } }
 
@@ -263,7 +272,10 @@ impl PdfView {
         if self.edit.ghosts.is_empty() { return }
         let rev = self.rev(n);
         let up = self.tiles_seen(n).iter().all(|(k, _): &(Key, _)| self.cache.sharp.get(k).is_some_and(|p| p.rev == rev));
-        if up { self.edit.ghosts.retain(|g| g.page != n || g.until.is_none_or(|u| u > rev)) }
+        if up {
+            self.edit.ghosts.retain(|g| g.page != n || g.until.is_none_or(|u| u > rev));
+            if !self.edit.ghosts.iter().any(|g| g.page == n) && self.quiet_now() { self.lifts_settled(n) }
+        }
     }
 
     /// No change is on its way.
@@ -273,9 +285,12 @@ impl PdfView {
 
     pub(super) fn mark(&self, at: At) -> Option<&Mark> { self.edit.marks.as_ref()?.iter().find(|m| (m.page, m.index) == at) }
 
-    /// The top annotation under a point of the window. While a change is on its way their places may be about to shift.
+    /// Every annotation keeps its place among its page's through the changes on their way.
+    fn in_place(&self) -> bool { !(self.edit.busy.is_some() && self.edit.shifts) && !self.edit.queue.iter().any(shifts) }
+
+    /// The top annotation under a point of the window.
     pub(super) fn mark_at(&self, p: Point<Pixels>) -> Option<&Mark> {
-        if self.edit.busy.is_some() || !self.edit.queue.is_empty() { return None }
+        if !self.in_place() { return None }
         let (n, x, y) = self.on_page(p)?;
         let k = self.sheets.all.get(n)?.k;
         self.edit.marks.as_ref()?.iter().rev().find(|m| m.page == n && on_mark(m, (x, y), NEAR / k))
@@ -287,12 +302,18 @@ impl PdfView {
     /// `ask` for a change seen on several pages.
     pub(super) fn ask_seen(&mut self, edit: Edit, with: Vec<u8>, seen: Vec<(usize, Seen)>, pick: bool, cx: &mut Context<Self>) {
         if !self.can_edit() { return self.say(tr("这个文件现在不能编辑", "This file can’t be edited now"), cx) }
-        let ghost = (!seen.is_empty()).then(|| {
-            self.edit.ghost_id += 1;
-            let id = self.edit.ghost_id;
-            self.edit.ghosts.extend(seen.into_iter().map(|(page, what)| Ghost { id, page, what, until: None }));
-            id
-        });
+        let ghost = self.show_ahead(seen);
+        self.ask_shown(edit, with, ghost, pick, cx)
+    }
+    /// Stands on the pages from now on, until they show it themselves: the change is asked for with it.
+    pub(super) fn show_ahead(&mut self, seen: Vec<(usize, Seen)>) -> Option<u64> {
+        if seen.is_empty() { return None }
+        self.edit.ghost_id += 1;
+        let id = self.edit.ghost_id;
+        self.edit.ghosts.extend(seen.into_iter().map(|(page, what)| Ghost { id, page, what, until: None }));
+        Some(id)
+    }
+    pub(super) fn ask_shown(&mut self, edit: Edit, with: Vec<u8>, ghost: Option<u64>, pick: bool, cx: &mut Context<Self>) {
         let quiet = matches!(edit, Edit::Erase { .. });
         self.edit.queue.push_back(Ask::Do { edit, with, ghost, pick, quiet });
         self.next_ask(cx);
@@ -310,7 +331,9 @@ impl PdfView {
         self.lift_pen(cx);
         if self.doc.is_none() || (if back { self.edit.undo } else { self.edit.redo }) == 0 && self.edit.queue.is_empty() && self.edit.busy.is_none() { return }
         self.finish_content(cx);
-        (self.edit.picked, self.edit.card, self.content.picked, self.content.crop) = (None, None, None, None);
+        // what is picked stays so if it is still there afterwards
+        (self.edit.card, self.content.crop) = (None, None);
+        self.drop_due();
         self.edit.queue.push_back(Ask::Step(back));
         self.next_ask(cx);
         cx.notify();
@@ -320,6 +343,7 @@ impl PdfView {
         if self.edit.busy.is_some() { return }
         let Some(doc) = self.doc.clone() else { return };
         let Some(ask) = self.edit.queue.pop_front() else { return };
+        self.edit.shifts = shifts(&ask);
         let making: Making = Arc::new(std::sync::Mutex::new(Some(ask)));
         let m = making.clone();
         let work = cx.background_executor().spawn(async move {
@@ -335,6 +359,7 @@ impl PdfView {
                 v.edit.busy = None;
                 v.asked(ask, done, marks, fields, cx);
                 v.next_ask(cx);
+                v.run_due(cx);
                 cx.notify();
             });
         }), making));
@@ -346,7 +371,13 @@ impl PdfView {
             Ok(None) => {}
             Ok(Some(done)) => {
                 (self.edit.undo, self.edit.redo) = (done.undo, done.redo);
-                if let Some(m) = marks { self.edit.marks = Some(Arc::new(m)) }
+                if let Some(mut m) = marks {
+                    // taken back or made again: one more or one less, and the picked one's place may be another's
+                    if let (Ask::Step(_), Some((p, _)), Some(was)) = (&ask, self.edit.picked, &self.edit.marks) && m.iter().filter(|m| m.page == p).count() != was.iter().filter(|m| m.page == p).count() { self.edit.picked = None }
+                    // what is asked for already is where it is going
+                    for a in &self.edit.queue { if let Ask::Do { edit, .. } = a { ahead(&mut m, edit) } }
+                    self.edit.marks = Some(Arc::new(m))
+                }
                 if let Some(f) = fields { self.fields_came(f, match &ask { Ask::Do { edit, .. } => Some(edit), _ => None }, cx) }
                 match &done.touched {
                     Touched::Pages(pages) => for p in pages {
@@ -363,6 +394,7 @@ impl PdfView {
                     let revs = &self.edit.revs;
                     for g in self.edit.ghosts.iter_mut().filter(|g| g.id == id) { g.until = Some(revs.get(&g.page).copied().unwrap_or(0)) }
                 }
+                if let Touched::Pages(pages) = &done.touched { for p in pages { self.lifts_after(*p, ghost) } }
                 if pick && let Ask::Do { edit: Edit::Add { page, .. }, .. } = &ask {
                     self.edit.picked = self.edit.marks.as_ref().and_then(|m| m.iter().rfind(|m| m.page == *page && m.reply_to.is_none())).map(|m| (m.page, m.index));
                 }
@@ -374,7 +406,11 @@ impl PdfView {
             }
             Err(e) => {
                 if matches!(&ask, Ask::Do { edit: Edit::Redact(_), .. }) { self.blacked(Err(()), cx) }
+                // what was shown of it ahead isn't so
+                self.drop_due();
                 self.content.lost();
+                self.drop_lifts();
+                if matches!(&ask, Ask::Do { edit: Edit::Move { .. } | Edit::Resize { .. } | Edit::Reshape { .. }, .. }) { self.edit.marks = None }
                 if let Some(id) = ghost { self.edit.ghosts.retain(|g| g.id != id) }
                 if cfg!(test) { eprintln!("pdf edit: {e}") }
                 log::info!("pdf edit: {e}");
@@ -413,6 +449,7 @@ impl PdfView {
         self.content = super::content::Content::anew(self.content.on);
         self.edit.revs.clear();
         self.edit.ghosts.clear();
+        self.drop_lifts();
         (self.laid, self.sel, self.back, self.jumped, self.edit.picked, self.edit.pointer) = (None, None, None, None, None, None);
         if self.find.is_some() { self.find = None }
     }
@@ -562,8 +599,10 @@ impl PdfView {
 
     fn add(&mut self, page: usize, shape: Shape, l: Look, text: String, with: Vec<u8>, seen: bool, cx: &mut Context<Self>) {
         let stays = self.edit.tool.as_ref().is_some_and(|t| t.stays());
+        // as it was in the hand
+        let p = match &shape { Shape::Stamp { at, .. } | Shape::File { at, .. } => Some(*at), Shape::Tick(_, r) => Some(((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2.)), _ => None };
+        let ghost = p.and_then(|p| self.put_seen(page, p)).or_else(|| seen.then(|| Seen::New(shape.clone(), l))).map(|s| (page, s));
         if !stays { self.edit.tool = None }
-        let ghost = seen.then(|| (page, Seen::New(shape.clone(), l)));
         self.ask(Edit::Add { page, shape, look: l, text }, with, ghost, !stays, cx);
     }
 
@@ -614,8 +653,13 @@ impl PdfView {
                 Tool::Tick(k) => { let h = TICK / 2.; self.add(n, Shape::Tick(k, Rect { x0: p.0 - h, y0: p.1 - h, x1: p.0 + h, y1: p.1 + h }), look(Style::Pen).0, String::new(), vec![], false, cx) }
                 Tool::Stamp(w) => self.add(n, Shape::Stamp { at: p, height: STAMP_H, words: w }, look(Style::Stamp).0, String::new(), vec![], false, cx),
                 Tool::Sign(s) => self.add(n, Shape::Signature(placed(&s, p, SIGN_W)), look(Style::Sign).0, String::new(), vec![], true, cx),
-                Tool::Picture => if let Some((b, _, tall)) = self.edit.carry.take() { let r = self.picture_box(n, p, tall); self.add(n, Shape::Picture(r), Look::default(), String::new(), b.to_vec(), false, cx) }
-                Tool::File => if let Some((b, name, _)) = self.edit.carry.take() { self.add(n, Shape::File { at: p, name }, Look { color: INKS[5], ..Look::default() }, String::new(), b.to_vec(), false, cx) }
+                Tool::Picture => if let Some(c) = self.edit.carry.take() {
+                    let r = self.picture_box(n, p, c.tall);
+                    self.edit.tool = None;
+                    let seen = c.im.map(|im| (n, self.laid_on(n, Kind::Mark, r, im)));
+                    self.ask(Edit::Add { page: n, shape: Shape::Picture(r), look: Look::default(), text: String::new() }, c.bytes.to_vec(), seen, true, cx)
+                }
+                Tool::File => if let Some(c) = self.edit.carry.take() { self.add(n, Shape::File { at: p, name: c.name }, Look { color: INKS[5], ..Look::default() }, String::new(), c.bytes.to_vec(), false, cx) }
             }
             cx.notify();
             return true
@@ -632,7 +676,11 @@ impl PdfView {
             let at = (m.page, m.index);
             self.edit.picked = Some(at);
             self.sel = None;
-            if ev.click_count == 2 && m.kind == "FreeText" && !m.locked { self.edit_words(&m, window, cx); return true }
+            if ev.click_count == 2 && m.kind == "FreeText" && !m.locked {
+                self.edit_words(&m, window, cx);
+                if let Some(w) = &self.edit.words { w.field.update(cx, |f, cx| f.caret_to(ev.position, window, cx)) }
+                return true
+            }
             if m.kind == "Text" || ev.click_count == 2 { self.open_card(Of::Mark(at), window, cx) }
             else if moves(&m) { self.edit.act = Some(Act::Move { at, from: p, by: (0., 0.) }) }
             cx.notify();
@@ -727,8 +775,8 @@ impl PdfView {
                 for at in hit.into_iter().rev() { self.ask(Edit::Erase { at, path: path.clone(), radius }, vec![], None, false, cx) }
             }
             Act::Move { at, by, .. } => if (by.0.hypot(by.1)) * self.sheets.all.get(at.0).map_or(1., |s| s.k) >= 2. { self.move_mark(at, by, cx) },
-            Act::Size { at, to, .. } => if let Some(r) = self.mark(at).map(|m| m.rect) && r != to { self.ask(Edit::Resize { at, rect: to }, vec![], Some((at.0, Seen::Moved { from: r, to })), false, cx) },
-            Act::End { at, points, .. } => self.ask(Edit::Reshape { at, points }, vec![], None, false, cx),
+            Act::Size { at, to, .. } => if let Some(r) = self.mark(at).map(|m| m.rect) && r != to { let landed = self.land(at.0, Kind::Mark, r, to); let seen = self.tried(at.0).unwrap_or(landed); self.ask_ahead(Edit::Resize { at, rect: to }, Some((at.0, seen)), cx) },
+            Act::End { at, points, .. } => if self.mark(at).is_some_and(|m| m.points != points) { let seen = self.tried(at.0).map(|s| (at.0, s)).or_else(|| self.line_seen(at, &points)); self.ask_ahead(Edit::Reshape { at, points }, seen, cx) },
         }
         cx.notify();
         true
@@ -736,22 +784,70 @@ impl PdfView {
 
     fn move_mark(&mut self, at: At, by: Pt, cx: &mut Context<Self>) {
         let Some(r) = self.mark(at).map(|m| m.rect) else { return };
-        let to = Rect { x0: r.x0 + by.0, y0: r.y0 + by.1, x1: r.x1 + by.0, y1: r.y1 + by.1 };
-        self.ask(Edit::Move { at, by }, vec![], Some((at.0, Seen::Moved { from: r, to })), false, cx);
+        let seen = self.land(at.0, Kind::Mark, r, shifted(&r, by));
+        // the arrow held down: one change, not one for every time it repeats
+        if let Some(Ask::Do { edit: Edit::Move { at: a, by: b }, .. }) = self.edit.queue.back() && *a == at {
+            let sum = (b.0 + by.0, b.1 + by.1);
+            self.edit.queue.pop_back();
+            if let Some(all) = &mut self.edit.marks { ahead(Arc::make_mut(all).as_mut_slice(), &Edit::Move { at, by }) }
+            let ghost = self.show_ahead(vec![(at.0, seen)]);
+            return self.ask_shown(Edit::Move { at, by: sum }, vec![], ghost, false, cx)
+        }
+        self.ask_ahead(Edit::Move { at, by }, Some((at.0, seen)), cx);
+    }
+
+    /// A change to where an annotation is: it is there from now on.
+    fn ask_ahead(&mut self, edit: Edit, seen: Option<(usize, Seen)>, cx: &mut Context<Self>) {
+        if self.can_edit() && let Some(all) = &mut self.edit.marks { ahead(Arc::make_mut(all).as_mut_slice(), &edit) }
+        self.ask(edit, vec![], seen, false, cx)
+    }
+
+    /// The page something is being dragged or drawn on.
+    pub(super) fn dragged_on(&self) -> Option<usize> { if let Some(Act::Draw { page, .. }) = &self.edit.act { return Some(*page) } self.in_hand_at().map(|h| h.0).or_else(|| self.content_drawn()) }
+
+    /// Something on a page is held, about to be dragged if it isn't already.
+    pub(super) fn held(&self) -> bool { self.in_hand_at().is_some() }
+    /// Where what is held was taken from.
+    fn in_hand_at(&self) -> Option<(usize, Kind, Rect)> {
+        if let Some(Act::Move { at, .. } | Act::Size { at, .. } | Act::End { at, .. }) = &self.edit.act { return self.mark(*at).map(|m| (at.0, Kind::Mark, m.rect)) }
+        self.content_held().or_else(|| self.field_held())
+    }
+    pub(super) fn in_hand(&self) -> Option<&std::rc::Rc<super::lift::Lifted>> { let (n, k, r) = self.in_hand_at()?; self.lifted(n, k, &r) }
+
+    /// The change an annotation's size or a line's end being dragged comes to, and the part of the page it is seen in.
+    pub(super) fn sizing_mark(&self) -> Option<(usize, Edit, Rect)> {
+        match self.edit.act.as_ref()? {
+            // a picture is only stretched
+            Act::Size { at, to, .. } => { let m = self.mark(*at).filter(|m| m.kind != "Stamp" && m.rect != *to)?; Some((at.0, Edit::Resize { at: *at, rect: *to }, m.rect.union(to))) }
+            Act::End { at, points, .. } => {
+                let m = self.mark(*at).filter(|m| m.points != *points)?;
+                let r = boxed(*points.first()?, *points.get(1)?);
+                let head = 8. * m.width.unwrap_or(1.).max(1.);
+                Some((at.0, Edit::Reshape { at: *at, points: points.clone() }, m.rect.union(&Rect { x0: r.x0 - head, y0: r.y0 - head, x1: r.x1 + head, y1: r.y1 + head })))
+            }
+            _ => None,
+        }
+    }
+
+    /// A line whose ends are elsewhere now, over the page without it.
+    pub(super) fn line_seen(&self, at: At, points: &[Pt]) -> Option<(usize, Seen)> {
+        let m = self.mark(at)?;
+        let shape = Shape::Line { from: *points.first()?, to: *points.get(1)?, arrow: false };
+        Some((at.0, Seen::New(shape, Look { color: m.color.unwrap_or(INKS[0]), width: m.width.unwrap_or(1.), opacity: m.opacity, fill: None })))
     }
 
     /// The arrows, with something picked.
     pub(super) fn nudge(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
         let Some(at) = self.edit.picked.filter(|at| self.mark(*at).is_some_and(moves)) else { return false };
-        // one step at a time: held down, the key repeats faster than a page is drawn
-        if self.edit.busy.is_none() { self.move_mark(at, (x, y), cx) }
+        self.move_mark(at, (x, y), cx);
         true
     }
 
     pub(super) fn remove_picked(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(at) = self.edit.picked.take() else { return false };
         self.edit.card = None;
-        self.ask(Edit::Remove(vec![at]), vec![], None, false, cx);
+        let seen = self.mark(at).map(|m| m.rect).and_then(|r| self.cut(at.0, Kind::Mark, &r, None)).map(|s| (at.0, s));
+        self.ask(Edit::Remove(vec![at]), vec![], seen, false, cx);
         true
     }
 
@@ -811,9 +907,11 @@ impl PdfView {
 
     pub(super) fn finish_words(&mut self, cx: &mut Context<Self>) {
         let Some(e) = self.words_edit(cx) else { self.edit.words = None; return };
-        self.edit.words = None;
+        let Some(w) = self.edit.words.take() else { return };
         let pick = matches!(e, Edit::Add { .. });
-        self.ask(e, vec![], None, pick, cx);
+        let page = w.page;
+        let seen = if let Edit::Remove(_) = &e { self.cut(page, Kind::Mark, &w.rect, None) } else { Some(Seen::Worded(std::rc::Rc::new(w))) };
+        self.ask(e, vec![], seen.map(|s| (page, s)), pick, cx);
     }
 
     // ---- the card
@@ -859,7 +957,7 @@ impl PdfView {
         let (of, again) = (c.of, std::mem::take(&mut c.again));
         c.field.update(cx, |f, cx| f.set_text("", cx));
         match of {
-            Of::New(page, p) => self.ask(Edit::Add { page, shape: Shape::Note(p), look: Look { color: INKS[3], ..Look::default() }, text }, vec![], None, true, cx),
+            Of::New(page, p) => { let seen = self.put_seen(page, p); self.ask(Edit::Add { page, shape: Shape::Note(p), look: Look { color: INKS[3], ..Look::default() }, text }, vec![], Some((page, seen.unwrap_or(Seen::New(Shape::Note(p), Look { color: INKS[3], ..Look::default() })))), true, cx) }
             Of::Mark(at) => {
                 let bare = self.mark(at).is_none_or(|m| m.text.is_none());
                 self.ask(if bare || again { Edit::SetText { at, text } } else { Edit::Reply { at, text } }, vec![], None, false, cx)
@@ -886,6 +984,29 @@ impl PdfView {
         cx.notify();
     }
 }
+
+/// Whether a change may leave annotations at other places among their page's than they had.
+fn shifts(a: &Ask) -> bool { !matches!(a, Ask::Do { edit: Edit::Move { .. } | Edit::Resize { .. } | Edit::Reshape { .. } | Edit::Restyle { .. } | Edit::SetText { .. } | Edit::Add { .. } | Edit::Reply { .. } | Edit::Fill { .. } | Edit::Reword { .. } | Edit::Write { .. } | Edit::Image { .. } | Edit::PutImage { .. }, .. }) }
+
+/// `edit` made to what is known of the annotations, before the file has it.
+fn ahead(all: &mut [Mark], edit: &Edit) {
+    let at = match edit { Edit::Move { at, .. } | Edit::Resize { at, .. } | Edit::Reshape { at, .. } => *at, _ => return };
+    let Some(m) = all.iter_mut().find(|m| (m.page, m.index) == at) else { return };
+    match edit {
+        Edit::Move { by, .. } => {
+            m.rect = shifted(&m.rect, *by);
+            for p in &mut m.points { *p = (p.0 + by.0, p.1 + by.1) }
+            for q in &mut m.quads { *q = shifted(q, *by) }
+        }
+        Edit::Resize { rect, .. } => m.rect = *rect,
+        Edit::Reshape { points, .. } => { m.points = points.clone(); if let [a, b] = points[..] { let w = m.width.unwrap_or(1.); let r = boxed(a, b); m.rect = Rect { x0: r.x0 - w, y0: r.y0 - w, x1: r.x1 + w, y1: r.y1 + w } } }
+        _ => {}
+    }
+}
+
+/// A file chosen to be put on a page: a picture's shape, and itself as it is seen meanwhile.
+#[derive(Clone)]
+pub(super) struct Carried { pub bytes: Arc<Vec<u8>>, pub name: String, pub tall: f32, pub im: Option<Arc<RenderImage>> }
 
 fn pen_edit(p: &Pen) -> Edit {
     Edit::Add { page: p.page, shape: if p.marker { Shape::Marker(p.strokes.clone()) } else { Shape::Ink(p.strokes.clone()) }, look: p.look, text: String::new() }

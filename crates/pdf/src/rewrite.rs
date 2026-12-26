@@ -686,7 +686,7 @@ pub(crate) fn write(doc: &mut Document, page: usize, g: &Geometry, at: Rect, tex
     let (mut i, mut r) = (0, 0);
     while i < new.len() {
         let l = line(&new, &step, i, width);
-        let y = at.y0 as f64 + size * 0.88 + r as f64 * lead;
+        let y = at.y0 as f64 + size * 0.8 + r as f64 * lead;
         let mut open: Option<(usize, f64, Vec<Object>, Vec<u8>)> = None;
         let flush = |o: &mut Option<(usize, f64, Vec<Object>, Vec<u8>)>, ops: &mut Vec<Op>| if let Some((_, _, mut parts, b)) = o.take() { parts.push(string(b)); ops.push(Op::new("TJ", vec![Object::Array(parts)])) };
         for (n, x) in place(&new, &step, &l, x0, width, set.align.unwrap_or_default(), size) {

@@ -609,16 +609,19 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 continue;
             }
             #[cfg(target_os = "macos")]
-            if cmd == "glide" {
+            // `pull`: the button `down` left held, moved the same way
+            if cmd == "glide" || cmd == "pull" {
                 let n = nums(rest);
+                let (kind, what) = if cmd == "pull" { (native::LEFT_DRAGGED, "pull") } else { (native::MOVED, "move") };
                 if n.len() >= 3 {
-                    let (x0, y0) = *POINTER.lock().unwrap();
+                    let (x0, y0) = if cmd == "pull" { *DRAG_AT.lock().unwrap() } else { *POINTER.lock().unwrap() };
+                    if cmd == "pull" { *DRAG_AT.lock().unwrap() = (n[0], n[1]); }
                     let steps = (n[2] / 16.).max(1.) as usize;
                     for i in 1..=steps {
                         let t = ease(i as f32 / steps as f32);
                         let (x, y) = (x0 + (n[0] - x0) * t, y0 + (n[1] - y0) * t);
-                        native::send(ns_view, native::MOVED, x, y, 0);
-                        log_pointer(x, y, "move");
+                        native::send(ns_view, kind, x, y, (cmd == "pull") as i64);
+                        log_pointer(x, y, what);
                         cx.background_executor().timer(Duration::from_millis(16)).await;
                     }
                 }
@@ -807,8 +810,8 @@ pub fn frame_probe() -> Option<AnyElement> {
 #[cfg(target_os = "macos")]
 fn mouse_step(view: usize, cmd: &str, n: &[f32]) -> bool {
     use native::*;
-    if n.len() >= 2 && matches!(cmd, "move" | "click" | "dclick" | "rclick") {
-        log_pointer(n[0], n[1], if cmd == "move" { "move" } else { "click" });
+    if n.len() >= 2 && matches!(cmd, "move" | "click" | "dclick" | "rclick" | "down" | "up") {
+        log_pointer(n[0], n[1], if matches!(cmd, "move" | "down" | "up") { cmd } else { "click" });
     }
     match cmd {
         "move" if n.len() >= 2 => send(view, MOVED, n[0], n[1], 0),
@@ -1185,6 +1188,8 @@ fn start_recording(handle: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> st
         use std::io::Write;
         let mut ffmpeg: Option<std::process::Child> = None;
         let mut next = 0u64;
+        // `FDL_RECORD_EVERY`: each frame once, and when it was taken in `<file>.times`
+        let mut times = std::env::var_os("FDL_RECORD_EVERY").and_then(|_| std::fs::File::create(format!("{out}.times")).ok());
         while let Ok((t, w, h, mut px)) = rx.recv() {
             let enc = ffmpeg.get_or_insert_with(|| {
                 let mut c = std::process::Command::new("ffmpeg");
@@ -1199,6 +1204,12 @@ fn start_recording(handle: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> st
                 p[3] = 255;
             }
             let stdin = enc.stdin.as_mut().unwrap();
+            if let Some(f) = &mut times {
+                let _ = writeln!(f, "{t:.4}");
+                if stdin.write_all(&px).is_err() { return }
+                next += 1;
+                continue;
+            }
             while next as f64 <= t * fps {
                 if stdin.write_all(&px).is_err() {
                     return;

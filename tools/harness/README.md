@@ -24,6 +24,7 @@ python3 tools/harness/compare.py tools/harness/examples/menus.txt <old-binary> t
 - The comparison runs the same script against both binaries and compares every screenshot pixel by pixel. It reports the number and bounds of changed pixels and writes differences to `/tmp/fdl-compare/diff-<name>.png`.
 - For appearance-preserving refactors such as splitting modules, replacing tokens or sharing components, every image should report `identical`.
 - `examples/menus.txt` opens the More menu and page width submenu, edit mode menu, slash menu, block menu, sidebar context menu and help menu in sequence.
+- `python3 tools/harness/pdf_feel/feel.py [scenario…]` plays what a hand does to a PDF (pictures put in, dragged, sized; words, annotations), records every frame drawn and reports what a person would call bad: something gone for a moment, away from the pointer, seen twice, a frame that blinks, an answer that is late. `strip.png` in each run shows that the scenario did what it says. Scenarios are in `scenes.py`; add one for each new interaction. Two run at a time, about three minutes for all. Requires numpy, Pillow and ffmpeg.
 - `python3 tools/harness/table_resize.py` checks that resizing columns preserves page position in a temporary library, covering an offscreen caret, a caret in a cell, a drag with no change, saving, undo and redo. Requires Pillow.
 - `python3 tools/harness/submenu_grace.py` opens a document's 「…」 and checks 页面设置's submenu (it opens on the left): it stays open while the pointer crosses 视图 diagonally on the way to it, and gives way to 视图's when the pointer goes straight down to 视图 or stops there past the grace (Radix's pointer grace, `design::menu::GRACE_MS`). Requires Pillow.
 - `python3 tools/harness/code_lang_menu.py` checks a code block's language list (#573): opened from the block's toolbar and the pointer moved away, the list stays open and the toolbar with its language button stays drawn (it used to fade out with the hover, leaving the list floating alone). Requires Pillow.
@@ -196,6 +197,7 @@ A click on something that has just appeared (a confirmation dialog, a menu) can 
 The harness runs on a computer someone may be using.
 
 - Leave the real ⌘C/⌘V clipboard alone. Use `key cmd-v` only after `clip`.
+- A scripted run has no window on the screen, no Dock icon and no menu bar (macOS), and never takes the focus; frames are drawn by the real renderer all the same. `FDL_NOPARK` turns that off. Don't run more than two or three at once on a machine someone is using.
 - Avoid stealing focus. Never use `activate`. By default the harness moves the window offscreen to render it.
 - Leave nothing running. A script quits the app when it ends (unless `FDL_KEEP_OPEN`); a launcher that kills a hung app or starts several must check afterwards that none of its own `quiet_md` processes are left.
 - Do not click Show in Finder in a folder's ⋯ under Settings › Sync, or Open in Finder in the home or folder More menu.

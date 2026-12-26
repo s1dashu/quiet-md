@@ -624,6 +624,11 @@ impl TextField {
         cx.emit(TextFieldEvent::Down);
     }
 
+    /// The caret where the window's `p` is, once the field has been laid out: it was opened by a click there.
+    pub fn caret_to(&mut self, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, move |f, _, cx| { let i = f.index_for(p); f.select_range(i..i, cx) });
+    }
+
     fn index_for(&self, p: Point<Pixels>) -> usize {
         self.cache.borrow().get(&self.id).map(|l| l.index_for(p)).map(|i| if self.masked { i / 3 } else { i }).unwrap_or(0).min(self.text.len())
     }

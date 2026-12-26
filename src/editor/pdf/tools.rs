@@ -4,6 +4,7 @@
 
 use super::edit::{self, Act, HANDLE, INKS, LIGHTS, Of, Rgb, SIZES, Seen, Style, Tool, WIDTHS};
 use super::{PdfView, State};
+use super::lift::Kind;
 use crate::design::{Button, ButtonGroupSeparator, ButtonSize, Dialog, Field, FieldSize, MenuItem, MenuSeparator, Pointer as _, Popover, Swatch, Textarea, Toolbar, color, menu};
 use crate::design::tooltip::{TipExt, TipSide};
 use crate::input::{TextField, TextFieldEvent};
@@ -280,12 +281,22 @@ impl PdfView {
                 // an attachment is kept in the file whole: past this it is a mistake
                 if std::fs::metadata(&p).ok()?.len() > 200 << 20 { return None }
                 let b = std::fs::read(&p).ok()?;
-                let tall = if picture { let (w, h) = image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().ok()?.into_dimensions().ok()?; h as f32 / w.max(1) as f32 } else { 1. };
-                Some((Arc::new(b), p.file_name()?.to_string_lossy().into_owned(), tall))
+                let read = || image::ImageReader::new(std::io::Cursor::new(&b)).with_guessed_format().ok();
+                let (tall, im) = if picture {
+                    let (w, h) = read()?.into_dimensions().ok()?;
+                    // as sharp as it is likely to be seen on the way
+                    let im = (w as u64 * h as u64 <= 120_000_000).then(|| read()?.decode().ok()).flatten().map(|i| {
+                        let mut px = if w.max(h) > 1600 { i.thumbnail(1600, 1600) } else { i }.into_rgba8();
+                        for p in px.pixels_mut() { p.0.swap(0, 2) }
+                        Arc::new(RenderImage::new(vec![image::Frame::new(px)]))
+                    });
+                    (h as f32 / w.max(1) as f32, im)
+                } else { (1., None) };
+                Some(edit::Carried { bytes: Arc::new(b), name: p.file_name()?.to_string_lossy().into_owned(), tall, im })
             }).await;
             let _ = this.update(cx, |v, cx| match read {
-                Some((b, _, tall)) if to == Pick::OnPage => { (v.content.tool, v.content.picked, v.content.crop) = (Some(super::content::New::Picture(b, tall)), None, None); cx.notify() }
-                Some((b, ..)) if to == Pick::Instead => v.alter(quiet_pdf::edit::Alter::Replace, b.to_vec(), cx),
+                Some(c) if to == Pick::OnPage => { (v.content.tool, v.content.picked, v.content.crop) = (Some(super::content::New::Picture(c.bytes, c.tall, c.im)), None, None); cx.notify() }
+                Some(c) if to == Pick::Instead => v.replace_picture(c, cx),
                 Some(r) => { v.take_tool(Some(if picture { Tool::Picture } else { Tool::File }), cx); v.edit.carry = Some(r); cx.notify() }
                 None => v.say(tr("这个文件读不出来，或者太大了", "This file can’t be read, or is too large"), cx),
             });
@@ -400,14 +411,21 @@ impl PdfView {
 
     /// The words being typed, where they will be.
     pub(super) fn words_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let w = self.edit.words.as_ref()?;
+        self.edit.words.as_ref().and_then(|w| self.words_box(w, true, cx))
+    }
+    /// The words typed and not on the page yet.
+    pub(super) fn worded(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let all: Vec<_> = self.edit.ghosts.iter().filter_map(|g| if let Seen::Worded(w) = &g.what { Some(w.clone()) } else { None }).collect();
+        all.iter().filter_map(|w| self.words_box(w, false, cx)).collect()
+    }
+    fn words_box(&self, w: &edit::Words, live: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let k = self.sheets.all.get(w.page)?.k;
         let b = self.in_pane(w.page, &w.rect)?;
         // as the file has it: 2 points in, lines 1.2 apart
-        w.field.update(cx, |f, _| (f.size, f.line_height, f.color, f.caret_color) = (w.size * k, w.size * k * 1.2, hsla(w.look.color), Some(hsla(w.look.color))));
-        Some(div().absolute().left(b.left()).top(b.top()).w(b.size.width).min_h(px((w.size * 1.2 + 4.) * k)).p(px(2. * k)).occlude().cursor(CursorStyle::IBeam)
-            .when(w.at.is_some(), |d| d.bg(gpui::white())).border_1().border_color(color::ring()).m(px(-1.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(w.field.clone()).into_any_element())
+        w.field.update(cx, |f, _| (f.size, f.line_height, f.color, f.caret_color, f.hide_caret, f.metrics) = (w.size * k, w.size * k * 1.2, hsla(w.look.color), Some(hsla(w.look.color)), !live, Some((w.size * k * 0.9, w.size * k * 0.3))));
+        Some(div().absolute().left(b.left()).top(b.top()).w(b.size.width).min_h(px((w.size * 1.2 + 4.) * k)).p(px(2. * k))
+            .when(w.at.is_some(), |d| d.bg(gpui::white())).border_1().border_color(if live { color::ring() } else { gpui::transparent_black() }).m(px(-1.))
+            .when(live, |d| d.occlude().cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())).child(w.field.clone()).into_any_element())
     }
 
     /// The pointer over the pages, with a tool or over something picked.
@@ -433,15 +451,27 @@ impl PdfView {
             else if let Some((_, h)) = self.handle_at(p) { Over::Handle(h) }
             else if self.mark_at(p).is_some_and(|m| !edit::is_markup(m)) { Over::Mark } else { Over::None };
         // what will be put down follows the pointer
-        let carried = matches!(self.edit.tool, Some(Tool::Sign(_) | Tool::Stamp(_) | Tool::Picture | Tool::Eraser | Tool::Tick(_)));
+        let carried = matches!(self.edit.tool, Some(Tool::Sign(_) | Tool::Stamp(_) | Tool::Picture | Tool::Eraser | Tool::Tick(_) | Tool::Note | Tool::File));
         let at = if carried { self.on_page(p).map(|(n, x, y)| (n, (x, y))) } else { None };
         if over != self.edit.over || at != self.edit.pointer { (self.edit.over, self.edit.pointer) = (over, at); cx.notify() }
     }
 
+    /// What is held has left the place it was taken from.
+    fn dragging(&self, n: usize) -> bool {
+        match &self.edit.act {
+            Some(Act::Move { at, by, .. }) => at.0 == n && *by != (0., 0.),
+            Some(Act::Size { at, .. } | Act::End { at, .. }) => at.0 == n,
+            _ => self.content_moved(n).is_some() || self.field_carried(n).is_some(),
+        }
+    }
+
     /// What of the changes goes over page `n`, whose scale is `k`.
     pub(super) fn overlay(&self, n: usize) -> Vec<Seen> {
-        let mut out: Vec<Seen> = self.edit.ghosts.iter().filter(|g| g.page == n).map(|g| g.what.clone()).collect();
+        // what is in the hand again isn't where it was put as well
+        let hand = self.in_hand().map(|l| l.id);
+        let mut out: Vec<Seen> = self.edit.ghosts.iter().filter(|g| g.page == n && !matches!(&g.what, Seen::Lifted { it, .. } if Some(it.id) == hand && self.dragging(n))).map(|g| g.what.clone()).collect();
         out.extend(self.content_moved(n));
+        out.extend(self.field_carried(n));
         if let Some((p, s, l)) = self.wet() && p == n { out.push(Seen::New(s, l)) }
         match &self.edit.act {
             Some(Act::Stroke { page, pts }) if *page == n => {
@@ -461,23 +491,24 @@ impl PdfView {
                 }
             }
             Some(Act::Erase { page, path }) if *page == n => out.push(Seen::New(Shape::Marker(vec![path.clone()]), Look { color: [0.5; 3], width: 14. / self.sheets.all.get(n).map_or(1., |s| s.k), opacity: 0.25, fill: None })),
-            Some(Act::Move { at, by, .. }) if at.0 == n => if let Some(r) = self.mark(*at).map(|m| m.rect) && *by != (0., 0.) { out.push(Seen::Moved { from: r, to: Rect { x0: r.x0 + by.0, y0: r.y0 + by.1, x1: r.x1 + by.0, y1: r.y1 + by.1 } }) },
-            Some(Act::Size { at, to, .. }) if at.0 == n => if let Some(r) = self.mark(*at).map(|m| m.rect) { out.push(Seen::Moved { from: r, to: *to }) },
-            Some(Act::End { at, points, .. }) if at.0 == n && points.len() == 2 => if let Some(m) = self.mark(*at) { out.push(Seen::New(Shape::Line { from: points[0], to: points[1], arrow: false }, Look { color: m.color.unwrap_or(INKS[0]), width: m.width.unwrap_or(1.), ..Look::default() })) },
+            Some(Act::Move { at, by, .. }) if at.0 == n => if let Some(r) = self.mark(*at).map(|m| m.rect) && *by != (0., 0.) { out.extend(self.carried(n, Kind::Mark, r, super::lift::shifted(&r, *by))) },
+            Some(Act::Size { at, to, .. }) if at.0 == n => if let Some(r) = self.mark(*at).map(|m| m.rect) { out.extend(self.trying(n).map(|t| Seen::Sheet(t.piece.clone())).or_else(|| self.carried(n, Kind::Mark, r, *to))) },
+            Some(Act::End { at, points, .. }) if at.0 == n && self.mark(*at).is_some_and(|m| m.points != *points) => out.extend(self.trying(n).map(|t| Seen::Sheet(t.piece.clone())).or_else(|| self.line_seen(*at, points).map(|s| s.1))),
             _ => {}
         }
-        if let Some((p, at)) = self.edit.pointer && p == n && self.edit.act.is_none() {
+        if let Some((p, at)) = self.edit.pointer && p == n && self.edit.act.is_none() && let Some(s) = self.put_seen(n, at) { out.push(s) }
+        else if let Some((p, at)) = self.edit.pointer && p == n && self.edit.act.is_none() {
             let thin = |l: Look| Look { opacity: 0.45, ..l };
             match &self.edit.tool {
                 Some(Tool::Sign(s)) => out.push(Seen::New(Shape::Signature(edit::placed(s, at, edit::SIGN_W)), thin(edit::look(Style::Sign).0))),
                 Some(Tool::Stamp(w)) => { let half = edit::STAMP_H * (0.4 + w.chars().map(|c| if c.is_ascii() { 0.2 } else { 0.28 }).sum::<f32>()); out.push(Seen::New(Shape::Box(Outline::Rectangle, Rect { x0: at.0 - half, y0: at.1 - edit::STAMP_H / 2., x1: at.0 + half, y1: at.1 + edit::STAMP_H / 2. }), thin(edit::look(Style::Stamp).0))) }
-                Some(Tool::Picture) => if let Some((_, _, tall)) = &self.edit.carry { out.push(Seen::New(Shape::Box(Outline::Rectangle, self.picture_box(n, at, *tall)), Look { color: INKS[5], width: 1., fill: Some(INKS[5]), opacity: 0.25 })) },
+                Some(Tool::Picture) => if let Some(c) = &self.edit.carry { let at = self.picture_box(n, at, c.tall); if let Some(im) = &c.im { out.push(Seen::Sheet(super::lift::Piece { at, im: im.clone() })) } else { out.push(Seen::New(Shape::Box(Outline::Rectangle, at), Look { color: INKS[5], width: 1., fill: Some(INKS[5]), opacity: 0.25 })) } },
                 Some(Tool::Eraser) => { let r = 7. / self.sheets.all.get(n).map_or(1., |s| s.k); out.push(Seen::New(Shape::Box(Outline::Oval, Rect { x0: at.0 - r, y0: at.1 - r, x1: at.0 + r, y1: at.1 + r }), Look { color: [0.45; 3], width: 1. * r / 7., ..Look::default() })) }
                 _ => {}
             }
         }
         // a new note, before it has any words
-        if let Some(c) = &self.edit.card && let Of::New(p, at) = c.of && p == n { out.push(Seen::New(Shape::Note(at), Look { color: INKS[3], ..Look::default() })) }
+        if let Some(c) = &self.edit.card && let Of::New(p, at) = c.of && p == n { out.push(self.put_seen(n, at).unwrap_or(Seen::New(Shape::Note(at), Look { color: INKS[3], ..Look::default() }))) }
         out
     }
 
@@ -492,8 +523,6 @@ impl PdfView {
             Some(Act::End { points, .. }) => return Some(Frame { boxes: vec![], dots: points.clone() }),
             _ => {}
         }
-        // still on its way: where it is going
-        if let Some(to) = self.edit.ghosts.iter().rev().find_map(|g| match &g.what { Seen::Moved { from, to } if g.page == n && *from == m.rect => Some(*to), _ => None }) { f.boxes[0] = to; return Some(f) }
         if edit::is_markup(m) { f.boxes = m.quads.clone() }
         else if edit::is_line(m) { f = Frame { boxes: vec![], dots: if m.locked { vec![] } else { m.points.clone() } } }
         else if edit::sizes(m) { f.dots = edit::handles(&m.rect).map(|h| h.1).to_vec() }
@@ -557,8 +586,11 @@ pub(super) fn paint_seen(what: &Seen, at: Point<Pixels>, k: f32, pictures: &[(su
     let b = |r: &Rect| Bounds::from_corners(p(&(r.x0, r.y0)), p(&(r.x1, r.y1)));
     match what {
         Seen::Black(all) => for r in all { window.paint_quad(fill(b(r), gpui::black())) },
-        Seen::Moved { from, to } => {
+        Seen::Lifted { it, to, clip } => it.paint(to.as_ref(), clip.as_ref(), b, window),
+        Seen::Sheet(p) => { let _ = window.paint_image(b(&p.at), b(&p.at), Corners::default(), p.im.clone(), 0, false); }
+        Seen::Moved { from, to, ground } => {
             // the page's own picture of it, there: the same pixels, whatever it is
+            window.paint_quad(fill(b(from).dilate(px(1.)), hsla(*ground)));
             let (w, h) = ((from.x1 - from.x0).max(0.1), (from.y1 - from.y0).max(0.1));
             let (sx, sy) = ((to.x1 - to.x0) / w, (to.y1 - to.y0) / h);
             window.with_content_mask(Some(ContentMask { bounds: b(to) }), |window| for (pic, im) in pictures {
@@ -566,7 +598,7 @@ pub(super) fn paint_seen(what: &Seen, at: Point<Pixels>, k: f32, pictures: &[(su
                 let _ = window.paint_image(place, place, Corners::default(), im.clone(), 0, false);
             });
         }
-        Seen::Typed(_) => {}
+        Seen::Typed(_) | Seen::Worded(_) => {}
         Seen::Words { rect, text, size: z, lines, align } => {
             let q = b(rect).inset(px(k));
             window.paint_quad(fill(q, gpui::white()));

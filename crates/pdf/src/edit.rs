@@ -382,6 +382,24 @@ impl Session {
     }
 
     /// The change just made, undone and not to be made again.
+    /// The file as it would be with `edit` made, the session left as it is; and where the words it is
+    /// about would be.
+    pub fn tried(&mut self, edit: &Edit, with: Vec<u8>, geometry: &[Geometry]) -> Result<(Vec<u8>, Option<Rect>), Error> {
+        self.allowed(edit)?;
+        let (doc, password, pictured) = (self.doc.clone(), self.password.clone(), self.pictured.clone());
+        let r = caught(|| {
+            self.make(edit, with, geometry)?;
+            let words = match edit { Edit::Reword { page, text, to, .. } => Some((*page, text, *to)), Edit::Write { page, text, rect, .. } => Some((*page, text, Some(*rect))), _ => None }.filter(|w| !w.1.trim().is_empty());
+            let at = words.and_then(|(page, text, to)| {
+                let solid = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+                let (want, all) = (solid(text), crate::rewrite::words(&self.doc, page, geometry.get(page)?).ok()?);
+                all.into_iter().filter(|w| solid(&w.text) == want).min_by(|a, b| { let far = |r: &Rect| to.map_or(0., |t| (r.x0 - t.x0).abs() + (r.y0 - t.y0).abs()); far(&a.rect).total_cmp(&far(&b.rect)) }).map(|w| w.rect)
+            });
+            Ok((self.written()?.0, at))
+        });
+        (self.doc, self.password, self.pictured) = (doc, password, pictured);
+        r
+    }
     pub fn forget(&mut self) { if let Some(s) = self.undo.pop() { (self.doc, self.password) = (s.before, s.password) } }
 
     /// Back one change, or forward again. `None` when there is none.
