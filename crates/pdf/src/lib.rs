@@ -1,6 +1,6 @@
 //! Quiet's PDF kernel. Opens a file (with its password), lists its pages, renders any region of a
 //! page at any scale, reads its text with positions (for selection and search), its outline, links
-//! and existing annotations. It never writes a file. No GPUI, and nothing of the engine underneath shows through: callers see this
+//! and existing annotations, and changes the file (`edit`: annotations, pages, forms, a password). No GPUI, and nothing of the engine underneath shows through: callers see this
 //! crate's types only, through `Reader`, so the engine can change without them knowing.
 //!
 //! The engine is hayro (hayro-interpret and hayro-syntax, MIT/Apache-2.0), chosen over zpdf and
@@ -31,9 +31,15 @@
 
 mod bidi;
 mod budget;
+#[cfg(not(target_family = "wasm"))]
+pub mod edit;
+#[cfg(not(target_family = "wasm"))]
+mod faces;
 mod geometry;
 mod guard;
 mod objects;
+#[cfg(not(target_family = "wasm"))]
+mod picture;
 mod raster;
 mod repair;
 mod text;
@@ -163,6 +169,12 @@ pub enum Error {
     OutOfMemory,
     /// The worker process died or couldn't be started.
     Worker(String),
+    /// Something this kernel doesn't do (yet).
+    Unsupported(String),
+    /// A change that can't be made here, and why.
+    Refused(String),
+    /// The file's owner doesn't let it be changed this way without the owner's password.
+    Forbidden,
 }
 
 impl std::fmt::Display for Error {
@@ -269,7 +281,8 @@ pub struct Hit { pub page: usize, pub rects: Vec<Rect> }
 
 /// One open PDF: in this process (`Document`) or in a worker process (`worker::Client`).
 pub trait Reader: Send + Sync {
-    fn pages(&self) -> &[PageInfo];
+    /// As the file is now: a change can add, take and turn pages.
+    fn pages(&self) -> Arc<[PageInfo]>;
     fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error>;
     fn text(&self, page: usize) -> Result<TextPage, Error>;
     fn outline(&self) -> Result<Vec<OutlineItem>, Error>;
@@ -281,6 +294,45 @@ pub trait Reader: Send + Sync {
     /// Whether the file couldn't be read as it is and was rebuilt from the pages left in it (a
     /// download cut short): some pages, links or the outline may be missing.
     fn repaired(&self) -> bool;
+
+    /// Makes a change; `with` is the picture or the file it speaks of. What the reader draws and says
+    /// from then on is the changed file. Only in a worker process (`worker::Client`).
+    #[cfg(not(target_family = "wasm"))]
+    fn edit(&self, _edit: &edit::Edit, _with: &[u8]) -> Result<Edited, Error> { Err(Error::Unsupported("changing a file outside a worker".into())) }
+    /// Takes the last change back, or makes it again. `None`: there is none.
+    #[cfg(not(target_family = "wasm"))]
+    fn step(&self, _back: bool) -> Result<Option<Edited>, Error> { Ok(None) }
+    #[cfg(not(target_family = "wasm"))]
+    fn marks(&self) -> Result<Vec<edit::Mark>, Error> { Ok(Vec::new()) }
+    #[cfg(not(target_family = "wasm"))]
+    fn fields(&self) -> Result<Vec<edit::Field>, Error> { Ok(Vec::new()) }
+    /// Some of the pages as a file of their own.
+    #[cfg(not(target_family = "wasm"))]
+    fn extract(&self, _pages: &[usize]) -> Result<Vec<u8>, Error> { Err(Error::Unsupported("taking pages out outside a worker".into())) }
+    /// The file as it is now, to be saved.
+    #[cfg(not(target_family = "wasm"))]
+    fn bytes(&self) -> Option<Bytes> { None }
+}
+
+/// After a change.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edited {
+    pub touched: edit::Touched,
+    pub pages: Vec<PageInfo>,
+    /// How many changes can be undone and redone.
+    pub undo: usize,
+    pub redo: usize,
+}
+
+/// A file as the one it was opened as and what was written after it (all of it in `tail` when it was
+/// written anew).
+#[derive(Clone)]
+pub struct Bytes { pub base: Arc<Vec<u8>>, pub keep: usize, pub tail: Arc<Vec<u8>> }
+impl Bytes {
+    pub fn parts(&self) -> [&[u8]; 2] { [&self.base[..self.keep], &self.tail] }
+    pub fn len(&self) -> usize { self.keep + self.tail.len() }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 }
 
 /// Every place `query` occurs, page by page (case and runs of white space ignored).
@@ -297,7 +349,10 @@ pub fn search(doc: &dyn Reader, query: &str, cancel: Option<&Cancel>) -> Result<
 /// A PDF open in this process.
 pub struct Document {
     pdf: Pdf,
-    pages: Vec<PageInfo>,
+    /// What `pdf` reads: the file, or what it was rebuilt into.
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    data: Arc<Vec<u8>>,
+    pages: Arc<[PageInfo]>,
     geometry: Vec<geometry::Geometry>,
     ids: HashMap<ObjectIdentifier, usize>,
     settings: InterpreterSettings,
@@ -319,16 +374,16 @@ impl Document {
         let data = Arc::new(data);
         let first = Self::load(data.clone(), password, &limits);
         // Rebuilt only when it can't be read as it is: a wrong password stays an error.
+        let mut data = data;
         let (pdf, geometry, ids, repaired) = match first {
             Err(Error::Invalid(e)) => match repair::rebuild(&data) {
-                Some(fixed) => { let (p, g, i) = Self::load(Arc::new(fixed), password, &limits).map_err(|_| Error::Invalid(e))?; (p, g, i, true) }
+                Some(fixed) => { data = Arc::new(fixed); let (p, g, i) = Self::load(data.clone(), password, &limits).map_err(|_| Error::Invalid(e))?; (p, g, i, true) }
                 None => return Err(Error::Invalid(e)),
             },
             r => { let (p, g, i) = r?; (p, g, i, false) }
         };
-        drop(data);
         let pages = geometry.iter().map(|g| PageInfo { width: g.size.0 as f32, height: g.size.1 as f32, rotation: g.rotation }).collect();
-        Ok(Document { pdf, pages, geometry, ids, settings: settings(&options.fonts), budget: (!isolated).then(budget::Budget::default), limits, repaired })
+        Ok(Document { pdf, data, pages, geometry, ids, settings: settings(&options.fonts), budget: (!isolated).then(budget::Budget::default), limits, repaired })
     }
 
     #[allow(clippy::type_complexity)]
@@ -361,7 +416,7 @@ impl Document {
 }
 
 impl Reader for Document {
-    fn pages(&self) -> &[PageInfo] { &self.pages }
+    fn pages(&self) -> Arc<[PageInfo]> { self.pages.clone() }
 
     fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error> {
         use vello_cpu::color::palette::css::WHITE;

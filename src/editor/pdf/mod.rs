@@ -416,7 +416,7 @@ impl PdfView {
         let (x, y, ..) = self.window_on();
         let first = self.laid.is_none();
         let old = self.sheets.clone();
-        self.sheets = Rc::new(Sheets::new(doc.pages(), view, self.zoom, self.sf));
+        self.sheets = Rc::new(Sheets::new(&doc.pages(), view, self.zoom, self.sf));
         self.laid = Some((view, self.zoom, self.sf));
         let new = &self.sheets;
         let (nx, ny) = if first {

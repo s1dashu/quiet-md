@@ -35,6 +35,14 @@ miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-a
 # The worker's wire format (not in the web build, which has no worker process).
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 serde_json = "1.0.154"
+# Changing files (edit.rs): PdfCraft's object layer and edits (vendor/pdfcraft/README.md).
+pdfcraft-cos = { path = "../../vendor/pdfcraft/cos" }
+pdfcraft-annot = { path = "../../vendor/pdfcraft/annot" }
+pdfcraft-organize = { path = "../../vendor/pdfcraft/organize" }
+pdfcraft-forms = { path = "../../vendor/pdfcraft/forms" }
+pdfcraft-fonts = { path = "../../vendor/pdfcraft/fonts" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+getrandom = "0.3"
 
 [lints]
 workspace = true

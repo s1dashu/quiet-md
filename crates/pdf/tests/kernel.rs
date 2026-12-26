@@ -1,6 +1,6 @@
 //! The kernel on files made for it (tests/support) and three made by macOS (tests/fixtures): sizes,
 //! rotation and crop boxes, rendering by region, text and search, Chinese, outline, links,
-//! annotations, passwords, broken and hostile files, the worker process, and the incremental write.
+//! annotations, passwords, broken and hostile files, the and the worker process.
 
 mod support;
 

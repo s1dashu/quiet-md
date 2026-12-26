@@ -1,0 +1,516 @@
+//! Changing a file: `Session` holds it in PdfCraft's object layer (vendor/pdfcraft) with the changes made
+//! so far, and writes it out again after each one for the reader to draw.
+//!
+//! The file the session was opened with stays its base: a write is that file, untouched, with one
+//! section after it holding every change since (an incremental update). So undoing everything gives the
+//! file back byte for byte, and saving after each of a hundred changes doesn't leave a hundred
+//! sections in it. A password set or taken off, and a redaction, write the whole file anew: nothing of
+//! what was there may stay behind.
+//!
+//! Every place and size here is in view space, as everywhere in this crate (see the crate docs).
+
+use crate::geometry::Geometry;
+use crate::{Error, Rect};
+use kurbo::{Affine, Point};
+use pdfcraft_annot as an;
+use pdfcraft_cos as cos;
+use pdfcraft_forms as forms;
+use pdfcraft_organize as org;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+pub type Pt = (f32, f32);
+pub type Color = [f32; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Markup { Highlight, Underline, StrikeOut, Squiggly }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outline { Rectangle, Oval }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tick { Check, Cross, Dot }
+
+/// How an annotation is drawn. `width` is a line's; `fill` a shape's or a text box's ground.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Look { pub color: Color, pub opacity: f32, pub width: f32, pub fill: Option<Color> }
+impl Default for Look { fn default() -> Self { Look { color: [0., 0., 0.], opacity: 1., width: 1., fill: None } } }
+
+/// Something put on a page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Shape {
+    Markup { kind: Markup, rects: Vec<Rect> },
+    /// A note's icon, its top left corner.
+    Note(Pt),
+    Text { rect: Rect, size: f32 },
+    Ink(Vec<Vec<Pt>>),
+    Marker(Vec<Vec<Pt>>),
+    Box(Outline, Rect),
+    Line { from: Pt, to: Pt, arrow: bool },
+    Tick(Tick, Rect),
+    /// A signature drawn by hand, its strokes in the page's space.
+    Signature(Vec<Vec<Pt>>),
+    /// A picture (PNG or JPEG bytes come with the call) filling the box: a stamp, a photographed signature.
+    Picture(Rect),
+}
+
+/// The pages a call is about, from 0.
+pub type Pages = Vec<usize>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Value { Text(String), Check(bool), /// A radio button, by its place among the field's boxes.
+    Radio(usize), Choice(Vec<usize>) }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FieldKind { Text { lines: bool }, Date, CheckBox, Radio { group: Option<String>, name: String }, Combo(Vec<String>), List(Vec<String>), Signature }
+
+/// Which edge of a page a line of text goes along.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Crop { pub left: f32, pub top: f32, pub right: f32, pub bottom: f32 }
+
+/// One change. `at` for an annotation is its page and its place among that page's (`Mark::index`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Edit {
+    Add { page: usize, shape: Shape, look: Look, text: String },
+    SetText { at: (usize, usize), text: String },
+    /// What is `None` stays as it is; `fill: Some(None)` takes it off.
+    Restyle { at: (usize, usize), color: Option<Color>, opacity: Option<f32>, width: Option<f32>, fill: Option<Option<Color>>, size: Option<f32> },
+    Move { at: (usize, usize), by: Pt },
+    Resize { at: (usize, usize), rect: Rect },
+    /// The two ends of a line.
+    Reshape { at: (usize, usize), points: Vec<Pt> },
+    Remove(Vec<(usize, usize)>),
+    Reply { at: (usize, usize), text: String },
+    Erase { at: (usize, usize), path: Vec<Pt>, radius: f32 },
+
+    Rotate { pages: Pages, by: i32 },
+    DeletePages(Pages),
+    /// `to` counts the places between pages as they are now: 0 is before the first.
+    MovePages { pages: Pages, to: usize },
+    DuplicatePages(Pages),
+    InsertBlank { at: usize, width: f32, height: f32 },
+    /// Another PDF (its bytes come with the call), all of its pages.
+    InsertFile { at: usize, name: String, password: Option<String> },
+    /// Margins cut off, as the page is shown; all zero gives the page back whole.
+    CropPages { pages: Pages, margins: Crop },
+
+    AddBookmark { title: String, page: usize },
+    RenameBookmark { path: Vec<usize>, title: String },
+    DeleteBookmark(Vec<usize>),
+    SetInfo { key: String, value: String },
+
+    Fill { field: String, value: Value },
+    ClearForm,
+    AddField { page: usize, rect: Rect, kind: FieldKind },
+    DeleteField(String),
+
+    /// Asked for on opening from now on; `None` takes the password off.
+    SetPassword(Option<String>),
+}
+
+/// An annotation, with what can be changed about it. Links and form fields are left out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub page: usize,
+    pub index: usize,
+    /// The PDF subtype: Highlight, Text, FreeText, Ink, Square, Circle, Line, Stamp…
+    pub kind: String,
+    pub rect: Rect,
+    pub quads: Vec<Rect>,
+    /// A line's ends.
+    pub points: Vec<Pt>,
+    pub color: Option<Color>,
+    pub opacity: f32,
+    pub width: Option<f32>,
+    pub fill: Option<Color>,
+    pub size: Option<f32>,
+    pub text: Option<String>,
+    pub author: Option<String>,
+    pub modified: Option<String>,
+    pub locked: bool,
+    /// The one it answers.
+    pub reply_to: Option<(usize, usize)>,
+    /// Colour and width can be changed (its appearance is one this kernel draws).
+    pub restylable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Field {
+    pub name: String,
+    pub tip: Option<String>,
+    pub kind: Kind,
+    pub value: Vec<String>,
+    /// Shown names of a choice, in order.
+    pub options: Vec<String>,
+    pub selected: Vec<usize>,
+    pub read_only: bool,
+    pub required: bool,
+    pub max_len: Option<usize>,
+    /// Where it shows: page, box, and for a check or radio button whether it is on.
+    pub boxes: Vec<(usize, Rect, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind { Text, Lines, Password, Check, Radio, Button, Combo, Editable, List, Signature }
+
+/// Pages to draw again after a change.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Touched { Pages(Vec<usize>), /// Pages came, went or moved.
+    All }
+impl Touched {
+    fn one(p: usize) -> Self { Touched::Pages(vec![p]) }
+}
+
+const UNDO: usize = 200;
+/// The side of a note's icon.
+pub const NOTE: f32 = 20.;
+
+struct Step { before: cos::Document, password: Option<String>, touched: Touched }
+
+pub(crate) struct Session {
+    doc: cos::Document,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    password: Option<String>,
+    made: u64,
+}
+
+/// A panic in here is a broken file's: the call fails.
+fn caught<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(Error::Engine("a change failed".into())))
+}
+
+fn no(e: impl std::fmt::Display) -> Error { Error::Refused(e.to_string()) }
+
+/// From view space to a page's own.
+struct Place<'a> { g: &'a Geometry, back: Affine }
+impl<'a> Place<'a> {
+    fn on(geometry: &'a [Geometry], page: usize) -> Result<Self, Error> {
+        let g = geometry.get(page).ok_or(Error::NoPage(page))?;
+        Ok(Place { g, back: g.to_view.inverse() })
+    }
+    fn pt(&self, p: Pt) -> [f64; 2] { let q = self.back * Point::new(p.0 as f64, p.1 as f64); [q.x, q.y] }
+    fn rect(&self, r: &Rect) -> [f64; 4] {
+        let (a, b) = (self.pt((r.x0, r.y0)), self.pt((r.x1, r.y1)));
+        [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+    }
+    /// Top left, top right, bottom left, bottom right as shown, so a marked line on a turned page
+    /// is underlined under its text.
+    fn quad(&self, r: &Rect) -> [f64; 8] {
+        let c = [(r.x0, r.y0), (r.x1, r.y0), (r.x0, r.y1), (r.x1, r.y1)].map(|p| self.pt(p));
+        [c[0][0], c[0][1], c[1][0], c[1][1], c[2][0], c[2][1], c[3][0], c[3][1]]
+    }
+    fn strokes(&self, s: &[Vec<Pt>]) -> Vec<Vec<[f64; 2]>> { s.iter().map(|l| l.iter().map(|p| self.pt(*p)).collect()).collect() }
+    fn seen(&self, r: [f32; 4]) -> Rect { Rect::of(self.g.to_view.transform_rect_bbox(kurbo::Rect::new(r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64).abs())) }
+    fn seen_pt(&self, p: [f32; 2]) -> Pt { let q = self.g.to_view * Point::new(p[0] as f64, p[1] as f64); (q.x as f32, q.y as f32) }
+}
+
+fn rgb(c: Color) -> an::Rgb { c.map(|v| v.clamp(0., 1.) as _) }
+fn finite(shape: &Shape) -> bool {
+    let r = |r: &Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
+    let p = |p: &Pt| p.0.is_finite() && p.1.is_finite();
+    match shape {
+        Shape::Markup { rects, .. } => !rects.is_empty() && rects.iter().all(r),
+        Shape::Note(a) => p(a),
+        Shape::Text { rect, size } => r(rect) && size.is_finite(),
+        Shape::Ink(s) | Shape::Marker(s) | Shape::Signature(s) => s.iter().any(|l| !l.is_empty()) && s.iter().flatten().all(p),
+        Shape::Box(_, a) | Shape::Tick(_, a) | Shape::Picture(a) => r(a),
+        Shape::Line { from, to, .. } => p(from) && p(to),
+    }
+}
+
+impl Session {
+    pub fn open(data: Arc<Vec<u8>>, password: Option<&str>) -> Result<Session, Error> {
+        let doc = caught(|| cos::Document::open_with_password(data, password).map_err(no))?;
+        crate::faces::provide();
+        Ok(Session { doc, undo: Vec::new(), redo: Vec::new(), password: password.map(str::to_string), made: 0 })
+    }
+
+    /// How many changes can be undone and redone.
+    pub fn depth(&self) -> (usize, usize) { (self.undo.len(), self.redo.len()) }
+    /// What the file as it is now opens with.
+    pub fn password(&self) -> Option<&str> { self.password.as_deref() }
+
+    /// The file with its changes, and how much of its front is the base's, unchanged.
+    pub fn write(&self) -> Result<(Vec<u8>, usize), Error> { caught(|| self.written()) }
+
+    fn written(&self) -> Result<(Vec<u8>, usize), Error> {
+        let base = self.doc.bytes();
+        if !self.doc.is_modified() && !self.doc.full_save_required() { return Ok((base.to_vec(), base.len())) }
+        let o = cos::SaveOptions { mod_date: Some(now()), id_seed: seed(), drop_unlinked: true, object_streams: true, ..Default::default() };
+        let out = if self.doc.full_save_required() { cos::write_full(&self.doc, &o) } else { cos::write_incremental(&self.doc, &o) }.map_err(no)?;
+        let kept = if out.starts_with(base) { base.len() } else { 0 };
+        Ok((out, kept))
+    }
+
+    fn meta(&mut self) -> an::Meta { self.made += 1; an::Meta { date: Some(now()), id: format!("quiet-{:x}-{}", seed(), self.made) } }
+
+    /// Makes `edit`; `with` is the bytes that came with it (a picture, another file). A change that
+    /// can't be made leaves the file as it was.
+    pub fn apply(&mut self, edit: &Edit, with: Vec<u8>, geometry: &[Geometry]) -> Result<Touched, Error> {
+        self.allowed(edit)?;
+        let (before, password) = (self.doc.clone(), self.password.clone());
+        match caught(|| self.make(edit, with, geometry)) {
+            Ok(touched) => {
+                self.undo.push(Step { before, password, touched: touched.clone() });
+                if self.undo.len() > UNDO { self.undo.remove(0); }
+                self.redo.clear();
+                Ok(touched)
+            }
+            Err(e) => { (self.doc, self.password) = (before, password); Err(e) }
+        }
+    }
+
+    /// The change just made, undone and not to be made again.
+    pub fn forget(&mut self) { if let Some(s) = self.undo.pop() { (self.doc, self.password) = (s.before, s.password) } }
+
+    /// Back one change, or forward again. `None` when there is none.
+    pub fn step(&mut self, back: bool) -> Option<Touched> {
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let s = from.pop()?;
+        let now = std::mem::replace(&mut self.doc, s.before);
+        let password = std::mem::replace(&mut self.password, s.password);
+        to.push(Step { before: now, password, touched: s.touched.clone() });
+        Some(s.touched)
+    }
+
+    /// A file opened with its reader's password may forbid changes; its owner's password lifts that.
+    fn allowed(&self, edit: &Edit) -> Result<(), Error> {
+        let Some(p) = self.doc.permissions() else { return Ok(()) };
+        let ok = match edit {
+            Edit::Add { .. } | Edit::SetText { .. } | Edit::Restyle { .. } | Edit::Move { .. } | Edit::Resize { .. } | Edit::Reshape { .. } | Edit::Remove(_) | Edit::Reply { .. } | Edit::Erase { .. } => p.annotate(),
+            Edit::Fill { .. } | Edit::ClearForm => p.fill_forms() || p.annotate(),
+            Edit::Rotate { .. } | Edit::DeletePages(_) | Edit::MovePages { .. } | Edit::DuplicatePages(_) | Edit::InsertBlank { .. } | Edit::InsertFile { .. } | Edit::AddBookmark { .. } | Edit::RenameBookmark { .. } | Edit::DeleteBookmark(_) => p.assemble() || p.modify(),
+            Edit::SetPassword(_) => p.owner,
+            Edit::CropPages { .. } | Edit::SetInfo { .. } | Edit::AddField { .. } | Edit::DeleteField(_) => p.modify(),
+        };
+        if ok { Ok(()) } else { Err(Error::Forbidden) }
+    }
+
+    fn make(&mut self, edit: &Edit, with: Vec<u8>, geometry: &[Geometry]) -> Result<Touched, Error> {
+        let meta = self.meta();
+        let doc = &mut self.doc;
+        let on = |p: usize| Place::on(geometry, p);
+        Ok(match edit {
+            Edit::Add { page, shape, look, text } => {
+                if !finite(shape) { return Err(Error::Refused("nothing to add".into())) }
+                let p = on(*page)?;
+                let mut style = an::Style { color: rgb(look.color), opacity: look.opacity.clamp(0., 1.) as f64, width: look.width.clamp(0., 200.) as f64, fill: look.fill.map(rgb), ..Default::default() };
+                let shape = match shape {
+                    Shape::Markup { kind, rects } => an::Shape::TextMarkup {
+                        kind: match kind { Markup::Highlight => an::Markup::Highlight, Markup::Underline => an::Markup::Underline, Markup::StrikeOut => an::Markup::StrikeOut, Markup::Squiggly => an::Markup::Squiggly },
+                        quads: rects.iter().map(|r| p.quad(r)).collect(),
+                    },
+                    Shape::Note((x, y)) => {
+                        let b = p.rect(&Rect { x0: *x, y0: *y, x1: x + NOTE, y1: y + NOTE });
+                        an::Shape::Note { at: [b[0], b[3]], icon: an::NoteIcon::Comment }
+                    }
+                    Shape::Text { rect, size } => {
+                        // The words' own colour; no line around them.
+                        style.width = 0.;
+                        an::Shape::TextBox { rect: p.rect(rect), font_size: size.clamp(1., 500.) as f64 }
+                    }
+                    Shape::Ink(s) => an::Shape::Ink { strokes: p.strokes(s) },
+                    Shape::Marker(s) => an::Shape::FreehandHighlight { strokes: p.strokes(s) },
+                    Shape::Box(Outline::Rectangle, r) => an::Shape::Rectangle { rect: p.rect(r) },
+                    Shape::Box(Outline::Oval, r) => an::Shape::Oval { rect: p.rect(r) },
+                    Shape::Line { from, to, arrow } => an::Shape::Line { from: p.pt(*from), to: p.pt(*to), start: an::LineEnding::None, end: if *arrow { an::LineEnding::OpenArrow } else { an::LineEnding::None } },
+                    Shape::Tick(t, r) => an::Shape::Mark { rect: p.rect(r), mark: match t { Tick::Check => an::FillMark::Check, Tick::Cross => an::FillMark::Cross, Tick::Dot => an::FillMark::Dot } },
+                    Shape::Signature(s) => an::Shape::Signature { strokes: p.strokes(s) },
+                    Shape::Picture(r) => {
+                        let (picture, w, h) = crate::picture::embed(doc, &with)?;
+                        an::Shape::CustomStamp { rect: p.rect(r), name: "Quiet".into(), picture, image: true, size: (w as f64, h as f64), line: None }
+                    }
+                };
+                let turned = p.g.rotation;
+                let upright = matches!(shape, an::Shape::CustomStamp { .. } | an::Shape::Note { .. });
+                let i = an::add_annotation(doc, &an::NewAnnotation { page: *page, shape, style, contents: text.clone(), author: String::new() }, &meta).map_err(no)?;
+                if upright && turned != 0 { an::orient_image_stamp(doc, *page, i, turned as i64).map_err(no)? }
+                Touched::one(*page)
+            }
+            Edit::SetText { at, text } => { an::set_contents(doc, at.0, at.1, text, &meta).map_err(no)?; Touched::one(at.0) }
+            Edit::Restyle { at, color, opacity, width, fill, size } => {
+                if color.is_some() || opacity.is_some() || width.is_some() {
+                    an::set_style(doc, at.0, at.1, an::StyleChange::new(color.map(rgb), opacity.map(|v| v.clamp(0., 1.) as f64), width.map(|v| v.clamp(0., 200.) as f64), None), &meta).map_err(no)?;
+                }
+                if let Some(f) = fill { an::set_fill(doc, at.0, at.1, f.map(rgb), &meta).map_err(no)? }
+                if let Some(s) = size { an::set_font_size(doc, at.0, at.1, s.clamp(1., 500.) as f64, &meta).map_err(no)? }
+                Touched::one(at.0)
+            }
+            Edit::Move { at, by } => {
+                let p = on(at.0)?;
+                let (a, b) = (p.pt((0., 0.)), p.pt(*by));
+                an::move_annotation(doc, at.0, at.1, b[0] - a[0], b[1] - a[1], &meta).map_err(no)?;
+                Touched::one(at.0)
+            }
+            Edit::Resize { at, rect } => { an::set_rect(doc, at.0, at.1, on(at.0)?.rect(rect), &meta).map_err(no)?; Touched::one(at.0) }
+            Edit::Reshape { at, points } => {
+                let p = on(at.0)?;
+                an::set_points(doc, at.0, at.1, &points.iter().map(|q| p.pt(*q)).collect::<Vec<_>>(), &meta).map_err(no)?;
+                Touched::one(at.0)
+            }
+            Edit::Remove(all) => {
+                // From the back, so the places of the ones still to go stay theirs. One that went with
+                // another (a note's answers) is gone already.
+                let mut all = all.clone();
+                all.sort_unstable();
+                all.dedup();
+                for (page, i) in all.iter().rev() {
+                    match an::delete_annotation(doc, *page, *i) { Err(e) if all.len() == 1 => return Err(no(e)), _ => {} }
+                }
+                Touched::Pages(all.iter().map(|a| a.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
+            }
+            Edit::Reply { at, text } => { an::add_reply(doc, at.0, at.1, text, "", &meta).map_err(no)?; Touched::one(at.0) }
+            Edit::Erase { at, path, radius } => {
+                let p = on(at.0)?;
+                an::erase_ink(doc, at.0, at.1, &path.iter().map(|q| p.pt(*q)).collect::<Vec<_>>(), radius.clamp(0.5, 100.) as f64, &meta).map_err(no)?;
+                Touched::one(at.0)
+            }
+
+            Edit::Rotate { pages, by } => { org::rotate_pages(doc, pages, *by as i64).map_err(no)?; Touched::All }
+            Edit::DeletePages(pages) => { org::delete_pages(doc, pages).map_err(no)?; Touched::All }
+            Edit::MovePages { pages, to } => { org::move_pages(doc, pages, to - pages.iter().filter(|p| *p < to).count()).map_err(no)?; Touched::All }
+            Edit::DuplicatePages(pages) => { org::duplicate_pages(doc, pages, None).map_err(no)?; Touched::All }
+            Edit::InsertBlank { at, width, height } => { org::insert_blank_page(doc, *at, width.clamp(36., 14400.) as f64, height.clamp(36., 14400.) as f64).map_err(no)?; Touched::All }
+            Edit::InsertFile { at, name, password } => {
+                let src = cos::Document::open_with_password(Arc::new(with), password.as_deref()).map_err(no)?;
+                let n = org::page_count(&src).map_err(no)?;
+                org::insert_file_pages(doc, &src, name, &(0..n).collect::<Vec<_>>(), *at, org::FieldConflicts::default()).map_err(no)?;
+                Touched::All
+            }
+            Edit::CropPages { pages, margins: m } => {
+                let boxes = org::page_boxes(doc).map_err(no)?;
+                for &i in pages {
+                    let (g, media) = (on(i)?.g, *boxes.get(i).ok_or(Error::NoPage(i))?);
+                    let spec = if *m == Crop::default() { org::BoxSpec::Remove } else {
+                        // What is cut is measured on the page as shown: turn it to the page's own sides.
+                        let s = [m.left, m.top, m.right, m.bottom].map(|v| v.max(0.) as f64);
+                        let [l, t, r, b] = match g.rotation { 90 => [s[1], s[2], s[3], s[0]], 180 => [s[2], s[3], s[0], s[1]], 270 => [s[3], s[0], s[1], s[2]], _ => s };
+                        let c = media[1];
+                        let new = [c[0] + l, c[1] + b, c[2] - r, c[3] - t];
+                        if new[2] - new[0] < 18. || new[3] - new[1] < 18. { return Err(Error::Refused("nothing would be left of the page".into())) }
+                        org::BoxSpec::Rect(new)
+                    };
+                    org::set_page_box(doc, &[i], org::PageBox::Crop, spec).map_err(no)?;
+                }
+                Touched::All
+            }
+
+            Edit::AddBookmark { title, page } => {
+                let at = org::top_level_bookmarks(doc).iter().position(|b| b.page.is_some_and(|p| p > *page)).unwrap_or(usize::MAX);
+                let at = at.min(org::top_level_bookmarks(doc).len());
+                org::add_bookmark(doc, &[], at, title, *page).map_err(no)?;
+                Touched::Pages(vec![])
+            }
+            Edit::RenameBookmark { path, title } => { org::rename_bookmark(doc, path, title).map_err(no)?; Touched::Pages(vec![]) }
+            Edit::DeleteBookmark(path) => { org::delete_bookmark(doc, path).map_err(no)?; Touched::Pages(vec![]) }
+            Edit::SetInfo { key, value } => { org::set_info(doc, key, value).map_err(no)?; Touched::Pages(vec![]) }
+
+            Edit::Fill { field, value } => {
+                let v = match value {
+                    Value::Text(s) => forms::FieldValue::Text(s.clone()),
+                    Value::Check(b) => forms::FieldValue::Check(*b),
+                    Value::Radio(i) => forms::FieldValue::Widget(*i),
+                    Value::Choice(c) => forms::FieldValue::ChoiceIndices(c.clone()),
+                };
+                forms::set_value(doc, field, &v).map_err(no)?;
+                // A total that adds this one up may be on any page.
+                let sums = forms::recalculate(doc).map_err(no)?;
+                if sums > 0 { return Ok(Touched::Pages(form_pages(doc))) }
+                Touched::Pages(pages_of(doc, field))
+            }
+            Edit::ClearForm => { forms::reset(doc, None).map_err(no)?; Touched::Pages(form_pages(doc)) }
+            Edit::AddField { page, rect, kind } => {
+                let kind = match kind {
+                    FieldKind::Text { lines } => forms::NewField::Text { multiline: *lines },
+                    FieldKind::Date => forms::NewField::Date,
+                    FieldKind::CheckBox => forms::NewField::CheckBox,
+                    FieldKind::Radio { group, name } => forms::NewField::Radio { group: group.clone(), export: name.clone() },
+                    FieldKind::Combo(o) => forms::NewField::Combo { options: o.clone(), editable: false },
+                    FieldKind::List(o) => forms::NewField::List { options: o.clone(), multi: false },
+                    FieldKind::Signature => forms::NewField::Signature,
+                };
+                forms::add_field(doc, *page, on(*page)?.rect(rect), &kind, None).map_err(no)?;
+                Touched::one(*page)
+            }
+            Edit::DeleteField(name) => { let p = pages_of(doc, name); forms::delete_field(doc, name).map_err(no)?; Touched::Pages(p) }
+
+            Edit::SetPassword(p) => {
+                match p {
+                    Some(p) if !p.is_empty() => {
+                        let mut key = [0u8; 32];
+                        getrandom::fill(&mut key).map_err(no)?;
+                        doc.set_encryption(&cos::NewEncryption { algorithm: cos::Algorithm::Aes256, user_password: p, owner_password: p, permissions: -4, encrypt_metadata: true, seed: key }).map_err(no)?;
+                        self.password = Some(p.clone());
+                    }
+                    _ => { doc.remove_encryption(); self.password = None }
+                }
+                Touched::Pages(vec![])
+            }
+        })
+    }
+
+    /// The annotations of the whole file, page by page in the order they are drawn.
+    pub fn marks(&self, geometry: &[Geometry]) -> Vec<Mark> {
+        an::summaries(&self.doc).into_iter().filter(|s| an::is_comment_subtype(&s.subtype) && !s.is_group_member()).filter_map(|s| {
+            let p = Place::on(geometry, s.page).ok()?;
+            let x = an::props(&self.doc, s.page, s.index);
+            let x = x.as_ref();
+            Some(Mark {
+                page: s.page, index: s.index, rect: p.seen(s.rect),
+                quads: s.quads.iter().map(|q| {
+                    let xs = [q[0], q[2], q[4], q[6]]; let ys = [q[1], q[3], q[5], q[7]];
+                    let m = |v: [f32; 4]| (v.iter().copied().fold(f32::MAX, f32::min), v.iter().copied().fold(f32::MIN, f32::max));
+                    let ((a, c), (b, d)) = (m(xs), m(ys));
+                    p.seen([a, b, c, d])
+                }).collect(),
+                points: s.points.iter().map(|q| p.seen_pt(*q)).collect(),
+                color: s.color, opacity: x.map_or(1., |x| x.opacity as f32), width: x.and_then(|x| x.width).map(|v| v as f32),
+                fill: x.and_then(|x| x.fill).map(|c| c.map(|v| v as f32)), size: x.and_then(|x| x.font_size).map(|v| v as f32),
+                text: s.contents.filter(|t| !t.is_empty()), author: s.author.filter(|t| !t.is_empty()), modified: s.modified,
+                locked: s.locked, reply_to: s.parent, restylable: x.is_some_and(|x| x.restylable), kind: s.subtype,
+            })
+        }).collect()
+    }
+
+    pub fn fields(&self, geometry: &[Geometry]) -> Vec<Field> {
+        forms::fields(&self.doc).into_iter().map(|f| {
+            use forms::{FieldKind as K, flags};
+            let kind = match f.kind {
+                K::Text if f.has(flags::PASSWORD) => Kind::Password,
+                K::Text if f.has(flags::MULTILINE) => Kind::Lines,
+                K::Text => Kind::Text,
+                K::CheckBox => Kind::Check,
+                K::Radio => Kind::Radio,
+                K::PushButton => Kind::Button,
+                K::Combo if f.has(flags::EDIT) => Kind::Editable,
+                K::Combo => Kind::Combo,
+                K::List => Kind::List,
+                K::Signature => Kind::Signature,
+            };
+            let on = |w: &forms::Widget| w.on_state.as_ref().is_some_and(|s| w.state.as_ref() == Some(s));
+            Field {
+                boxes: f.widgets.iter().filter_map(|w| { let page = w.page?; Some((page, Place::on(geometry, page).ok()?.seen(w.rect.map(|v| v as f32)), on(w))) }).collect(),
+                read_only: f.read_only(), required: f.has(flags::REQUIRED), max_len: f.max_len,
+                options: f.options.iter().map(|o| o.1.clone()).collect(), selected: f.selected, value: f.value, tip: f.tooltip, name: f.name, kind,
+            }
+        }).collect()
+    }
+
+    /// Pages `pages`, or all of them, as a file of their own.
+    pub fn extract(&self, pages: &[usize]) -> Result<Vec<u8>, Error> {
+        let out = org::extract_pages(&self.doc, pages).map_err(no)?;
+        cos::write_full(&out, &cos::SaveOptions { mod_date: Some(now()), id_seed: seed(), object_streams: true, ..Default::default() }).map_err(no)
+    }
+}
+
+fn form_pages(doc: &cos::Document) -> Vec<usize> {
+    forms::fields(doc).iter().flat_map(|f| f.widgets.iter().filter_map(|w| w.page)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+fn pages_of(doc: &cos::Document, name: &str) -> Vec<usize> {
+    forms::fields(doc).iter().filter(|f| f.name == name).flat_map(|f| f.widgets.iter().filter_map(|w| w.page)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
+fn unix() -> std::time::Duration { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default() }
+fn now() -> String { cos::pdf_date(unix().as_secs() as i64) }
+fn seed() -> u64 { unix().as_nanos() as u64 }

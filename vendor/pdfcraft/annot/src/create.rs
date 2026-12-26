@@ -641,8 +641,15 @@ pub fn orient_image_stamp(doc: &mut Document, page: usize, index: usize, rotatio
         _ => return Ok(()),
     };
     let (_, r) = annot_ref(doc, page, index)?;
-    let d = annot_dict(doc, r);
-    if d.name(b"Subtype") != Some(b"Stamp") || d.get(b"PCPicture").is_none() {
+    let mut d = annot_dict(doc, r);
+    // quiet: a note's icon too, which then no longer asks the viewer to keep it upright (hayro doesn't).
+    let note = d.name(b"Subtype") == Some(b"Text");
+    if note {
+        let f = d.get(b"F").and_then(|f| f.as_int()).unwrap_or(0);
+        d.set(b"F".to_vec(), Object::Int(f & !FLAG_NO_ROTATE));
+        doc.set(r, Object::Dict(d.clone()));
+    }
+    if !note && (d.name(b"Subtype") != Some(b"Stamp") || d.get(b"PCPicture").is_none()) {
         return Err(AnnotError::Invalid("only a picture stamp can be oriented".into()));
     }
     let normal = d

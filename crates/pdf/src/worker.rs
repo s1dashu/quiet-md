@@ -8,7 +8,8 @@
 //! Wire format, both ways: a frame is a little-endian u32 length and that many bytes of JSON, then
 //! a u32 length and that many raw bytes (the file going in, the pixels coming out, else empty).
 
-use crate::{Annotation, Bitmap, Cancel, Document, Error, Fonts, Limits, Link, Options, OutlineItem, PageInfo, Reader, RenderRequest, TextPage};
+use crate::edit::{Edit, Field, Mark, Session};
+use crate::{Annotation, Bitmap, Bytes, Cancel, Document, Edited, Error, Fonts, Limits, Link, Options, OutlineItem, PageInfo, Reader, RenderRequest, TextPage};
 use serde::{Deserialize, Serialize};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -123,6 +124,13 @@ pub enum Request {
     Outline,
     Links(usize),
     Annotations(usize),
+    /// A picture or a file it speaks of comes as the frame's bytes.
+    Edit(Edit),
+    /// Undo (true) or redo.
+    Step(bool),
+    Marks,
+    Fields,
+    Extract(Vec<usize>),
     /// Cancels call `id` if it is still running; no reply.
     Cancel(u64),
 }
@@ -137,15 +145,27 @@ pub enum Reply {
     Outline(Vec<OutlineItem>),
     Links(Vec<Link>),
     Annotations(Vec<Annotation>),
+    /// After an edit: the file's first `keep` bytes are the opened file's, the rest comes as the
+    /// frame's bytes; and the password it opens with from now on.
+    Edited { done: Edited, keep: usize, password: Option<String> },
+    /// Nothing to undo or redo.
+    Nothing,
+    Marks(Vec<Mark>),
+    Fields(Vec<Field>),
+    /// The new file comes as the frame's bytes.
+    Extracted,
     Failed(Error),
 }
 
-pub fn write_frame(w: &mut impl Write, id: u64, json: &impl Serialize, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_frame(w: &mut impl Write, id: u64, json: &impl Serialize, bytes: &[u8]) -> std::io::Result<()> { write_parts(w, id, json, &[bytes]) }
+
+fn write_parts(w: &mut impl Write, id: u64, json: &impl Serialize, parts: &[&[u8]]) -> std::io::Result<()> {
     let j = serde_json::to_vec(&(id, json)).map_err(std::io::Error::other)?;
     w.write_all(&(j.len() as u32).to_le_bytes())?;
     w.write_all(&j)?;
-    w.write_all(&(bytes.len() as u32).to_le_bytes())?;
-    w.write_all(bytes)?;
+    let len = u32::try_from(parts.iter().map(|p| p.len()).sum::<usize>()).map_err(std::io::Error::other)?;
+    w.write_all(&len.to_le_bytes())?;
+    for p in parts { w.write_all(p)? }
     w.flush()
 }
 
@@ -184,13 +204,20 @@ pub fn serve(fonts: Fonts) {
     let work = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
         let mut out = BufWriter::new(std::io::stdout().lock());
         let mut doc: Option<Document> = None;
+        let mut session: Option<Session> = None;
+        let mut options = Options::default();
+        let mut pass: Option<String> = None;
         for (id, req, bytes) in rx {
             let cancel = Cancel::new();
             *current.lock().unwrap_or_else(|e| e.into_inner()) = (id, cancel.clone());
             let need = |d: &Option<Document>| d.as_ref().ok_or_else(|| Error::Worker("no file open".into())).map(|_| ());
             let (reply, pixels) = match req {
-                Request::Open { password, limits } => match Document::open_in(bytes, password.as_deref(), &Options { limits, fonts: fonts.clone() }, true) {
-                    Ok(d) => { let p = d.pages().to_vec(); let r = d.repaired(); doc = Some(d); (Reply::Opened(p, r), Vec::new()) }
+                Request::Open { password, limits } => match { options = Options { limits, fonts: fonts.clone() }; Document::open_in(bytes, password.as_deref(), &options, true) } {
+                    Ok(d) => { (session, pass) = (None, password); let p = d.pages().to_vec(); let r = d.repaired(); doc = Some(d); (Reply::Opened(p, r), Vec::new()) }
+                    Err(e) => (Reply::Failed(e), Vec::new()),
+                },
+                req @ (Request::Edit(_) | Request::Step(_) | Request::Marks | Request::Fields | Request::Extract(_)) => match changed(&mut doc, &mut session, pass.as_deref(), &options, req, bytes) {
+                    Ok(r) => r,
                     Err(e) => (Reply::Failed(e), Vec::new()),
                 },
                 req => match need(&doc).map(|_| doc.as_ref().unwrap_or_else(|| unreachable!())) {
@@ -204,7 +231,7 @@ pub fn serve(fonts: Fonts) {
                         Request::Outline => (d.outline().map_or_else(Reply::Failed, Reply::Outline), Vec::new()),
                         Request::Links(p) => (d.links(p).map_or_else(Reply::Failed, Reply::Links), Vec::new()),
                         Request::Annotations(p) => (d.annotations(p).map_or_else(Reply::Failed, Reply::Annotations), Vec::new()),
-                        Request::Open { .. } | Request::Cancel(_) => (Reply::Failed(Error::Worker("unexpected request".into())), Vec::new()),
+                        _ => (Reply::Failed(Error::Worker("unexpected request".into())), Vec::new()),
                     },
                 },
             };
@@ -212,6 +239,39 @@ pub fn serve(fonts: Fonts) {
         }
     });
     if let Ok(w) = work { let _ = w.join(); }
+}
+
+/// The calls that need the file as it can be written (`edit::Session`), opened on the first of them.
+fn changed(doc: &mut Option<Document>, session: &mut Option<Session>, password: Option<&str>, options: &Options, req: Request, with: Vec<u8>) -> Result<(Reply, Vec<u8>), Error> {
+    let d = doc.as_mut().ok_or_else(|| Error::Worker("no file open".into()))?;
+    if session.is_none() { *session = Some(Session::open(d.data.clone(), password)?) }
+    let s = session.as_mut().unwrap_or_else(|| unreachable!());
+    let back = match req {
+        Request::Marks => return Ok((Reply::Marks(s.marks(&d.geometry)), Vec::new())),
+        Request::Fields => return Ok((Reply::Fields(s.fields(&d.geometry)), Vec::new())),
+        Request::Extract(pages) => return Ok((Reply::Extracted, s.extract(&pages)?)),
+        Request::Step(back) => Some(back),
+        _ => None,
+    };
+    let touched = match (&req, back) {
+        (_, Some(back)) => match s.step(back) { Some(t) => t, None => return Ok((Reply::Nothing, Vec::new())) },
+        (Request::Edit(e), _) => s.apply(e, with, &d.geometry)?,
+        _ => return Err(Error::Worker("unexpected request".into())),
+    };
+    let opened = s.write().and_then(|(file, keep)| {
+        let tail = file[keep..].to_vec();
+        Document::open_in(file, s.password(), options, true).map(|n| (n, keep, tail))
+    });
+    let (new, keep, tail) = match opened {
+        Ok(n) => n,
+        // What was written can't be drawn: as if it had never been asked for.
+        Err(e) => { if back.is_none() { s.forget() } return Err(Error::Refused(format!("the changed file doesn't open: {e}"))) }
+    };
+    let (undo, redo) = s.depth();
+    let done = Edited { touched, pages: new.pages.to_vec(), undo, redo };
+    let password = s.password().map(str::to_string);
+    *d = new;
+    Ok((Reply::Edited { done, keep, password }, tail))
 }
 
 /// The worker process's limits.
@@ -239,11 +299,11 @@ struct Live {
 /// A PDF open in a worker process. Calls are answered one at a time.
 pub struct Client {
     exe: PathBuf,
-    file: Arc<Vec<u8>>,
-    password: Option<String>,
+    /// The file as it is now, and what it opens with: a worker that died is given them again.
+    file: Mutex<(Bytes, Option<String>)>,
     limits: Limits,
     worker: WorkerLimits,
-    pages: Vec<PageInfo>,
+    pages: Mutex<Arc<[PageInfo]>>,
     repaired: bool,
     live: Mutex<(Option<Live>, u64)>,
 }
@@ -252,13 +312,18 @@ impl Client {
     /// Opens `file` in a worker started from `exe` (the `quiet-pdf-worker` binary, or any binary
     /// that calls `serve` when started with `ARG`).
     pub fn open(exe: impl Into<PathBuf>, file: Vec<u8>, password: Option<&str>, limits: Limits, worker: WorkerLimits) -> Result<Client, Error> {
-        let mut c = Client { exe: exe.into(), file: Arc::new(file), password: password.map(str::to_string), limits, worker, pages: Vec::new(), repaired: false, live: Mutex::new((None, 0)) };
-        (c.pages, c.repaired) = match c.call(|_| Request::Outline, None, true)? {
+        let mut c = Client { exe: exe.into(), file: Mutex::new((Bytes { keep: file.len(), base: Arc::new(file), tail: Default::default() }, password.map(str::to_string))), limits, worker, pages: Mutex::new([].into()), repaired: false, live: Mutex::new((None, 0)) };
+        let (p, r) = match c.call(|_| Request::Outline, &[], None, true)? {
             (Reply::Opened(p, r), _) => (p, r),
             _ => return Err(Error::Worker("unexpected reply".into())),
         };
+        (c.pages, c.repaired) = (Mutex::new(p.into()), r);
         Ok(c)
     }
+
+    /// Ends the worker, as a file too much for it would.
+    #[doc(hidden)]
+    pub fn kill(&self) { if let Some(w) = &mut self.live.lock().unwrap_or_else(|e| e.into_inner()).0 { let _ = w.child.kill(); let _ = w.child.wait(); } }
 
     fn spawn(&self) -> Result<Live, Error> {
         let mut child = Command::new(&self.exe).arg(ARG).env("QUIET_PDF_WORKER_MEMORY", self.worker.memory.to_string())
@@ -287,29 +352,60 @@ impl Client {
 
     /// Sends one request and waits for its reply. `open` is the first call: the file goes with it.
     /// Otherwise a missing child is started and the file reopened first.
-    fn call(&self, req: impl Fn(u64) -> Request, cancel: Option<&Cancel>, open: bool) -> Result<(Reply, Vec<u8>), Error> {
+    fn call(&self, req: impl Fn(u64) -> Request, with: &[u8], cancel: Option<&Cancel>, open: bool) -> Result<(Reply, Vec<u8>), Error> {
         let mut guard = self.live.lock().unwrap_or_else(|e| e.into_inner());
         let (live, next) = &mut *guard;
         let mut started = false;
+        // One that has gone since the last call (killed by the system, say) is no fault of this one.
+        if live.as_mut().is_some_and(|w| !matches!(w.child.try_wait(), Ok(None))) { *live = None }
         if live.is_none() { *live = Some(self.spawn()?); started = true }
         if started && !open {
             *next += 1;
             let id = *next;
             let w = live.as_mut().unwrap_or_else(|| unreachable!());
-            self.send(w, id, &Request::Open { password: self.password.clone(), limits: self.limits.clone() }, &self.file).inspect_err(|_| *live = None)?;
+            self.send_file(w, id).inspect_err(|_| *live = None)?;
             if let (Reply::Failed(e), _) = self.wait(live, id, None)? { return Err(e) }
         }
         *next += 1;
         let id = *next;
         let w = live.as_mut().unwrap_or_else(|| unreachable!());
         if open {
-            self.send(w, id, &Request::Open { password: self.password.clone(), limits: self.limits.clone() }, &self.file).inspect_err(|_| *live = None)?;
+            self.send_file(w, id).inspect_err(|_| *live = None)?;
         } else {
-            self.send(w, id, &req(id), &[]).inspect_err(|_| *live = None)?;
+            self.send(w, id, &req(id), with).inspect_err(|_| *live = None)?;
         }
         match self.wait(live, id, cancel)? {
             (Reply::Failed(e), _) => Err(e),
             r => Ok(r),
+        }
+    }
+
+    fn send_file(&self, w: &mut Live, id: u64) -> Result<(), Error> {
+        let (file, password) = {
+            let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+            // A new worker is given the changed file as the one it opens: that is its base now, and
+            // the changes before it can't be undone any more.
+            if !f.0.tail.is_empty() || f.0.keep < f.0.base.len() {
+                let all = f.0.parts().concat();
+                f.0 = Bytes { keep: all.len(), base: Arc::new(all), tail: Default::default() };
+            }
+            f.clone()
+        };
+        write_parts(&mut w.input, id, &Request::Open { password, limits: self.limits.clone() }, &file.parts()).map_err(|e| Error::Worker(format!("the worker stopped: {e}")))
+    }
+
+    /// After an edit or a step: the file as it is now.
+    fn took(&self, reply: (Reply, Vec<u8>)) -> Result<Option<Edited>, Error> {
+        match reply {
+            (Reply::Edited { done, keep, password }, tail) => {
+                let mut f = self.file.lock().unwrap_or_else(|e| e.into_inner());
+                if keep > f.0.base.len() { return Err(Error::Worker("a file longer than it was".into())) }
+                (f.0.keep, f.0.tail, f.1) = (keep, Arc::new(tail), password);
+                *self.pages.lock().unwrap_or_else(|e| e.into_inner()) = done.pages.clone().into();
+                Ok(Some(done))
+            }
+            (Reply::Nothing, _) => Ok(None),
+            _ => Err(Error::Worker("unexpected reply".into())),
         }
     }
 
@@ -361,10 +457,10 @@ impl Drop for Client {
 }
 
 impl Reader for Client {
-    fn pages(&self) -> &[PageInfo] { &self.pages }
+    fn pages(&self) -> Arc<[PageInfo]> { self.pages.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 
     fn render(&self, req: &RenderRequest, cancel: Option<&Cancel>) -> Result<Bitmap, Error> {
-        match self.call(|_| Request::Render(req.clone()), cancel, false)? {
+        match self.call(|_| Request::Render(req.clone()), &[], cancel, false)? {
             (Reply::Rendered(mut b), px) => {
                 if px.len() as u64 != b.width as u64 * b.height as u64 * 4 { return Err(Error::Worker("short pixels".into())) }
                 b.rgba = px;
@@ -375,23 +471,38 @@ impl Reader for Client {
     }
 
     fn text(&self, page: usize) -> Result<TextPage, Error> {
-        match self.call(|_| Request::Text(page), None, false)?.0 { Reply::Text(t) => Ok(t), _ => Err(Error::Worker("unexpected reply".into())) }
+        match self.call(|_| Request::Text(page), &[], None, false)?.0 { Reply::Text(t) => Ok(t), _ => Err(Error::Worker("unexpected reply".into())) }
     }
 
     fn outline(&self) -> Result<Vec<OutlineItem>, Error> {
-        match self.call(|_| Request::Outline, None, false)?.0 { Reply::Outline(o) => Ok(o), _ => Err(Error::Worker("unexpected reply".into())) }
+        match self.call(|_| Request::Outline, &[], None, false)?.0 { Reply::Outline(o) => Ok(o), _ => Err(Error::Worker("unexpected reply".into())) }
     }
 
     fn links(&self, page: usize) -> Result<Vec<Link>, Error> {
-        match self.call(|_| Request::Links(page), None, false)?.0 { Reply::Links(l) => Ok(l), _ => Err(Error::Worker("unexpected reply".into())) }
+        match self.call(|_| Request::Links(page), &[], None, false)?.0 { Reply::Links(l) => Ok(l), _ => Err(Error::Worker("unexpected reply".into())) }
     }
 
     fn annotations(&self, page: usize) -> Result<Vec<Annotation>, Error> {
-        match self.call(|_| Request::Annotations(page), None, false)?.0 { Reply::Annotations(a) => Ok(a), _ => Err(Error::Worker("unexpected reply".into())) }
+        match self.call(|_| Request::Annotations(page), &[], None, false)?.0 { Reply::Annotations(a) => Ok(a), _ => Err(Error::Worker("unexpected reply".into())) }
     }
 
     fn isolated(&self) -> bool { true }
     fn repaired(&self) -> bool { self.repaired }
+
+    fn edit(&self, edit: &Edit, with: &[u8]) -> Result<Edited, Error> {
+        self.took(self.call(|_| Request::Edit(edit.clone()), with, None, false)?)?.ok_or_else(|| Error::Worker("unexpected reply".into()))
+    }
+    fn step(&self, back: bool) -> Result<Option<Edited>, Error> { self.took(self.call(|_| Request::Step(back), &[], None, false)?) }
+    fn marks(&self) -> Result<Vec<Mark>, Error> {
+        match self.call(|_| Request::Marks, &[], None, false)?.0 { Reply::Marks(m) => Ok(m), _ => Err(Error::Worker("unexpected reply".into())) }
+    }
+    fn fields(&self) -> Result<Vec<Field>, Error> {
+        match self.call(|_| Request::Fields, &[], None, false)?.0 { Reply::Fields(f) => Ok(f), _ => Err(Error::Worker("unexpected reply".into())) }
+    }
+    fn extract(&self, pages: &[usize]) -> Result<Vec<u8>, Error> {
+        match self.call(|_| Request::Extract(pages.to_vec()), &[], None, false)? { (Reply::Extracted, b) => Ok(b), _ => Err(Error::Worker("unexpected reply".into())) }
+    }
+    fn bytes(&self) -> Option<Bytes> { Some(self.file.lock().unwrap_or_else(|e| e.into_inner()).0.clone()) }
 }
 
 #[cfg(test)]
