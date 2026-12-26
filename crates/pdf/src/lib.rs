@@ -34,6 +34,8 @@ mod budget;
 #[cfg(not(target_family = "wasm"))]
 mod blackout;
 #[cfg(not(target_family = "wasm"))]
+pub mod clip;
+#[cfg(not(target_family = "wasm"))]
 pub mod edit;
 #[cfg(not(target_family = "wasm"))]
 mod faces;
@@ -330,6 +332,9 @@ pub trait Reader: Send + Sync {
     /// The words and pictures of the page itself that can be changed.
     #[cfg(not(target_family = "wasm"))]
     fn contents(&self, _page: usize) -> Result<edit::Contents, Error> { Ok(edit::Contents::default()) }
+    /// Things of a page as a file of their own, to be put on a page with `Edit::Paste`.
+    #[cfg(not(target_family = "wasm"))]
+    fn copy(&self, _page: usize, _things: &[clip::Thing]) -> Result<Vec<u8>, Error> { Err(Error::Unsupported("copying outside a worker".into())) }
     /// Some of the pages as a file of their own.
     #[cfg(not(target_family = "wasm"))]
     fn extract(&self, _pages: &[usize]) -> Result<Vec<u8>, Error> { Err(Error::Unsupported("taking pages out outside a worker".into())) }

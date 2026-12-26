@@ -44,7 +44,8 @@ pub(crate) enum Item { Glyph(usize), Skip(f64) }
 /// A line or a shape painted: its box (view space), the operators from its first to the one that
 /// paints it, and what is in force after.
 pub(crate) struct Shape { pub rect: kurbo::Rect, pub ops: std::ops::Range<usize>, pub ctm: Affine, pub clips: Vec<(usize, kurbo::Rect)>, /// It can be moved: its path only paints.
-    pub loose: bool }
+    pub loose: bool, /// What sets the colours and the line it is painted with.
+    pub look: Rc<Vec<Op>> }
 
 /// A show operator.
 pub(crate) struct Show {
@@ -155,6 +156,7 @@ impl Reading<'_> {
         let mut seen: HashMap<(String, i64, i64), usize> = HashMap::new();
         let (mut shape, mut cut): (Option<kurbo::Rect>, bool) = (None, false);
         let mut path_from: Option<usize> = None;
+        let mut look: Rc<Vec<Op>> = Rc::default();
         let mut inner = vec![];
         for (i, op) in ops.iter().enumerate() {
             let n = |k: usize| op.num(k).unwrap_or(0.);
@@ -188,7 +190,10 @@ impl Reading<'_> {
                 b"W" | b"W*" => cut = true,
                 b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
                     if cut && let Some(r) = shape { st.clips.push((stack.len(), r)) }
-                    if !op.is("n") && let Some(r) = shape && s.shapes.len() < 50_000 { s.shapes.push(Shape { rect: r, ops: path_from.unwrap_or(i)..i + 1, ctm: st.ctm, clips: st.clips.clone(), loose: !cut && path_from.is_some_and(|f| ops[f..i].iter().all(|o| matches!(o.op.as_slice(), b"re" | b"m" | b"l" | b"c" | b"v" | b"y" | b"h"))) }) }
+                    if !op.is("n") && let Some(r) = shape && s.shapes.len() < 50_000 {
+                        let now: Vec<Op> = st.gs.iter().chain(&st.fill).chain(&st.stroke).cloned().chain([Op::new("w", vec![pdfcraft_content::num(st.lw)])]).collect();
+                        if *look != now { look = Rc::new(now) }
+                        s.shapes.push(Shape { look: look.clone(), rect: r, ops: path_from.unwrap_or(i)..i + 1, ctm: st.ctm, clips: st.clips.clone(), loose: !cut && path_from.is_some_and(|f| ops[f..i].iter().all(|o| matches!(o.op.as_slice(), b"re" | b"m" | b"l" | b"c" | b"v" | b"y" | b"h"))) }) }
                     path_from = None;
                     (shape, cut) = (None, false);
                 }

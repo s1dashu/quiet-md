@@ -43,6 +43,11 @@ pub(crate) fn of(page: &Page<'_>) -> Geometry {
     let media = inherited(page.raw(), b"MediaBox").filter(|r| usable(*r)).unwrap_or(LETTER);
     let crop = inherited(page.raw(), b"CropBox").map(|c| c.intersect(media)).filter(|r| usable(*r)).unwrap_or(media);
     let rotation = match page.rotation() { Rotation::None => 0, Rotation::Horizontal => 90, Rotation::Flipped => 180, Rotation::FlippedHorizontal => 270 };
+    shown(crop, rotation)
+}
+
+/// A page with this visible box, turned so.
+pub(crate) fn shown(crop: Rect, rotation: u16) -> Geometry {
     let (w, h) = (crop.width(), crop.height());
     // User space has y up: flip it and move the crop box's corner to the origin, then turn.
     let upright = Affine::new([1., 0., 0., -1., -crop.x0, crop.y1]);

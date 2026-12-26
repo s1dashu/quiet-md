@@ -137,6 +137,7 @@ pub enum Request {
     About,
     Contents(usize),
     Extract(Vec<usize>),
+    Copy(usize, Vec<crate::clip::Thing>),
     Attached((usize, usize)),
     /// Cancels call `id` if it is still running; no reply.
     Cancel(u64),
@@ -229,7 +230,7 @@ pub fn serve(fonts: Fonts) {
                     Ok(d) => { (session, pass) = (None, password); let p = d.pages().to_vec(); let r = d.repaired(); doc = Some(d); (Reply::Opened(p, r), Vec::new()) }
                     Err(e) => (Reply::Failed(e), Vec::new()),
                 } }
-                req @ (Request::Edit(_) | Request::Trial(..) | Request::Lift(..) | Request::Step(_) | Request::Marks | Request::Fields | Request::About | Request::Contents(_) | Request::Extract(_) | Request::Attached(_)) => match changed(&mut doc, &mut session, pass.as_deref(), &options, req, bytes) {
+                req @ (Request::Edit(_) | Request::Trial(..) | Request::Lift(..) | Request::Step(_) | Request::Marks | Request::Fields | Request::About | Request::Contents(_) | Request::Extract(_) | Request::Copy(..) | Request::Attached(_)) => match changed(&mut doc, &mut session, pass.as_deref(), &options, req, bytes) {
                     Ok(r) => r,
                     Err(e) => (Reply::Failed(e), Vec::new()),
                 },
@@ -268,6 +269,7 @@ fn changed(doc: &mut Option<Document>, session: &mut Option<Session>, password: 
         Request::Fields => return Ok((Reply::Fields(s.fields(&d.geometry)), Vec::new())),
         Request::About => return Ok((Reply::About(Box::new(s.about())), Vec::new())),
         Request::Contents(page) => return Ok((Reply::Contents(s.contents(page, &d.geometry)?), Vec::new())),
+        Request::Copy(page, things) => return Ok((Reply::Extracted, s.copy(page, &things, &d.geometry)?)),
         Request::Extract(pages) => return Ok((Reply::Extracted, s.extract(&pages)?)),
         Request::Attached(at) => { let (name, b) = s.attached(at)?; return Ok((Reply::Attached(name), b)) }
         Request::Trial(e, r) => {
@@ -372,6 +374,7 @@ impl Reader for Local {
     fn about(&self) -> Result<About, Error> { match self.ask(Request::About, &[])?.0 { Reply::About(a) => Ok(*a), _ => Ok(About::default()) } }
     fn contents(&self, page: usize) -> Result<Contents, Error> { match self.ask(Request::Contents(page), &[])?.0 { Reply::Contents(c) => Ok(c), _ => Ok(Contents::default()) } }
     fn attached(&self, at: (usize, usize)) -> Result<(String, Vec<u8>), Error> { match self.ask(Request::Attached(at), &[])? { (Reply::Attached(n), b) => Ok((n, b)), _ => Err(Error::Worker("unexpected reply".into())) } }
+    fn copy(&self, page: usize, things: &[crate::clip::Thing]) -> Result<Vec<u8>, Error> { Ok(self.ask(Request::Copy(page, things.to_vec()), &[])?.1) }
     fn extract(&self, pages: &[usize]) -> Result<Vec<u8>, Error> { Ok(self.ask(Request::Extract(pages.to_vec()), &[])?.1) }
     fn bytes(&self) -> Option<Bytes> { Some(self.file.lock().unwrap_or_else(|e| e.into_inner()).0.clone()) }
 }
@@ -616,6 +619,9 @@ impl Reader for Client {
     }
     fn attached(&self, at: (usize, usize)) -> Result<(String, Vec<u8>), Error> {
         match self.call(|_| Request::Attached(at), &[], None, false)? { (Reply::Attached(n), b) => Ok((n, b)), _ => Err(Error::Worker("unexpected reply".into())) }
+    }
+    fn copy(&self, page: usize, things: &[crate::clip::Thing]) -> Result<Vec<u8>, Error> {
+        match self.call(|_| Request::Copy(page, things.to_vec()), &[], None, false)? { (Reply::Extracted, b) => Ok(b), _ => Err(Error::Worker("unexpected reply".into())) }
     }
     fn extract(&self, pages: &[usize]) -> Result<Vec<u8>, Error> {
         match self.call(|_| Request::Extract(pages.to_vec()), &[], None, false)? { (Reply::Extracted, b) => Ok(b), _ => Err(Error::Worker("unexpected reply".into())) }

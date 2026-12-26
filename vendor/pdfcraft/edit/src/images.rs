@@ -52,8 +52,8 @@ pub struct PageImage {
     pub stream: usize,
     pub op: usize,
     /// CTM before `Do`, excluding a Form's own Matrix.
-    draw_matrix: [f64; 6],
-    clips: Vec<ClipPath>,
+    pub draw_matrix: [f64; 6],
+    pub clips: Vec<ClipPath>,
 }
 
 impl PageImage {
@@ -99,10 +99,11 @@ impl PageImage {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct ClipPath {
-    path: Arc<BezPath>,
-    even_odd: bool,
-    app_crop: bool,
+// quiet: public, with its fields, for copying a picture with what it is cut to
+pub struct ClipPath {
+    pub path: Arc<BezPath>,
+    pub even_odd: bool,
+    pub app_crop: bool,
 }
 
 /// Image draws one page's inventory lists at most: a form drawn many times from other forms

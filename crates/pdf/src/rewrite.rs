@@ -36,7 +36,7 @@ pub struct Paragraph { pub text: String, pub rect: Rect, pub size: f32, pub lead
 
 const PRE: &[u8] = b"q\n%Quiet\n";
 
-fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, Error> { pdfcraft_model::page_at(doc, page).ok_or(Error::NoPage(page)) }
+pub(crate) fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, Error> { pdfcraft_model::page_at(doc, page).ok_or(Error::NoPage(page)) }
 
 pub(crate) fn words(doc: &Document, page: usize, g: &Geometry) -> Result<Vec<Paragraph>, Error> {
     let sheets = sheet::read(doc, &page_of(doc, page)?, g)?;
@@ -171,7 +171,7 @@ pub(crate) fn reword(doc: &mut Document, page: usize, g: &Geometry, at: usize, w
 }
 
 /// Whether a shape is the paragraph's own: a ground behind a few of its words, a line under them.
-fn with(p: &Para, r: &kurbo::Rect) -> bool { p.rect.inflate(4., 4.).contains_rect(*r) }
+pub(crate) fn with(p: &Para, r: &kurbo::Rect) -> bool { p.rect.inflate(4., 4.).contains_rect(*r) }
 
 /// Paragraphs, by their places, each so much further down.
 fn move_down(doc: &mut Document, page: usize, g: &Geometry, moves: &[(usize, f64)]) -> Result<(), Error> {
@@ -426,7 +426,7 @@ fn names(doc: &Document, resources: &Dict, n: usize) -> Vec<Vec<u8>> {
 fn up(op: &Op) -> Op { let mut o = op.clone(); o.op = o.op.to_ascii_uppercase(); o }
 fn rgb(op: &str, c: Color) -> Op { Op::new(op, c.iter().map(|v| num((v.clamp(0., 1.) as f64 * 1000.).round() / 1000.)).collect()) }
 fn round(v: f64) -> f64 { (v * 1e5).round() / 1e5 }
-fn matrix(op: &str, m: Affine) -> Op { Op::new(op, m.as_coeffs().map(|v| num(round(v))).to_vec()) }
+pub(crate) fn matrix(op: &str, m: Affine) -> Op { Op::new(op, m.as_coeffs().map(|v| num(round(v))).to_vec()) }
 
 /// The sheet's pieces with the glyphs in `gone` out and `letters` in, and the shapes in `slid` moved.
 fn draw(s: &Sheet, gone: &HashSet<usize>, letters: &[Letter], slid: &[(usize, Vec2)], look: &Look, faces: &[Face], names: &[Vec<u8>]) -> Result<Vec<Vec<u8>>, Error> {
@@ -479,15 +479,7 @@ fn draw(s: &Sheet, gone: &HashSet<usize>, letters: &[Letter], slid: &[(usize, Ve
             match place {
                 Some((o, ctm)) => {
                     let v = after.entry(o).or_default();
-                    v.push(Op::new("q", vec![]));
-                    v.push(matrix("cm", ctm.inverse() * st.ctm));
-                    v.extend(st.gs.iter().cloned().chain(st.fill.iter().cloned()).chain(st.stroke.iter().cloned()));
-                    v.push(Op::new("BT", vec![]));
-                    v.push(Op::new("Tf", vec![Object::Name(st.name.clone()), num(st.size)]));
-                    for (o, x) in [("Tc", st.tc), ("Tw", st.tw), ("Tz", st.tz * 100.), ("Ts", st.ts), ("Tr", st.tr as f64), ("w", st.lw)] { v.push(Op::new(o, vec![num(x)])) }
-                    v.extend(ops);
-                    v.push(Op::new("ET", vec![]));
-                    v.push(Op::new("Q", vec![]));
+                    v.extend(alone(st, ctm.inverse() * st.ctm, ops));
                 }
                 None => { out.extend(ops); here = true }
             }
@@ -516,6 +508,37 @@ fn draw(s: &Sheet, gone: &HashSet<usize>, letters: &[Letter], slid: &[(usize, Ve
     for (i, ops) in after { let mut b = b"\n".to_vec(); b.extend(serialize_ops(&ops)); let e = s.ops[i].span.end; edits.push((e..e, b)) }
     edits.sort_by_key(|e| (e.0.start, e.0.end));
     Ok(s.pieces.splice(edits))
+}
+
+/// `ops` that show words as they would where `st` is in force, wherever they are put; `m` is their matrix there.
+pub(crate) fn alone(st: &State, m: Affine, ops: Vec<Op>) -> Vec<Op> {
+    let mut v = vec![Op::new("q", vec![]), matrix("cm", m)];
+    v.extend(st.gs.iter().chain(&st.fill).chain(&st.stroke).cloned());
+    v.push(Op::new("BT", vec![]));
+    v.push(Op::new("Tf", vec![Object::Name(st.name.clone()), num(st.size)]));
+    for (o, x) in [("Tc", st.tc), ("Tw", st.tw), ("Tz", st.tz * 100.), ("Ts", st.ts), ("Tr", st.tr as f64), ("w", st.lw)] { v.push(Op::new(o, vec![num(x)])) }
+    v.extend(ops);
+    v.extend([Op::new("ET", vec![]), Op::new("Q", vec![])]);
+    v
+}
+
+/// A paragraph's letters where they are, by the operators they come from.
+pub(crate) fn letters_of<'a>(s: &'a Sheet, p: &Para) -> Result<Vec<(&'a State, Vec<Op>)>, Error> {
+    let mut by: BTreeMap<usize, Vec<Vec<Letter>>> = BTreeMap::new();
+    for i in p.cells.iter().filter_map(|c| c.glyph).chain(p.rows.iter().flat_map(|r| r.tail.iter().copied())) {
+        for t in std::iter::once(i).chain(s.glyphs[i].twins.iter().copied()) {
+            let g = &s.glyphs[t];
+            let l = Letter { like: t, draw: Draw::Own(g.code.clone()), x: g.raw.origin.x, y: g.raw.origin.y };
+            let runs = by.entry(g.op).or_default();
+            match runs.last_mut().filter(|r| { let b = &r[r.len() - 1]; (b.y - l.y).abs() < 0.005 && l.x >= b.x }) { Some(r) => r.push(l), None => runs.push(vec![l]) }
+        }
+    }
+    let look = Look { k: 1., color: None, bold: false, italic: false };
+    by.into_iter().map(|(op, runs)| {
+        let st = &s.shows[&op].state;
+        let ops = runs.iter().map(|r| Ok(stretch(s, st, &r.iter().collect::<Vec<_>>(), &look, &[], &[])?.0)).collect::<Result<Vec<_>, Error>>()?;
+        Ok((st, ops.concat()))
+    }).collect()
 }
 
 /// Letters on one line in one font, and the box they take.
@@ -638,7 +661,7 @@ fn with_fonts(doc: &Document, resources: &mut Dict, fonts: &[(Vec<u8>, Object)],
 }
 
 /// Puts `ops` over everything on the page, in the page's own space whatever its content left set.
-fn over(doc: &mut Document, p: &pdfcraft_model::Page, ops: &[Op], resources: Dict) -> Result<(), Error> {
+pub(crate) fn over(doc: &mut Document, p: &pdfcraft_model::Page, ops: &[Op], resources: Dict) -> Result<(), Error> {
     let own = sheet::streams(doc, &p.dict)?;
     let mut contents: Vec<Object> = own.iter().map(|s| s.0.clone()).collect();
     let mut data = vec![];

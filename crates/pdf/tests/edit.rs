@@ -671,3 +671,63 @@ fn a_thing_lifted_off_its_page() {
     assert_eq!((saved(&c), c.marks().unwrap().len()), (before, depth));
     assert!(c.step(true).unwrap().is_some());
 }
+
+/// A paragraph, a picture cropped and see-through, and annotations go to the same page, to one turned
+/// the other way in another file, and look there as they did.
+#[test]
+fn things_are_copied_and_put_down() {
+    use quiet_pdf::clip::Thing;
+    let c = open(hello(false));
+    let original = saved(&c);
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_fn(40, 20, |x, _| image::Rgba(if x < 20 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let line = "Words copied, 连同字体";
+    c.edit(&Edit::Write { page: 0, rect: r(100., 300., 400., 330.), text: line.into(), set: Type { size: Some(14.), color: Some([0., 0.6, 0.]), ..Type::default() } }, &[]).unwrap();
+    c.edit(&Edit::PutImage { page: 0, rect: r(100., 400., 180., 440.) }, png.get_ref()).unwrap();
+    let last = |c: &Client| c.contents(0).unwrap().images.last().cloned().unwrap();
+    let i = last(&c).at;
+    c.edit(&Edit::Image { page: 0, at: i, change: Alter::Crop(r(100., 400., 150., 440.)) }, &[]).unwrap();
+    c.edit(&Edit::Image { page: 0, at: i, change: Alter::Opacity(0.5) }, &[]).unwrap();
+    add(&c, 0, Shape::Box(Outline::Rectangle, r(300., 400., 360., 440.)), Look { color: [0.; 3], width: 2., fill: Some([1., 1., 0.]), ..Look::default() }, "said");
+    let words = |c: &Client| c.contents(0).unwrap().words.into_iter().enumerate().filter(|w| w.1.text == line).collect::<Vec<_>>();
+    let (at, w) = words(&c)[0].clone();
+    let m = c.marks().unwrap()[0].clone();
+    let clip = c.copy(0, &[Thing::Words { at, was: line.into() }, Thing::Image(i), Thing::Mark(m.index)]).unwrap();
+    // only what was asked for
+    let alone = open(clip.clone());
+    let had = alone.contents(0).unwrap();
+    assert_eq!((had.words.len(), had.images.len(), alone.marks().unwrap().len()), (1, 1, 1), "{had:?}");
+
+    let area = r(90., 290., 420., 450.);
+    let look = |c: &dyn Reader, by: f32| { let b = c.render(&RenderRequest::page(0, 1.), None).unwrap(); let mut out = vec![]; for y in area.y0 as u32..area.y1 as u32 { let at = ((y + by as u32) * b.width + area.x0 as u32) as usize * 4; out.extend(b.rgba[at..at + 4 * area.width() as usize].to_vec()) } out };
+    let same = |a: &[u8], b: &[u8]| a.iter().zip(b).filter(|(a, b)| a.abs_diff(**b) > 40).count();
+    let before = look(&c, 0.);
+    c.edit(&Edit::Paste { page: 0, by: (0., 200.) }, &clip).unwrap();
+    assert!(same(&before, &look(&c, 200.)) < 20, "{}", same(&before, &look(&c, 200.)));
+    let all = words(&c);
+    assert!(all.len() == 2 && all.iter().any(|x| near(&x.1.rect, &r(w.rect.x0, w.rect.y0 + 200., w.rect.x1, w.rect.y1 + 200.), 0.5)), "{all:?}");
+    let im = last(&c);
+    assert!(im.cropped && (im.opacity - 0.5).abs() < 0.01 && near(&im.rect, &r(100., 600., 150., 640.), 1.), "{im:?}");
+    let marks = c.marks().unwrap();
+    assert!(marks.len() == 2 && marks[1].text.as_deref() == Some("said") && near(&marks[1].rect, &r(m.rect.x0, m.rect.y0 + 200., m.rect.x1, m.rect.y1 + 200.), 0.5), "{marks:?}");
+
+    // Two that say the same moved at once: each its own way, and one step back.
+    let e = |k: usize, dx: f32| { let (at, w) = &all[k]; Edit::Reword { page: 0, at: *at, was: line.into(), text: line.into(), set: Type::default(), to: Some(r(w.rect.x0 + dx, w.rect.y0, w.rect.x1 + dx, w.rect.y1)) } };
+    let undo = c.edit(&Edit::Together(vec![e(0, 30.), e(1, 60.), Edit::Move { at: (0, marks[1].index), by: (5., 0.) }]), &[]).unwrap().undo;
+    let mut xs: Vec<f32> = words(&c).iter().map(|w| w.1.rect.x0 - all[0].1.rect.x0).collect();
+    xs.sort_by(f32::total_cmp);
+    assert!((xs[0] - 30.).abs() < 0.5 && (xs[1] - 60.).abs() < 0.5, "{xs:?}");
+    assert_eq!(c.step(true).unwrap().unwrap().undo, undo - 1);
+    assert_eq!(words(&c).iter().map(|w| w.1.rect).collect::<Vec<_>>(), all.iter().map(|w| w.1.rect).collect::<Vec<_>>());
+
+    // Into another file, whose page is turned.
+    let other = open(hello(true));
+    other.edit(&Edit::Rotate { pages: vec![0], by: 90 }, &[]).unwrap();
+    other.edit(&Edit::Paste { page: 0, by: (0., 0.) }, &clip).unwrap();
+    let there = words(&other);
+    assert!(there.len() == 1 && near(&there[0].1.rect, &w.rect, 0.5), "{there:?}");
+    assert!(near(&last(&other).rect, &r(100., 400., 150., 440.), 1.));
+    assert!(other.edit(&Edit::Paste { page: 0, by: (0., 0.) }, b"not a pdf").is_err());
+    while c.step(true).unwrap().is_some() {}
+    assert_eq!(saved(&c), original);
+}

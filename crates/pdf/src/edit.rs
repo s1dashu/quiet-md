@@ -180,6 +180,12 @@ pub enum Edit {
     /// A picture in the page itself (its bytes come with the call).
     PutImage { page: usize, rect: Rect },
 
+    /// What `Reader::copy` gave (it comes with the call), `by` further on than it was.
+    Paste { page: usize, by: Pt },
+    /// Several, one step to undo. Each is about the page as it was before the first; pictures taken off
+    /// come last to first.
+    Together(Vec<Edit>),
+
     /// Asked for on opening from now on; `None` takes the password off.
     SetPassword(Option<String>),
     /// What is under these boxes taken out of the file for good (words, parts of pictures, drawings,
@@ -420,12 +426,25 @@ impl Session {
             Edit::Fill { .. } | Edit::ClearForm => p.fill_forms() || p.annotate(),
             Edit::Rotate { .. } | Edit::DeletePages(_) | Edit::MovePages { .. } | Edit::DuplicatePages(_) | Edit::InsertBlank { .. } | Edit::InsertFile { .. } | Edit::AddBookmark { .. } | Edit::RenameBookmark { .. } | Edit::DeleteBookmark(_) => p.assemble() || p.modify(),
             Edit::SetPassword(_) => p.owner,
+            Edit::Paste { .. } => p.modify(),
+            Edit::Together(all) => return all.iter().try_for_each(|e| self.allowed(e)),
             Edit::CropPages { .. } | Edit::ResizePages { .. } | Edit::Header { .. } | Edit::Watermark { .. } | Edit::Background { .. } | Edit::RemovePrint { .. } | Edit::SetInfo(_) | Edit::AddField { .. } | Edit::DeleteField { .. } | Edit::SetField { .. } | Edit::FindFields(_) | Edit::Reword { .. } | Edit::Write { .. } | Edit::Image { .. } | Edit::PutImage { .. } | Edit::Redact(_) => p.modify(),
         };
         if ok { Ok(()) } else { Err(Error::Forbidden) }
     }
 
     fn make(&mut self, edit: &Edit, with: Vec<u8>, geometry: &[Geometry]) -> Result<Touched, Error> {
+        match edit {
+            Edit::Together(all) => return self.together(all, geometry),
+            Edit::Paste { page, by } => {
+                let g = geometry.get(*page).ok_or(Error::NoPage(*page))?;
+                let mut doc = self.doc.clone();
+                crate::clip::paste(&mut doc, *page, g, with, *by, &mut || self.meta())?;
+                self.doc = doc;
+                return Ok(Touched::one(*page))
+            }
+            _ => {}
+        }
         let meta = self.meta();
         let doc = &mut self.doc;
         let on = |p: usize| Place::on(geometry, p);
@@ -696,6 +715,7 @@ impl Session {
                 Touched::one(*page)
             }
 
+            Edit::Paste { .. } | Edit::Together(_) => return Err(Error::Nothing),
             Edit::Redact(areas) => { let (d, pages) = crate::blackout::apply(self, areas, geometry)?; self.doc = d; Touched::Pages(pages) }
 
             Edit::SetPassword(p) => {
@@ -711,6 +731,35 @@ impl Session {
                 Touched::Pages(vec![])
             }
         })
+    }
+
+    fn together(&mut self, all: &[Edit], geometry: &[Geometry]) -> Result<Touched, Error> {
+        // one paragraph gone or moved, another may have its number, and two may say the same: known by where they are
+        let mut was: std::collections::HashMap<usize, Vec<crate::rewrite::Paragraph>> = Default::default();
+        for e in all { if let Edit::Reword { page, .. } = e && !was.contains_key(page) { was.insert(*page, crate::rewrite::words(&self.doc, *page, Place::on(geometry, *page)?.g)?); } }
+        let mut touched = std::collections::BTreeSet::new();
+        for e in all {
+            let t = match e {
+                Edit::Together(_) => return Err(Error::Nothing),
+                Edit::Reword { page, at, was: said, text, set, to } => {
+                    let r = was[page].get(*at).filter(|p| p.text == *said).ok_or(Error::Nothing)?.rect;
+                    let far = |a: &Rect| (a.x0 - r.x0).abs() + (a.y0 - r.y0).abs();
+                    let now = crate::rewrite::words(&self.doc, *page, Place::on(geometry, *page)?.g)?;
+                    let at = now.iter().enumerate().filter(|(_, p)| p.text == *said).min_by(|a, b| far(&a.1.rect).total_cmp(&far(&b.1.rect))).ok_or(Error::Nothing)?.0;
+                    self.make(&Edit::Reword { page: *page, at, was: said.clone(), text: text.clone(), set: set.clone(), to: *to }, vec![], geometry)?
+                }
+                e => self.make(e, vec![], geometry)?,
+            };
+            match t { Touched::Pages(p) => touched.extend(p), Touched::All => return Err(Error::Nothing) }
+        }
+        Ok(Touched::Pages(touched.into_iter().collect()))
+    }
+
+    pub fn copy(&mut self, page: usize, things: &[crate::clip::Thing], geometry: &[Geometry]) -> Result<Vec<u8>, Error> {
+        if self.doc.permissions().is_some_and(|p| !(p.copy() || p.modify())) { return Err(Error::Forbidden) }
+        let g = geometry.get(page).ok_or(Error::NoPage(page))?;
+        let doc = self.doc.clone();
+        caught(|| crate::clip::copy(&doc, page, g, things, &mut || self.meta()))
     }
 
     /// The annotations of the whole file, page by page in the order they are drawn.
