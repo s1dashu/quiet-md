@@ -314,9 +314,12 @@ impl PdfView {
         let (pages, Some(doc)) = (self.picked_pages(), self.doc.clone()) else { return };
         let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let which = written(&pages.iter().copied().collect());
-        let to = crate::transfer::save_path(&crate::localized_format!("{} 第 {} 页.pdf", "{} p{}.pdf", stem, which), cx);
+        let picked = crate::devtools::take_pick().and_then(|p| p.into_iter().next());
+        let dir = self.path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let rx = picked.is_none().then(|| cx.prompt_for_new_path(&dir, Some(&crate::localized_format!("{} 第 {} 页.pdf", "{} p{}.pdf", stem, which))));
         cx.spawn(async move |this, cx| {
-            let Some(to) = to.await else { return };
+            let to = match rx { Some(rx) => rx.await.ok().and_then(Result::ok).flatten(), None => picked };
+            let Some(to) = to else { return };
             let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let done = cx.background_executor().spawn(async move { doc.extract(&pages).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&to, b).map_err(|e| e.to_string())) }).await;
             let _ = this.update(cx, |v, cx| v.wrote(done, crate::localized_format!("已存为「{}」", "Saved as “{}”", name), cx));

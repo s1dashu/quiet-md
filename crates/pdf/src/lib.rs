@@ -40,6 +40,12 @@ mod guard;
 mod objects;
 #[cfg(not(target_family = "wasm"))]
 mod picture;
+#[cfg(not(target_family = "wasm"))]
+pub mod rewrite;
+#[cfg(not(target_family = "wasm"))]
+mod sheet;
+#[cfg(not(target_family = "wasm"))]
+mod typeface;
 mod raster;
 mod repair;
 mod text;
@@ -309,6 +315,9 @@ pub trait Reader: Send + Sync {
     #[cfg(not(target_family = "wasm"))]
     fn fields(&self) -> Result<Vec<edit::Field>, Error> { Ok(Vec::new()) }
     fn about(&self) -> Result<edit::About, Error> { Ok(edit::About::default()) }
+    /// The words and pictures of the page itself that can be changed.
+    #[cfg(not(target_family = "wasm"))]
+    fn contents(&self, _page: usize) -> Result<edit::Contents, Error> { Ok(edit::Contents::default()) }
     /// Some of the pages as a file of their own.
     #[cfg(not(target_family = "wasm"))]
     fn extract(&self, _pages: &[usize]) -> Result<Vec<u8>, Error> { Err(Error::Unsupported("taking pages out outside a worker".into())) }

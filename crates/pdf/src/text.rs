@@ -82,12 +82,12 @@ impl TextPage {
     }
 }
 
-fn cjk(c: char) -> bool {
+pub(crate) fn cjk(c: char) -> bool {
     matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFE10..=0xFE1F | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
 }
 
 /// Korean, which puts a space between words as Latin scripts do (Chinese and Japanese don't).
-fn hangul(c: char) -> bool { matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF) }
+pub(crate) fn hangul(c: char) -> bool { matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF) }
 
 /// The Kangxi radicals (U+2F00–2FD5) as the ideographs they stand for (their compatibility
 /// decompositions), and below the simplified ones from the radicals supplement (U+2E80–2EF3). Fonts map their radical
@@ -103,7 +103,7 @@ const SIMPLIFIED: [(char, char); 26] = [('⺟', '母'), ('⻅', '见'), ('⻆', 
 const VERTICAL: [&str; 2] = ["，、。：；！？〖〗…", "（）｛｝〔〕【】《》〈〉「」『』﹅﹆［］"];
 
 /// `c` as text should have it: a radical as its ideograph, a vertical form as its mark.
-fn plain(c: char) -> char {
+pub(crate) fn plain(c: char) -> char {
     match c as u32 {
         n @ 0x2F00..=0x2FD5 => KANGXI.chars().nth((n - 0x2F00) as usize).unwrap_or(c),
         n @ 0xFE10..=0xFE19 => VERTICAL[0].chars().nth((n - 0xFE10) as usize).unwrap_or(c),
@@ -114,7 +114,7 @@ fn plain(c: char) -> char {
     }
 }
 
-fn ligature(c: char) -> Option<&'static str> {
+pub(crate) fn ligature(c: char) -> Option<&'static str> {
     Some(match c { 'ﬀ' => "ff", 'ﬁ' => "fi", 'ﬂ' => "fl", 'ﬃ' => "ffi", 'ﬄ' => "ffl", 'ﬅ' | 'ﬆ' => "st", _ => return None })
 }
 
@@ -147,21 +147,21 @@ fn fold(s: &str) -> (String, Vec<usize>) {
 
 /// A glyph as drawn.
 #[derive(Clone)]
-struct Raw {
-    text: String,
+pub(crate) struct Raw {
+    pub text: String,
     /// Its box corners in view space: baseline start, baseline end, top end, top start.
-    quad: [Point; 4],
-    origin: Point,
+    pub quad: [Point; 4],
+    pub origin: Point,
     /// Unit vector the pen moves along (in view space), and the em size there.
-    dir: Vec2,
-    em: f64,
+    pub dir: Vec2,
+    pub em: f64,
     /// Pen advance, in view space.
-    advance: f64,
-    vertical: bool,
+    pub advance: f64,
+    pub vertical: bool,
 }
 
 impl Raw {
-    fn bbox(&self) -> kurbo::Rect { self.quad.iter().skip(1).fold(kurbo::Rect::from_points(self.quad[0], self.quad[0]), |r, p| r.union_pt(*p)) }
+    pub fn bbox(&self) -> kurbo::Rect { self.quad.iter().skip(1).fold(kurbo::Rect::from_points(self.quad[0], self.quad[0]), |r, p| r.union_pt(*p)) }
     fn along(&self, d: Vec2) -> f64 { self.origin.to_vec2().dot(d) }
 }
 
@@ -281,10 +281,10 @@ fn stacked(g: &mut [Raw]) {
 }
 
 /// A piece of a line: glyphs on one baseline, sorted along it, up to a gutter.
-struct Line { glyphs: Vec<usize>, bbox: kurbo::Rect, em: f64, vertical: bool, dir: Vec2, band: usize }
+pub(crate) struct Line { pub glyphs: Vec<usize>, pub bbox: kurbo::Rect, pub em: f64, pub vertical: bool, pub dir: Vec2, pub band: usize }
 
 /// Groups `g` into lines (step 2 of the module docs).
-fn lines(g: &[Raw]) -> Vec<Line> {
+pub(crate) fn lines(g: &[Raw]) -> Vec<Line> {
     // Directions to the nearest degree.
     let mut groups: Vec<(Vec2, Vec<usize>)> = Vec::new();
     for (i, r) in g.iter().enumerate() {

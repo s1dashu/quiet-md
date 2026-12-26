@@ -367,6 +367,113 @@ fn fields_found() {
 }
 
 #[test]
+fn a_page_s_own_words_and_pictures_are_changed() {
+    let c = open(hello(false));
+    let original = saved(&c);
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    // New words, wrapped to their box, then found on the page as its own.
+    let long = "The first words of a new paragraph, long enough to need several lines, 中文也在里面，自动换行。";
+    c.edit(&Edit::Write { page: 0, rect: r(100., 300., 300., 340.), text: long.into(), set: Type { size: Some(12.), ..Type::default() } }, &[]).unwrap();
+    let find = |t: &str| { let all = c.contents(0).unwrap(); let i = all.words.iter().position(|w| w.text == t).unwrap_or_else(|| panic!("{t:?} in {:?}", all.words)); (i, all.words[i].clone()) };
+    let (at, w) = find(long);
+    assert!(w.rect.y1 - w.rect.y0 > 30. && w.rect.x1 <= 301. && (w.size - 12.).abs() < 0.1, "{w:?}");
+    // Changed in the middle: the first line stays where it was, letter for letter.
+    let line = |t: &str| { let p = c.text(0).unwrap(); p.rects(p.find(t)[0].clone())[0] };
+    let was = line("The first words");
+    let text = long.replace("several", "a good many more");
+    c.edit(&Edit::Reword { page: 0, at, was: long.into(), text: text.clone(), set: Type::default(), to: None }, &[]).unwrap();
+    assert!(near(&line("The first words"), &was, 0.01));
+    // In red, larger, narrower and elsewhere.
+    let (at, w) = find(&text);
+    let to = r(w.rect.x0 + 40., w.rect.y0 + 60., w.rect.x0 + 200., w.rect.y1);
+    c.edit(&Edit::Reword { page: 0, at, was: text.clone(), text: text.clone(), set: Type { size: Some(15.), color: Some([1., 0., 0.]), bold: Some(true), ..Type::default() }, to: Some(to) }, &[]).unwrap();
+    let (at, w) = find(&text);
+    assert!((w.rect.x0 - to.x0).abs() < 1. && w.rect.x1 <= to.x1 + 1. && (w.size - 15.).abs() < 0.1 && w.color == [1., 0., 0.], "{w:?} {to:?}");
+    assert!(ink(&c, 0, w.rect, Some([255, 0, 0])) > 300);
+    c.edit(&Edit::Reword { page: 0, at, was: text, text: String::new(), set: Type::default(), to: None }, &[]).unwrap();
+    assert_eq!(ink(&c, 0, w.rect, None), 0, "gone");
+
+    c.edit(&Edit::PutImage { page: 0, rect: r(100., 400., 180., 440.) }, png.get_ref()).unwrap();
+    let pic = |i: usize| c.contents(0).unwrap().images[i].clone();
+    let i = c.contents(0).unwrap().images.len() - 1;
+    assert!(near(&pic(i).rect, &r(100., 400., 180., 440.), 0.1) && pic(i).pixels == Some((40, 20)));
+    let alter = |change: Alter| { c.edit(&Edit::Image { page: 0, at: i, change }, png.get_ref()).unwrap_or_else(|e| panic!("{change:?}: {e}")); };
+    alter(Alter::Place(r(200., 400., 240., 480.)));
+    assert!(near(&pic(i).rect, &r(200., 400., 240., 480.), 0.1));
+    alter(Alter::Opacity(0.5));
+    assert!((pic(i).opacity - 0.5).abs() < 0.01 && ink(&c, 0, r(202., 402., 238., 478.), Some([255, 127, 127])) > 2000);
+    alter(Alter::Turn(1));
+    assert!(near(&pic(i).rect, &r(180., 420., 260., 460.), 0.1), "{:?}", pic(i).rect);
+    // Another in its place: its own shape, in the middle.
+    alter(Alter::Replace);
+    assert!(pic(i).pixels == Some((40, 20)) && near(&pic(i).rect, &r(210., 420., 230., 460.), 0.1), "{:?}", pic(i).rect);
+    alter(Alter::Crop(r(212., 430., 222., 450.)));
+    assert!(pic(i).cropped && near(&pic(i).rect, &r(212., 430., 222., 450.), 0.6), "{:?}", pic(i).rect);
+    alter(Alter::Uncrop);
+    for a in [Alter::FlipAcross, Alter::FlipDown, Alter::Delete] { alter(a) }
+    assert_eq!(c.contents(0).unwrap().images.len(), i);
+    while c.step(true).unwrap().is_some() {}
+    assert_eq!(saved(&c), original, "undone, the file is as it was");
+}
+
+/// Every paragraph of a page drawn again as it is, a glyph at a time: the picture must not change.
+/// Then words put into the longest ones, before and after side by side in FDL_OUT.
+#[test]
+#[ignore]
+fn reworded_real() {
+    let (dir, out) = (std::env::var("FDL_PDF_REAL").unwrap(), std::env::var("FDL_OUT").unwrap());
+    let only = std::env::var("FDL_ONLY").unwrap_or_default();
+    let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "pdf") && p.to_string_lossy().contains(&only)).collect();
+    files.sort();
+    for f in files {
+        let name = f.file_stem().unwrap().to_string_lossy().into_owned();
+        let Ok(c) = open_with(std::fs::read(&f).unwrap(), None) else { continue };
+        let n = c.pages().len();
+        let pages: Vec<usize> = std::env::var("FDL_PAGE").ok().map(|p| vec![p.parse().unwrap()]).unwrap_or_else(|| { let mut v = vec![0, n / 3, n / 2, n * 2 / 3]; v.dedup(); v });
+        for p in pages {
+            let t = std::time::Instant::now();
+            let all = match c.contents(p) { Ok(a) => a, Err(e) => { println!("{name} p{p}: {e}"); continue } };
+            let read = t.elapsed().as_millis();
+            let before = c.render(&RenderRequest::page(p, 1.5), None).unwrap();
+            let (mut worst, mut refused, mut steps) = (0usize, vec![], 0);
+            for (i, w) in all.words.iter().enumerate() {
+                match c.edit(&Edit::Reword { page: p, at: i, was: w.text.clone(), text: w.text.clone(), set: Type { color: Some(w.color), ..Type::default() }, to: None }, &[]) { Ok(_) => steps += 1, Err(e) => refused.push(format!("{e} «{}»", w.text.chars().take(20).collect::<String>())) }
+            }
+            let after = c.render(&RenderRequest::page(p, 1.5), None).unwrap();
+            let diff = before.rgba.chunks(4).zip(after.rgba.chunks(4)).filter(|(a, b)| { let l = |p: &[u8]| p[..3].iter().map(|v| *v as i32).sum::<i32>(); (l(a) - l(b)).abs() > 380 }).count();
+            worst = worst.max(diff);
+            for _ in 0..steps { c.step(true).unwrap(); }
+            println!("{name} p{p}: {} paragraphs, {} pictures, read {read} ms; drawn again: {worst} pixels differ; {refused:?}", all.words.len(), all.images.len());
+            if std::env::var("FDL_LIST").is_ok() { for w in &all.words { println!("  {:?} {:.1} {:?} {} room {:.0} «{}»", w.rect, w.size, w.align, w.family, w.room, w.text) } }
+            // Words put in the middle of the three longest.
+            let mut long: Vec<_> = all.words.iter().filter(|w| w.text.chars().count() > 12).collect();
+            long.sort_by_key(|w| std::cmp::Reverse(w.text.chars().count()));
+            let mut undo = 0;
+            for w in long.into_iter().take(3) {
+                let chars: Vec<char> = w.text.chars().collect();
+                let han = chars.iter().filter(|c| **c as u32 > 0x2E80).count() * 2 > chars.len();
+                let at = (chars.len() / 3..chars.len()).find(|i| han || chars[*i] == ' ').unwrap_or(chars.len());
+                let text: String = chars[..at].iter().collect::<String>() + if han { "，这里插入了一句新的话，看看换行" } else { " with several NEW quick words put in" } + &chars[at..].iter().collect::<String>();
+                let t = std::time::Instant::now();
+                match c.edit(&Edit::Reword { page: p, at: usize::MAX, was: w.text.clone(), text: text.clone(), set: Type::default(), to: None }, &[]) {
+                    Ok(_) => { undo += 1; let back = c.contents(p).unwrap(); println!("  put in, {} ms; read back {}", t.elapsed().as_millis(), back.words.iter().any(|b| b.text == text)); if std::env::var("FDL_LIST").is_ok() && !back.words.iter().any(|b| b.text == text) { println!("  WANT {text}"); for b in back.words.iter().filter(|b| w.rect.y0 < b.rect.y1 + 20. && w.rect.x0 < b.rect.x1 && w.rect.x1 > b.rect.x0 && b.rect.y0 < w.rect.y1 + 20.) { println!("  GOT  {}", b.text) } } }
+                    Err(e) => println!("  not put in: {e}"),
+                }
+            }
+            let new = c.render(&RenderRequest::page(p, 1.5), None).unwrap();
+            for _ in 0..undo { c.step(true).unwrap(); }
+            let pic = |b: Bitmap| image::RgbaImage::from_raw(b.width, b.height, b.rgba).unwrap();
+            let (a, b) = (pic(before), pic(new));
+            let mut both = image::RgbaImage::new(a.width() * 2 + 10, a.height());
+            image::imageops::replace(&mut both, &a, 0, 0);
+            image::imageops::replace(&mut both, &b, a.width() as i64 + 10, 0);
+            both.save(format!("{out}/{name}-{p}.png")).unwrap();
+        }
+    }
+}
+
+#[test]
 #[ignore]
 fn real() {
     let Ok(dir) = std::env::var("FDL_PDF_REAL") else { return };

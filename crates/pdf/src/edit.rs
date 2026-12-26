@@ -10,6 +10,8 @@
 //! Every place and size here is in view space, as everywhere in this crate (see the crate docs).
 
 use crate::geometry::Geometry;
+pub use crate::rewrite::{Paragraph, Type};
+pub use crate::sheet::Align;
 use crate::{Error, Rect};
 use kurbo::{Affine, Point};
 use pdfcraft_annot as an;
@@ -167,9 +169,42 @@ pub enum Edit {
     /// Fields where a page has blanks, boxes and rules for them (its words come with the call, `words`).
     FindFields(Pages),
 
+    /// A paragraph of the page's own, `at` its place among `Contents::words` and `was` its text:
+    /// put into other words, another look, or another place (`to`: its corner and its width).
+    Reword { page: usize, at: usize, was: String, text: String, set: Type, to: Option<Rect> },
+    /// New words in the page itself, not an annotation on it.
+    Write { page: usize, rect: Rect, text: String, set: Type },
+    /// A picture of the page's own, by its place among `Contents::images`.
+    Image { page: usize, at: usize, change: Alter },
+    /// A picture in the page itself (its bytes come with the call).
+    PutImage { page: usize, rect: Rect },
+
     /// Asked for on opening from now on; `None` takes the password off.
     SetPassword(Option<String>),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Alter {
+    /// Moved and stretched to this box.
+    Place(Rect),
+    /// Quarter turns clockwise.
+    Turn(i32), FlipAcross, FlipDown,
+    Opacity(f32),
+    /// Another in its place, as large as fits there (its bytes come with the call).
+    Replace,
+    /// Only this part of it shown; `Uncrop` shows it whole again.
+    Crop(Rect), Uncrop,
+    Front, Back, Delete,
+}
+
+/// What a page itself holds that can be changed, front to back last to first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Contents { pub words: Vec<Paragraph>, pub images: Vec<Image> }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Image { /// Its place among the page's, for `Edit::Image`.
+    pub at: usize, pub rect: Rect, pub opacity: f32, /// Its own size, in pixels; none for a drawing.
+    pub pixels: Option<(u32, u32)>, pub cropped: bool }
 
 /// An annotation, with what can be changed about it. Links and form fields are left out.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -360,7 +395,7 @@ impl Session {
             Edit::Fill { .. } | Edit::ClearForm => p.fill_forms() || p.annotate(),
             Edit::Rotate { .. } | Edit::DeletePages(_) | Edit::MovePages { .. } | Edit::DuplicatePages(_) | Edit::InsertBlank { .. } | Edit::InsertFile { .. } | Edit::AddBookmark { .. } | Edit::RenameBookmark { .. } | Edit::DeleteBookmark(_) => p.assemble() || p.modify(),
             Edit::SetPassword(_) => p.owner,
-            Edit::CropPages { .. } | Edit::ResizePages { .. } | Edit::Header { .. } | Edit::Watermark { .. } | Edit::Background { .. } | Edit::RemovePrint { .. } | Edit::SetInfo(_) | Edit::AddField { .. } | Edit::DeleteField { .. } | Edit::SetField { .. } | Edit::FindFields(_) => p.modify(),
+            Edit::CropPages { .. } | Edit::ResizePages { .. } | Edit::Header { .. } | Edit::Watermark { .. } | Edit::Background { .. } | Edit::RemovePrint { .. } | Edit::SetInfo(_) | Edit::AddField { .. } | Edit::DeleteField { .. } | Edit::SetField { .. } | Edit::FindFields(_) | Edit::Reword { .. } | Edit::Write { .. } | Edit::Image { .. } | Edit::PutImage { .. } => p.modify(),
         };
         if ok { Ok(()) } else { Err(Error::Forbidden) }
     }
@@ -594,6 +629,48 @@ impl Session {
                 Touched::Pages(touched)
             }
 
+            Edit::Reword { page, at, was, text, set, to } => {
+                let p = on(*page)?;
+                let pictures: Vec<Rect> = ed::page_images(doc, *page).unwrap_or_default().iter().filter(|i| !i.is_form).map(|i| p.seen(i.rect.map(|v| v as f32))).collect();
+                crate::rewrite::reword(doc, *page, p.g, *at, was, text, set, *to, &pictures)?;
+                Touched::one(*page)
+            }
+            Edit::Write { page, rect, text, set } => { crate::rewrite::write(doc, *page, on(*page)?.g, *rect, text, set)?; Touched::one(*page) }
+            Edit::PutImage { page, rect } => { let (image, ..) = crate::picture::embed(doc, &with)?; crate::rewrite::picture(doc, *page, on(*page)?.g, *rect, image)?; Touched::one(*page) }
+            Edit::Image { page, at, change } => {
+                let p = on(*page)?;
+                let i = ed::page_images(doc, *page).map_err(no)?.into_iter().nth(*at).ok_or(Error::Nothing)?;
+                let frame = i.frame_rect().unwrap_or(i.rect);
+                let side = p.g.rotation % 180 == 90;
+                use ed::ImageChange as C;
+                let c = match change {
+                    Alter::Place(r) => C::Transform(ed::rect_to_rect(frame, p.rect(r))),
+                    Alter::Turn(n) => C::Transform(ed::turn_about_centre(frame, *n, false, false)),
+                    Alter::FlipAcross => C::Transform(ed::turn_about_centre(frame, 0, !side, side)),
+                    Alter::FlipDown => C::Transform(ed::turn_about_centre(frame, 0, side, !side)),
+                    Alter::Opacity(v) => C::Opacity(v.clamp(0., 1.) as f64),
+                    Alter::Crop(r) => C::Crop(p.rect(r)),
+                    Alter::Uncrop => C::RemoveCrop,
+                    Alter::Front => C::Arrange(ed::ArrangeOrder::BringToFront),
+                    Alter::Back => C::Arrange(ed::ArrangeOrder::SendToBack),
+                    Alter::Delete => C::Delete,
+                    Alter::Replace => {
+                        let (new, w, h) = crate::picture::embed(doc, &with)?;
+                        ed::change_image(doc, *page, *at, &C::Replace(new)).map_err(no)?;
+                        // As large as fits in the old one's frame, its own shape kept, about the same middle.
+                        let m = Affine::new(i.matrix);
+                        let c = m.as_coeffs();
+                        let (fw, fh) = (c[0].hypot(c[1]), c[2].hypot(c[3]));
+                        let k = (fw / w as f64).min(fh / h as f64);
+                        let fit = Affine::translate((0.5, 0.5)) * Affine::scale_non_uniform(k * w as f64 / fw.max(1e-6), k * h as f64 / fh.max(1e-6)) * Affine::translate((-0.5, -0.5));
+                        if m.determinant().abs() < 1e-9 { return Ok(Touched::one(*page)) }
+                        C::Transform((m * fit * m.inverse()).as_coeffs())
+                    }
+                };
+                ed::change_image(doc, *page, *at, &c).map_err(no)?;
+                Touched::one(*page)
+            }
+
             Edit::SetPassword(p) => {
                 match p {
                     Some(p) if !p.is_empty() => {
@@ -633,6 +710,24 @@ impl Session {
         }).collect();
         all.sort_by_key(|m| (m.page, m.index));
         all
+    }
+
+    pub fn contents(&self, page: usize, geometry: &[Geometry]) -> Result<Contents, Error> {
+        caught(|| {
+            let p = Place::on(geometry, page)?;
+            let words = crate::rewrite::words(&self.doc, page, p.g)?;
+            let all = ed::page_images(&self.doc, page).unwrap_or_default();
+            let clear = ed::image_opacities(&self.doc, page).unwrap_or_default();
+            let whole = (p.g.size.0 * p.g.size.1) as f32;
+            let images = all.iter().enumerate().filter_map(|(at, i)| {
+                let r = p.seen(i.frame_rect().unwrap_or(i.rect).map(|v| v as f32));
+                let area = (r.x1 - r.x0) * (r.y1 - r.y0);
+                // A form that is the page, or that holds words, is its frame and not a picture on it.
+                if i.is_form && (area > whole * 0.8 || words.iter().any(|w| r.x0 <= w.rect.x0 + 2. && r.x1 >= w.rect.x1 - 2. && r.y0 <= w.rect.y0 + 2. && r.y1 >= w.rect.y1 - 2.)) { return None }
+                (area > 4. && r.x1 > 0. && r.y1 > 0. && (r.x0 as f64) < p.g.size.0 && (r.y0 as f64) < p.g.size.1).then(|| Image { at, rect: r, opacity: clear.get(at).copied().unwrap_or(1.) as f32, pixels: (!i.is_form).then_some((i.width, i.height)), cropped: i.has_editor_crop() })
+            }).collect();
+            Ok(Contents { words, images })
+        })
     }
 
     pub fn about(&self) -> About {

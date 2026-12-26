@@ -6691,21 +6691,26 @@ dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
  "fearless_simd 1.4.0",
+ "fontdb 0.24.0",
  "getrandom 0.3.4",
  "hayro-interpret",
  "image",
  "kurbo",
  "miniz_oxide 0.8.9",
  "pdfcraft-annot",
+ "pdfcraft-content",
  "pdfcraft-cos",
  "pdfcraft-edit",
  "pdfcraft-fonts",
  "pdfcraft-forms",
+ "pdfcraft-model",
  "pdfcraft-organize",
  "pic-scale",
  "rustc-hash 2.1.3",
  "serde",
  "serde_json",
+ "skrifa 0.44.0",
+ "subsetter",
  "vello_cpu 0.4.0",
  "web-time",
 ]
@@ -7927,6 +7932,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dcf32d66269b5fbb8558334e8d22b657b2f7af0dd2ef56c231541099a862e464"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "subsetter"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6"
+dependencies = [
+ "rustc-hash 2.1.3",
 ]
 
 [[package]]

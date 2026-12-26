@@ -44,6 +44,12 @@ pdfcraft-edit = { path = "../../vendor/pdfcraft/edit" }
 pdfcraft-fonts = { path = "../../vendor/pdfcraft/fonts" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 getrandom = "0.3"
+# Words changed on a page: the system's faces, found by name, and only the glyphs used put in the file.
+fontdb = "0.24"
+subsetter = { version = "0.2.6", default-features = false }
+skrifa = "0.44"
+pdfcraft-content = { path = "../../vendor/pdfcraft/content" }
+pdfcraft-model = { path = "../../vendor/pdfcraft/model" }
 
 [lints]
 workspace = true
