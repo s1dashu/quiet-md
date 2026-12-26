@@ -168,10 +168,10 @@ impl PdfView {
         let quote = m.map_or_else(|| tr("便签", "Note").to_string(), |m| self.marked_words(m));
         let group = SharedString::from(format!("pdf-note-{}-{}", id.0, id.1));
         let tint = m.and_then(|m| m.color).map_or_else(color::border, tools::hsla);
-        let head = div().h(px(TOOL_H)).flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(color::muted_foreground())
-            // in the mark's own colour: which one it is about
-            .child(div().flex_none().w(px(3.)).h(px(12.)).rounded(px(1.5)).bg(tint))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::editor_ui::ui_text(quote)));
+        // the document's quote line (`Editor::quote_line`), its bar in the mark's own colour: which one it is about
+        let head = div().h(px(TOOL_H)).flex().items_center().child(div().flex_1().flex().items_center().gap(px(6.)).min_w_0().h(px(18.)).text_size(px(12.)).text_color(color::muted_foreground())
+            .child(div().flex_none().w(px(2.)).h(px(12.)).rounded(px(1.)).bg(tint))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::editor_ui::ui_text(quote))));
         let mut c = card(SharedString::from(format!("{group}-card")), active).child(head);
         if let (Some(m), Some(all)) = (m, &self.edit.marks) {
             let again = mine.is_some_and(|c| c.again);
@@ -180,13 +180,18 @@ impl PdfView {
             if answers.len() > 2 && !active {
                 let n = answers.len();
                 answers.clear();
-                c = c.child(div().text_size(px(12.)).text_color(color::muted_foreground()).child(crate::localized_count!(n, "展开 {n} 条回复", "Show {n} reply", "Show {n} replies")));
+                c = c.child(div().pl(px(36.)).text_size(px(12.)).text_color(color::muted_foreground()).child(crate::localized_count!(n, "展开 {n} 条回复", "Show {n} reply", "Show {n} replies")));
             }
             for r in answers { c = c.child(self.said(r, false, cx)) }
         }
         if let Some(Card { field, again, .. }) = mine {
             let focused = field.read(cx).focus_handle(cx).is_focused(window);
             let empty = field.read(cx).text.trim().is_empty();
+            // the first thing said: whose it will be, as the document's
+            if !*again && !m.is_some_and(|m| self.edit.marks.as_ref().is_some_and(|all| speaks(all, m))) {
+                let who = crate::editor::comments::author();
+                c = c.child(div().flex().items_center().gap(px(8.)).child(Avatar::new(&who).tinted(&who).picture(crate::profile::picture_of(&who)).sized(28.)).child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(who)));
+            }
             c = c.child(input_box("pdf-note-box", field, focused, cx))
                 .when(!empty, |c| c.child(send_row("pdf-note", cx.listener(|v, _, window, cx| { v.edit.card = None; window.focus(&v.focus, cx); cx.notify() }), cx.listener(|v, _, window, cx| v.send_card(window, cx)), if *again { text("保存") } else { text("发送") })));
         }

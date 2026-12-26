@@ -103,9 +103,10 @@ fn an_annotation_is_changed_moved_answered_and_taken_away() {
     assert!(near(&c.marks().unwrap()[0].rect, &r(150., 340., 250., 400.), 8.), "{:?}", c.marks().unwrap()[0].rect);
     c.edit(&Edit::Resize { at, rect: r(300., 300., 350., 330.) }, &[]).unwrap();
     assert!(near(&c.marks().unwrap()[0].rect, &r(300., 300., 350., 330.), 8.));
-    c.edit(&Edit::SetText { at, text: "为什么？".into() }, &[]).unwrap();
-    c.edit(&Edit::Reply { at, text: "因为".into() }, &[]).unwrap();
+    c.edit(&Edit::SetText { at, text: "为什么？".into() }, "小明".as_bytes()).unwrap();
+    c.edit(&Edit::Reply { at, text: "因为".into() }, "Ann".as_bytes()).unwrap();
     let m = open(saved(&c)).marks().unwrap();
+    assert_eq!((m[0].author.as_deref(), m[1].author.as_deref()), (Some("小明"), Some("Ann")));
     assert_eq!((m[0].text.as_deref(), m[1].text.as_deref(), m[1].reply_to), (Some("为什么？"), Some("因为"), Some(at)));
     c.edit(&Edit::Remove(vec![at]), &[]).unwrap();
     assert!(c.marks().unwrap().is_empty(), "its answers go with it");

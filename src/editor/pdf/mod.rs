@@ -757,7 +757,7 @@ impl PdfView {
                 }
                 if let Some(r) = self.sel.and_then(|s| s.on(n, t.text.len())) { mark(r, Theme::selection()) }
             }
-            Some(Painted { sheet: (s.x, s.y, s.w, s.h), k: s.k, pictures, marks, over: self.overlay(n), frame: self.content_frame(n).or_else(|| self.field_frame(n)).or_else(|| self.picked_frame(n)), fields: if self.black.on { self.black_boxes(n) } else if self.content.on { self.content_boxes(n) } else { self.field_boxes(n) } })
+            Some(Painted { sheet: (s.x, s.y, s.w, s.h), k: s.k, pictures, marks, over: self.overlay(n), frame: self.content_frame(n).or_else(|| self.field_frame(n)).or_else(|| self.picked_frame(n)), fields: if self.black.on { self.black_boxes(n) } else if self.content.on { self.content_boxes(n) } else { let mut f = self.field_boxes(n); f.extend(self.picked_words(n)); f } })
         }).collect()
     }
 }

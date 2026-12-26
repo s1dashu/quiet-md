@@ -507,10 +507,21 @@ impl PdfView {
         out
     }
 
+    /// The words on page `n` whose mark is picked: the mark's own colour, a little deeper.
+    pub(super) fn picked_words(&self, n: usize) -> Vec<(Rect, Option<Hsla>, Option<Hsla>)> {
+        let Some(m) = self.edit.picked.filter(|at| at.0 == n).and_then(|at| self.mark(at)).filter(|m| edit::is_markup(m)) else { return vec![] };
+        let c = m.color.unwrap_or(INKS[3]);
+        // squared, so the bright part of it stays and the rest gives way: deeper, not dirtier
+        let (c, by) = if m.kind == "Highlight" { (c.map(|v| v * v * 0.9), 0.24) } else { (c, 0.12) };
+        m.quads.iter().map(|q| (*q, Some(hsla(c).opacity(by)), None)).collect()
+    }
+
     /// The box around what is picked on page `n`, and its handles.
     pub(super) fn picked_frame(&self, n: usize) -> Option<Frame> {
         let at = self.edit.picked.filter(|at| at.0 == n && self.edit.words.is_none())?;
         let m = self.mark(at)?;
+        // words marked have no frame: their mark is a little deeper (`picked_words`)
+        if edit::is_markup(m) { return None }
         let mut f = Frame { boxes: vec![m.rect], dots: vec![] };
         match &self.edit.act {
             Some(Act::Move { by, .. }) => { let r = &mut f.boxes[0]; r.x0 += by.0; r.x1 += by.0; r.y0 += by.1; r.y1 += by.1; return Some(f) }
@@ -518,8 +529,7 @@ impl PdfView {
             Some(Act::End { points, .. }) => return Some(Frame { boxes: vec![], dots: points.clone() }),
             _ => {}
         }
-        if edit::is_markup(m) { f.boxes = m.quads.clone() }
-        else if edit::is_line(m) { f = Frame { boxes: vec![], dots: if m.locked { vec![] } else { m.points.clone() } } }
+        if edit::is_line(m) { f = Frame { boxes: vec![], dots: if m.locked { vec![] } else { m.points.clone() } } }
         else if edit::sizes(m) { f.dots = edit::handles(&m.rect).map(|h| h.1).to_vec() }
         Some(f)
     }

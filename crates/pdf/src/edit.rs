@@ -122,6 +122,7 @@ pub struct About { /// Title, Author, Subject, Keywords, Creator, Producer, Crea
     #[serde(default)] pub locked: bool }
 
 /// One change. `at` for an annotation is its page and its place among that page's (`Mark::index`).
+/// The bytes that go with a comment (`Add` of a note, `SetText`, `Reply`) are the name of whose it is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Edit {
     Add { page: usize, shape: Shape, look: Look, text: String },
@@ -328,6 +329,8 @@ impl<'a> Place<'a> {
 }
 
 fn rgb(c: Color) -> an::Rgb { c.map(|v| v.clamp(0., 1.) as _) }
+/// Whose a comment is.
+fn named(with: &[u8]) -> String { String::from_utf8_lossy(with).chars().filter(|c| !c.is_control()).take(200).collect::<String>().trim().to_string() }
 fn finite(shape: &Shape) -> bool {
     let r = |r: &Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
     let p = |p: &Pt| p.0.is_finite() && p.1.is_finite();
@@ -453,6 +456,7 @@ impl Session {
                 if !finite(shape) { return Err(Error::Refused("nothing to add".into())) }
                 let p = on(*page)?;
                 let mut style = an::Style { color: rgb(look.color), opacity: look.opacity.clamp(0., 1.) as f64, width: look.width.clamp(0., 200.) as f64, fill: look.fill.map(rgb), ..Default::default() };
+                let by = if matches!(shape, Shape::Note(_)) { named(&with) } else { String::new() };
                 let shape = match shape {
                     Shape::Markup { kind, rects } => an::Shape::TextMarkup {
                         kind: match kind { Markup::Highlight => an::Markup::Highlight, Markup::Underline => an::Markup::Underline, Markup::StrikeOut => an::Markup::StrikeOut, Markup::Squiggly => an::Markup::Squiggly },
@@ -495,11 +499,11 @@ impl Session {
                 };
                 let turned = p.g.rotation;
                 let upright = matches!(shape, an::Shape::CustomStamp { .. } | an::Shape::Note { .. } | an::Shape::Attachment { .. });
-                let i = an::add_annotation(doc, &an::NewAnnotation { page: *page, shape, style, contents: text.clone(), author: String::new() }, &meta).map_err(no)?;
+                let i = an::add_annotation(doc, &an::NewAnnotation { page: *page, shape, style, contents: text.clone(), author: by }, &meta).map_err(no)?;
                 if upright && turned != 0 { an::orient_image_stamp(doc, *page, i, turned as i64).map_err(no)? }
                 Touched::one(*page)
             }
-            Edit::SetText { at, text } => { an::set_contents(doc, at.0, at.1, text, &meta).map_err(no)?; fit(doc, *at, &on(at.0)?, true, &meta)?; Touched::one(at.0) }
+            Edit::SetText { at, text } => { an::set_contents(doc, at.0, at.1, text, &meta).map_err(no)?; let by = named(&with); if !by.is_empty() { an::set_info(doc, at.0, at.1, Some(&by), None, None, &meta).map_err(no)? } fit(doc, *at, &on(at.0)?, true, &meta)?; Touched::one(at.0) }
             Edit::Restyle { at, color, opacity, width, fill, size } => {
                 if color.is_some() || opacity.is_some() || width.is_some() {
                     an::set_style(doc, at.0, at.1, an::StyleChange::new(color.map(rgb), opacity.map(|v| v.clamp(0., 1.) as f64), width.map(|v| v.clamp(0., 200.) as f64), None), &meta).map_err(no)?;
@@ -536,7 +540,7 @@ impl Session {
                 }
                 Touched::Pages(all.iter().map(|a| a.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect())
             }
-            Edit::Reply { at, text } => { an::add_reply(doc, at.0, at.1, text, "", &meta).map_err(no)?; Touched::one(at.0) }
+            Edit::Reply { at, text } => { an::add_reply(doc, at.0, at.1, text, &named(&with), &meta).map_err(no)?; Touched::one(at.0) }
             Edit::Erase { at, path, radius } => {
                 let p = on(at.0)?;
                 an::erase_ink(doc, at.0, at.1, &path.iter().map(|q| p.pt(*q)).collect::<Vec<_>>(), radius.clamp(0.5, 100.) as f64, &meta).map_err(no)?;

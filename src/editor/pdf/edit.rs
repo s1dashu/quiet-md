@@ -969,12 +969,14 @@ impl PdfView {
         let text = c.field.read(cx).text.trim().to_string();
         if text.is_empty() { return }
         let (of, again) = (c.of, std::mem::take(&mut c.again));
+        // whose it is, as a document's comment has it
+        let me = || crate::editor::comments::author().into_bytes();
         c.field.update(cx, |f, cx| f.set_text("", cx));
         match of {
-            Of::New(page, p) => { let seen = self.put_seen(page, p); self.ask(Edit::Add { page, shape: Shape::Note(p), look: Look { color: INKS[3], ..Look::default() }, text }, vec![], Some((page, seen.unwrap_or(Seen::New(Shape::Note(p), Look { color: INKS[3], ..Look::default() })))), true, cx) }
+            Of::New(page, p) => { let seen = self.put_seen(page, p); self.ask(Edit::Add { page, shape: Shape::Note(p), look: Look { color: INKS[3], ..Look::default() }, text }, me(), Some((page, seen.unwrap_or(Seen::New(Shape::Note(p), Look { color: INKS[3], ..Look::default() })))), true, cx) }
             Of::Mark(at) => {
                 let bare = self.mark(at).is_none_or(|m| m.text.is_none());
-                self.ask(if bare || again { Edit::SetText { at, text } } else { Edit::Reply { at, text } }, vec![], None, false, cx)
+                self.ask(if bare || again { Edit::SetText { at, text } } else { Edit::Reply { at, text } }, if bare || !again { me() } else { vec![] }, None, false, cx)
             }
         }
     }
