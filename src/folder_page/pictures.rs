@@ -1,6 +1,6 @@
 //! What a folder's page holds of its 瀑布流: the pictures behind a
 //! folder, read in the background, the view a folder shows in, the cards in the page's order.
-use crate::masonry::{AUTO, Card, Cards, Kind, PageView, Pic, Scan, is_subfolder, scan};
+use crate::masonry::{Card, Cards, Kind, PageView, Pic, Scan, scan};
 use super::{FolderPage, PageSort, SortDir};
 use crate::shared_store::SharedStore;
 use crate::store::Entry;
@@ -9,17 +9,17 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use web_time::Instant;
 
-/// How many of the files in `dir` are pictures by their names: at least as many as `scan` finds there
-/// (it leaves out those a document uses). `None` past 4,096 entries, or when it can't be read.
-fn picture_names(dir: &std::path::Path) -> Option<usize> {
-    let mut n = 0;
+/// The pictures in `dir` by their names, in order, less `used`: what `scan` finds there, without their sizes.
+/// `None` past 4,096 entries, or when it can't be read.
+fn picture_names(dir: &std::path::Path, used: &std::collections::HashSet<PathBuf>) -> Option<Vec<std::sync::Arc<std::path::Path>>> {
+    let mut out = vec![];
     for (i, e) in std::fs::read_dir(dir).ok()?.flatten().enumerate() {
         if i >= 4096 { return None }
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if !name.starts_with('.') && crate::masonry::scan::is_picture(&name) { n += 1 }
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.starts_with('.') && crate::masonry::scan::is_picture(&name) && !used.contains(&e.path()) { out.push((name, e.path())); }
     }
-    Some(n)
+    out.sort_by(|a, b| scan::natural(&a.0, &b.0));
+    Some(out.into_iter().map(|(_, p)| p.into()).collect())
 }
 
 impl FolderPage {
@@ -28,32 +28,47 @@ impl FolderPage {
         match crate::shared_store::top_of_row(folder) { Some(k) => store.top_path(k), None => store.folder_dir(Some(folder)) }
     }
 
+    /// The pictures documents show, which are theirs and not `dir`'s.
+    fn pictures_used(&self, dir: &std::path::Path, store: &SharedStore, cx: &mut Context<Self>) -> std::sync::Arc<std::collections::HashSet<PathBuf>> {
+        // Sibling cards in one render share the same set of referenced pictures.
+        // Include every enclosing library, even when top-level folders overlap.
+        let roots: Vec<_> = store.top_dirs().into_iter().filter(|root| dir.starts_with(root)).collect();
+        let mut refs = self.picture_refs.borrow_mut();
+        if refs.is_empty() {
+            let refs = self.picture_refs.clone();
+            cx.defer(move |_| refs.borrow_mut().clear());
+        }
+        refs.entry(roots).or_insert_with(|| std::sync::Arc::new(store.pictures_used_under(dir))).clone()
+    }
+
+    /// The pictures lying in folder `folder` itself, no document's: the first `n` and how many. The
+    /// names alone until they are read, so a page's first frame has its card.
+    pub(crate) fn loose_pictures(&self, folder: &str, n: usize, store: &SharedStore, cx: &mut Context<Self>) -> (Vec<std::sync::Arc<std::path::Path>>, usize) {
+        let Some(dir) = Self::picture_dir(store, folder) else { return (vec![], 0) };
+        if let Some(pics) = self.pictures(&dir, false, store, cx) { return (pics.iter().take(n).map(|p| p.path.clone()).collect(), pics.len()) }
+        let used = self.pictures_used(&dir, store, cx);
+        let mut names = picture_names(&dir, &used).unwrap_or_default();
+        let all = names.len();
+        names.truncate(n);
+        (names, all)
+    }
+
     /// The pictures in `dir` (`deep`: and under it), sorted by name: read in the background the
     /// first time and again when the folder changes; `None` until the first read is in.
     pub(crate) fn pictures(&self, dir: &std::path::Path, deep: bool, store: &SharedStore, cx: &mut Context<Self>) -> Option<Rc<Vec<Pic>>> {
         let key = (dir.to_path_buf(), deep);
         let mut scans = self.masonry.scans.borrow_mut();
         let now = Instant::now();
-        let s = scans.entry(key.clone()).or_insert_with(|| Scan { pics: None, stamp: None, reading: false, checked: now }); // the first read is due on `pics` (an Instant before the page opened panics on the web)
+        let s = scans.entry(key.clone()).or_insert_with(|| Scan { pics: None, stamp: None, reading: false, checked: now, stale: false }); // the first read is due on `pics` (an Instant before the page opened panics on the web)
         // asked of the disk at most every 2 s (every 15 s for a whole tree, whose folders' times aren't watched)
-        let due = s.checked.elapsed() >= std::time::Duration::from_secs(if deep { 15 } else { 2 });
+        let due = s.stale || s.checked.elapsed() >= std::time::Duration::from_secs(if deep { 15 } else { 2 });
         if !s.reading && (s.pics.is_none() || due) {
             s.checked = now;
             let stamp = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
-            if s.pics.is_none() || stamp != s.stamp || deep {
+            if s.pics.is_none() || stamp != s.stamp || deep || std::mem::take(&mut s.stale) {
                 s.reading = true;
                 let dir = key.0.clone();
-                // a document's pictures are its own, not the folder's
-                // Sibling cards in one render share the same set of referenced pictures.
-                // Include every enclosing library, even when top-level folders overlap.
-                let roots: Vec<_> = store.top_dirs().into_iter().filter(|root| dir.starts_with(root)).collect();
-                let mut refs = self.picture_refs.borrow_mut();
-                if refs.is_empty() {
-                    let refs = self.picture_refs.clone();
-                    cx.defer(move |_| refs.borrow_mut().clear());
-                }
-                let used = refs.entry(roots).or_insert_with(|| std::sync::Arc::new(store.pictures_used_under(&dir))).clone();
-                drop(refs);
+                let used = self.pictures_used(&dir, store, cx);
                 let read = cx.background_executor().spawn(async move {
                     let _s = crate::devtools::span("masonry-scan");
                     let mut pics = scan::scan(&dir, deep);
@@ -81,20 +96,13 @@ impl FolderPage {
         s.pics.clone()
     }
 
-    /// How folder page `folder` shows what it lists: as last picked there, else 瀑布流 for a
-    /// folder of pictures (`AUTO`), else the 宫格 or 列表 picked last anywhere. `None` while
-    /// that depends on a listing still being read.
+    /// How folder page `folder`, not a 图库, shows what it lists: as last picked there, else the 宫格 or
+    /// 列表 picked last anywhere. A top-level folder of pictures alone (no row of its own to mark a 图库)
+    /// shows them; `None` while they are read.
     pub(crate) fn page_view(&self, folder: &str, entries: &[Entry], store: &SharedStore, cx: &mut Context<Self>) -> Option<PageView> {
-        let fallback = if self.grid { PageView::Grid } else { PageView::List };
-        if let Some(v) = self.masonry.look(folder).view.as_deref().and_then(PageView::of) { return Some(v) }
-        let Some((least, share)) = AUTO else { return Some(fallback) };
-        let Some(dir) = Self::picture_dir(store, folder) else { return Some(fallback) };
-        let docs = entries.iter().filter(|e| !is_subfolder(e)).count();
-        let masonry = |pics: usize| pics >= least && pics as f32 >= share * (pics + docs) as f32;
-        // Until the pictures are read (their sizes, in the background): the file names alone, when even
-        // all of them couldn't make one, settle it now, and the page's first frame has its cards.
-        let Some(pics) = self.pictures(&dir, false, store, cx) else { return picture_names(&dir).is_some_and(|n| !masonry(n)).then_some(fallback) };
-        Some(if masonry(pics.len()) { PageView::Masonry } else { fallback })
+        if let Some(v) = self.masonry.look(folder).view.as_deref().and_then(PageView::of).filter(|v| *v != PageView::Masonry) { return Some(v) }
+        if entries.is_empty() && crate::shared_store::top_of_row(folder).is_some() && self.loose_pictures(folder, 0, store, cx).1 > 0 { return Some(PageView::Masonry) }
+        Some(if self.grid { PageView::Grid } else { PageView::List })
     }
 
     /// A phone's page as a list: the open folder's one view (the wide layout's too) as near as a
@@ -118,13 +126,12 @@ impl FolderPage {
         false
     }
 
-    /// The folder page's cards, as they are now: the pages of `entries` that aren't folders and
-    /// the pictures, in the page's order.
-    pub(crate) fn masonry_cards(&self, entries: &Rc<Vec<Entry>>, pics: &Rc<Vec<Pic>>) -> Rc<Cards> {
+    /// The page's cards, as they are now: the pictures in the page's order.
+    pub(crate) fn masonry_cards(&self, pics: &Rc<Vec<Pic>>) -> Rc<Cards> {
         use std::hash::{Hash, Hasher};
         let order = self.order();
         let mut h = rustc_hash::FxHasher::default();
-        (Rc::as_ptr(entries) as usize, Rc::as_ptr(pics) as usize, order.field as u8, order.dir == SortDir::Asc).hash(&mut h);
+        (Rc::as_ptr(pics) as usize, order.field as u8, order.dir == SortDir::Asc).hash(&mut h);
         let stamp = h.finish();
         let mut m = self.masonry.motion.borrow_mut();
         if let Some((s, c)) = &m.cards && *s == stamp { return c.clone() }
@@ -147,9 +154,6 @@ impl FolderPage {
         cards
     }
 
-    /// The first `n` pictures of folder `id` by name and how many it holds, for its card.
-    pub(crate) fn folder_cover(&self, id: &str, n: usize, store: &SharedStore, cx: &mut Context<Self>) -> (Vec<std::sync::Arc<std::path::Path>>, usize) {
-        let Some(pics) = Self::picture_dir(store, id).and_then(|d| self.pictures(&d, false, store, cx)) else { return (vec![], 0) };
-        (pics.iter().take(n).map(|p| p.path.clone()).collect(), pics.len())
-    }
+    /// Whether the page shows the pictures of `folder`, an ordinary folder: its 「图片」 card opened.
+    pub(crate) fn pictures_open(&self, folder: &str) -> bool { self.pics_open.as_deref() == Some(folder) }
 }

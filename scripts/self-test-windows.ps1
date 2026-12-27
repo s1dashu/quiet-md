@@ -28,6 +28,9 @@ Write-Output "installed into $place"
 $onPath = { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $place }
 $status = 1
 try {
+    foreach ($name in 'vcruntime140.dll', 'vcruntime140_1.dll') {
+        if (!(Test-Path -LiteralPath (Join-Path $place $name))) { throw "Installer missing $name" }
+    }
     $quiet = Join-Path $place 'quiet.exe'
     if (!(Test-Path -LiteralPath $quiet)) { throw "the installer left no $quiet" }
     $env:QUIET_NO_TELEMETRY = '1'

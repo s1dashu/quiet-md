@@ -44,18 +44,21 @@ pub(crate) struct Laid {
 impl Sidebar {
     /// The tree's rows as shown (folded folders' insides left out), each with its depth; while a
     /// row is carried, without it and what is inside it.
-    pub(crate) fn rows(&self, entries: &crate::entries::Entries, key: (u64, u64), order: crate::page_order::Order, overrides: Rc<crate::page_order::FolderSorts>) -> Rc<Vec<Row>> {
+    pub(crate) fn rows(&self, entries: &crate::entries::Entries, key: (u64, u64), order: crate::page_order::Order, overrides: Rc<crate::page_order::FolderSorts>, folders_only: bool) -> Rc<Vec<Row>> {
         let mut c = self.drag.rows.borrow_mut();
         // 文件夹级排序 travels with the rows: a new map (`set_override`) is a new `Rc`.
-        if c.key != key || c.order != Some(order) || !Rc::ptr_eq(&c.overrides, &overrides) || c.expanded != self.expanded {
-            c.rows = crate::tree::Tree::with_overrides(entries, Some(order), Some(&overrides)).rows(|id| self.expanded.contains(id)).into_iter()
+        if c.folders_only != folders_only || c.key != key || c.order != Some(order) || !Rc::ptr_eq(&c.overrides, &overrides) || c.expanded != self.expanded {
+            // a 卡片墙 is one row: its cards are on the wall
+            let walls: HashSet<&str> = entries.iter().filter(|e| e.meta.wall).map(|e| e.id.as_str()).collect();
+            c.rows = crate::tree::Tree::with_overrides(entries, Some(order), Some(&overrides)).rows(|id| self.expanded.contains(id) && !walls.contains(id)).into_iter()
+                .filter(|(e, _)| !folders_only || e.meta.folder.is_some())
                 .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth }).collect::<Vec<_>>().into();
             // A folder's 正文 is its own row, not something inside it.
             let notes: HashSet<&str> = entries.iter().filter_map(|e| e.note.as_deref()).collect();
-            let parents = entries.iter().filter(|e| !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();
+            let parents = entries.iter().filter(|e| (!folders_only || e.meta.folder.is_some()) && !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).filter(|p| !walls.contains(p.as_str())).collect();
             let mut by_id: Vec<usize> = (0..c.rows.len()).collect();
             by_id.sort_by(|&a, &b| c.rows[a].entry.id.cmp(&c.rows[b].entry.id));
-            *c = RowCache { by_id: by_id.into(), key, order: Some(order), overrides, expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
+            *c = RowCache { folders_only, by_id: by_id.into(), key, order: Some(order), overrides, expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
         }
         let Some(drag) = self.drag.active.as_ref().filter(|d| d.started) else { return c.rows.clone() };
         Rc::new(c.rows.iter().filter(|r| !drag.excluded.contains(&r.entry.id)).cloned().collect())
@@ -198,7 +201,7 @@ impl Sidebar {
         d.index = index; d.depth = depth; d.parent = parent;
     }
 
-    /// folder row under it (`takes_drop`), or a slot between rows (as a row being moved gets),
+    /// folder row under it (`takes_files`), or a slot between rows (as a row being moved gets),
     /// beside the row below it.
     /// tree, not back in its own section.
     pub(crate) fn target(&self, at: Point<Pixels>, rows: &[Row]) -> Option<SidebarDropAt> {
@@ -211,7 +214,7 @@ impl Sidebar {
         // Rows where they stand with the open slot, as for a row being moved: the hit stays put while they make room.
         let cur = self.drop.as_ref().and_then(|t| t.slot).map(|s| s.0);
         let top_of = |i: usize| (i + usize::from(cur.is_some_and(|c| i >= c))) as f32 * PITCH + g[i + 1];
-        if let Some((_, r)) = rows.iter().enumerate().find(|(i, r)| takes_drop(&r.entry) && y > top_of(*i) + 5. && y < top_of(*i) + 26.) {
+        if let Some((_, r)) = rows.iter().enumerate().find(|(i, r)| crate::sidebar_drag::takes_files(&r.entry) && y > top_of(*i) + 5. && y < top_of(*i) + 26.) {
             return Some(SidebarDropAt { parent: Some(r.entry.id.clone()), slot: None, before: None });
         }
         let index = rows.iter().enumerate().filter(|(i, _)| y > top_of(*i) + crate::sidebar::ROW_H / 2.).count();
@@ -378,14 +381,14 @@ impl Sidebar {
         }
         let in_drawer: HashSet<String> = fd.drawers.iter().filter(|d| d.opening).flat_map(|d| d.rows.iter().map(|r| r.entry.id.clone())).collect();
         let ordinary = dragged.is_none() && slot.is_none() && receiving.is_none() && fd.drawers.is_empty();
-        let at_rest = ordinary && Rc::ptr_eq(&fd.shown, &rows) && fd.settled.as_ref().is_some_and(|(w, h)| *w == width && *h == fd.hovered);
+        let at_rest = ordinary && Rc::ptr_eq(&fd.shown, &rows) && fd.settled.as_ref().is_some_and(|(w, h)| *w == width && h == fd.held.as_ref().map_or(&fd.hovered, |_| &fd.held));
         let mut drawn = if at_rest { targets.clone() } else { Vec::with_capacity(rows.len()) };
         // Dragging the sidebar's edge: the rows' widths follow it in the same frame as the edge
         // (a spring chasing it trailed the edge by several frames, most visibly in the web build's
         // panel); only the 8pt inset of a folder receiving a drop still eases.
         let resized = fd.last_width.replace(width).map_or(0., |w| width - w);
         if !at_rest {
-            let hovered = fd.hovered.as_deref().filter(|id| dragged.is_none() && position(id).is_some());
+            let hovered = fd.held.as_deref().or(fd.hovered.as_deref()).filter(|id| dragged.is_none() && position(id).is_some());
             for (i, r) in rows.iter().enumerate() {
                 let target = targets[i];
                 let id = &r.entry.id;
@@ -422,7 +425,7 @@ impl Sidebar {
                 drawn.push(spring.p);
                 moving |= fx.step(dt);
             }
-            fd.settled = (ordinary && !moving).then(|| (width, fd.hovered.clone()));
+            fd.settled = (ordinary && !moving).then(|| (width, fd.held.clone().or_else(|| fd.hovered.clone())));
         }
         match (&renaming, &mut fd.rename_fx) {
             (Some(id), Some((r, _))) if r == id => {}

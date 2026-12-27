@@ -26,7 +26,7 @@ hotpatch = ["dep:subsecond", "dep:dioxus-devtools"]
 
 # `fdl_core` is the GPUI-free document engine; plain `cargo test` covers both.
 [workspace]
-members = ["crates/core", "crates/cli", "crates/cli-shim", "crates/web-sync", "crates/web-parts", "vendor/xim-ctext"]
+members = ["crates/core", "crates/cli", "crates/cli-shim", "crates/pdf", "crates/web-sync", "crates/web-parts", "vendor/xim-ctext"]
 # vendor/gpui holds the patched GPUI crates ([patch.crates-io] below), not members.
 # vendor/xim-ctext is a member so its tests run (vendor/xim-ctext/README.md).
 exclude = ["vendor", "tools/vendor-sync"]
@@ -80,6 +80,8 @@ icu_locale_core = "2.4.0"
 vello_cpu = { version = "=0.3.0", default-features = false, features = ["std", "u8_pipeline", "multithreading"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+# Reading PDFs (src/editor/pdf), in a process of their own: this binary, started as the reader.
+quiet_pdf = { path = "crates/pdf" }
 ureq = { version = "=3.5.2", default-features = false }
 url = "2.5.8"
 
@@ -91,7 +93,7 @@ gpui = { version = "=0.3.0", features = ["test-support"] }
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # Equations (src/editor/math.rs) and Mermaid (src/mermaid.rs, fdl_core::diagram): the web
 # client fetches each as a module of its own the first time a page has one (crates/web-parts).
-katex-rs = { version = "0.3", default-features = false }
+katex-rs = { version = "0.4.1", default-features = false }
 fdl_core = { path = "crates/core", features = ["mermaid"] }
 # Cloud sync watches synced folders.
 notify = { version = "=8.2.1", default-features = false, features = ["macos_fsevent"] }
@@ -290,6 +292,10 @@ inherits = "dev"
 debug = false
 
 [profile.hot.package."*"]
+opt-level = 3
+
+# "*" leaves the workspace's own out: the pages' renderer, unoptimised, shows blank sheets for seconds.
+[profile.hot.package.quiet_pdf]
 opt-level = 3
 
 # The web client and demo (web/build.sh, build-cloud.sh): smallest, then wasm-opt -Oz. A phone downloads it

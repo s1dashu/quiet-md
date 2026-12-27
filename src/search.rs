@@ -630,14 +630,20 @@ pub(crate) fn body_hit(e: &Entry, q: &str, o: SearchOptions) -> bool {
     !q.is_empty() && !o.title_only && !has_all(&e.title, &if o.case { String::new() } else { e.title.to_lowercase() }, q, o)
 }
 
-/// The glyph of a file titled by its name: Markdown, a 画板; else a page.
+/// The glyph of a file titled by its name: Markdown, a PDF, a 画板; else a page.
 pub(crate) fn file_glyph(m: &crate::store::Meta) -> &'static str {
     match m.kind {
         crate::doc_kind::DocKind::Board => "board",
         crate::doc_kind::DocKind::Table => "doc-table",
         _ if m.markdown => "doc-md",
+        _ if m.pdf() => "doc-pdf",
         _ => "doc",
     }
+}
+
+/// A folder's icon by its kind: a 图库, a 卡片笔记夹, a folder.
+pub(crate) fn folder_glyph(m: &crate::store::Meta) -> &'static str {
+    if m.is_gallery() { "folder-image" } else if m.wall { "view-masonry" } else { "folder" }
 }
 
 /// A result's icon: the page's emoji, or the page glyph.
@@ -645,7 +651,7 @@ pub(crate) fn entry_icon(e: &Entry) -> Div {
     match &e.icon {
         _ if e.meta.named_by_file() => doc_icon_named(file_glyph(&e.meta)),
         // a folder (a top-level one too) has the sidebar's folder glyph, not a page's
-        None if (e.meta.folder.is_some() && e.note.is_none()) || crate::shared_store::top_of_row(&e.id).is_some() => doc_icon_named("folder"),
+        None if (e.meta.folder.is_some() && e.note.is_none()) || crate::shared_store::top_of_row(&e.id).is_some() => doc_icon_named(folder_glyph(&e.meta)),
         Some(em) => div().flex_none().size(px(24.)).mr(px(10.)).flex().items_center().justify_center().text_size(px(20.)).child(em.clone()),
         None => doc_icon(),
     }

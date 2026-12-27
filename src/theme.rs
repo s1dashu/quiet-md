@@ -302,6 +302,10 @@ pub fn ta(r: u8, g: u8, b: u8, a: f32) -> Hsla {
     adapt(rgbaf(r, g, b, a))
 }
 
+/// 三栏's selected note: the sidebar's selected wash (`Theme::sidebar_selected`, 0.072) or a step
+/// fainter (0.055), the one picked (the maintainer, 2026-12-22: both to compare, the fainter first).
+pub const NOTES_SELECTED: f32 = 0.055;
+
 /// `hex` at opacity `a`.
 pub fn ca(hex: u32, a: f32) -> Hsla {
     ta((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, a)
@@ -515,6 +519,17 @@ impl Theme {
     /// A selected or receiving sidebar row's label: the text; dark: `sidebar-foreground` as every row.
     pub fn sidebar_text_on() -> Hsla { if dark() { fg_dark(neutral::N50) } else { Theme::text() } }
     pub fn sidebar_hover() -> Hsla { ca(craft::N1000, 0.045) }
+    /// 三栏's one line, where the column meets the sidebar: a device pixel (not a point) of the
+    /// divider's ink, the column itself the sidebar's own glass (no wash, no shade; the
+    /// maintainer, 2026-12-22).
+    pub fn notes_edge() -> Hsla { Theme::line_divider() }
+    /// 三栏's quieter text on the glass (a note's excerpt, its folder, the count): the sidebar's own
+    /// ink a step lighter, not the page's greys (`text_caption`, `text_placeholder`), which read
+    /// faint over a coloured desktop through the glass, as the sidebar keeps to its ink for that
+    /// (the maintainer, 2026-12-22); dark: shadcn's neutral-300, as `sidebar_text` is neutral-50.
+    pub fn notes_secondary() -> Hsla { if dark() { fg_dark(neutral::N300) } else { ca(craft::N900, 0.7) } }
+    /// 三栏's selected note (`NOTES_SELECTED`).
+    pub fn notes_selected() -> Hsla { ca(craft::N1000, NOTES_SELECTED) }
     /// Selected sidebar row (measured #DEDEDF).
     pub fn sidebar_selected() -> Hsla { ca(craft::N1000, 0.072) }
     /// Dragging in the sidebar: the receiving folder's wash, the

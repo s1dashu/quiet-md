@@ -80,6 +80,8 @@ pub(crate) fn header_right_inset() -> f32 {
     if cfg!(any(target_os = "windows", target_os = "linux")) { WINDOW_CONTROLS_W } else { (crate::design::HEADER_H - crate::design::HEADER_ACTIONS_H) / 2. }
 }
 
+fn caption_corner(windows: bool, maximized: bool) -> bool { windows && maximized }
+
 pub(crate) fn window_controls(window: &Window) -> Option<Div> {
     if !cfg!(any(target_os = "windows", target_os = "linux")) { return None; }
     // The header's ghost buttons' ink and fills (`ui::header_icon`), so the caption buttons match
@@ -100,14 +102,18 @@ pub(crate) fn window_controls(window: &Window) -> Option<Div> {
             })).hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).tip(label, None)
     };
     let maximized = window.is_maximized();
+    // Extend only the native hit target to the screen corner, leaving the ink and fills alone.
+    let close = button("window-close", WindowControlArea::Close, crate::l10n::tr("关闭", "Close")).child(icon("x", 18., ink));
+    let close = if caption_corner(cfg!(target_os = "windows"), maximized) {
+        div().h_full().flex_none().flex().items_center().occlude().window_control_area(WindowControlArea::Close).child(close).into_any_element()
+    } else { close.into_any_element() };
     // Native hit-test areas preserve Snap Layouts and the normal WM_CLOSE save guard.
     Some(div().absolute().top_0().right_0().h(px(crate::design::HEADER_H)).flex().items_center().title_bar()
         .child(div().mx(px(12.)).w(px(1.)).h(px(18.)).bg(Theme::line_divider()))
         .child(button("window-minimize", WindowControlArea::Min, crate::l10n::tr("最小化", "Minimize"))
             .child(icon("minus", 18., ink)))
         .child(button("window-maximize", WindowControlArea::Max, if maximized { crate::l10n::tr("还原", "Restore") } else { crate::l10n::tr("最大化", "Maximize") }).child(icon(if maximized { "copy" } else { "expand" }, 18., ink)))
-        .child(button("window-close", WindowControlArea::Close, crate::l10n::tr("关闭", "Close"))
-            .child(icon("x", 18., ink))))
+        .child(close))
 }
 
 /// How far in from a window's edge a press resizes it, and how far along from its corner both ways.
@@ -341,6 +347,13 @@ mod resize_tests {
     /// The zone a press at `p` lands in: the last drawn there.
     fn edge_at(p: (f32, f32), held: Tiling) -> Option<ResizeEdge> {
         resize_zones(size(px(1000.), px(700.)), held).into_iter().rev().find(|z| z.1.contains(&point(px(p.0), px(p.1)))).map(|z| z.0)
+    }
+
+    #[test]
+    fn only_a_maximized_windows_caption_closes_at_the_corner() {
+        assert!(super::caption_corner(true, true));
+        assert!(!super::caption_corner(true, false));
+        assert!(!super::caption_corner(false, true));
     }
 
     #[test]

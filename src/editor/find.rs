@@ -64,6 +64,8 @@ const BTN_W: f32 = 80.;
 impl Editor {
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.core.extra.clear();
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        if let Some(v) = self.pdf.clone() { return v.update(cx, |v, cx| v.open_find(window, cx)) }
         self.html_full = None;
         if let Some(code) = self.source_view(window, cx) {
             code.update(cx, |e, cx| e.open_find(false, window, cx));

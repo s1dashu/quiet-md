@@ -102,3 +102,12 @@ fn windows_installer_tasks_control_start_menu_and_context_menu() {
             && p.get("check").map(String::as_str) == Some("not IsStage")
     }), "unchecking contextmenu on upgrade must delete Software\\Classes\\Directory\\shell\\QuietMd");
 }
+
+#[test]
+fn clean_windows_install_has_both_runtime_libraries() {
+    let sections = sections(include_str!("../packaging/windows/quiet-md.iss"));
+    let files: Vec<_> = sections["files"].iter().map(String::as_str).map(params).collect();
+    for name in ["vcruntime140.dll", "vcruntime140_1.dll"] {
+        assert!(files.iter().any(|f| f.get("source") == Some(&format!(r"{{#AppSource}}\{name}")) && f["destdir"] == "{app}" && !f.contains_key("tasks")), "{name}");
+    }
+}

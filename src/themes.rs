@@ -452,6 +452,19 @@ pub fn doc_size_pt(pref: &str, body: f32) -> f32 { custom_size(pref).unwrap_or(b
 /// A type metric of the note (font size or line height) at the reader's
 /// 正文字号, for the active theme.
 pub fn doc_len(n: f32) -> f32 {
+    match CARD_TEXT.with(|k| k.get()) { Some(k) => (page_len(n) * k).round(), None => page_len(n) }
+}
+// Set while a 卡片墙's card is drawn: its text's size to the page's (1 is still a card, with a card's spacing).
+thread_local! { static CARD_TEXT: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) }; }
+/// `f` drawing a card's text at `k` times the page's size, or the page's own (`None`).
+pub fn with_card_text<R>(k: Option<f32>, f: impl FnOnce() -> R) -> R {
+    let was = CARD_TEXT.with(|t| t.replace(k));
+    let r = f();
+    CARD_TEXT.with(|t| t.set(was));
+    r
+}
+pub fn on_card() -> bool { CARD_TEXT.with(|t| t.get()).is_some() }
+fn page_len(n: f32) -> f32 {
     // 放大 / 缩小 on its way: the size this frame draws at, still in whole pixels
     let (live, body) = (f32::from_bits(DOC_LIVE.load(Ordering::Relaxed)), active().num("page.size"));
     if live > 0. && body > 0. && live_ms() < DOC_LIVE_UNTIL.load(Ordering::Relaxed) { return (n * live / body).round() }

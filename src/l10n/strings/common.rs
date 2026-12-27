@@ -322,7 +322,6 @@ pub(super) const STRINGS: &[super::Row] = &[
     ("深色", ["深色", "ダーク", "다크", "Sombre", "Oscuro", "داكن", "Koyu", "Tối"]),
     ("标准", ["標準", "標準", "보통", "Standard", "Estándar", "افتراضي", "Standart", "Mặc định"]),
     ("更新", ["更新", "アップデート", "업데이트", "Mettre à jour", "Actualizar", "تحديث", "Güncelle", "Cập nhật"]),
-    ("立即重启", ["立即重新啟動", "今すぐ再起動", "지금 재시작", "Redémarrer", "Reiniciar ahora", "إعادة التشغيل الآن", "Şimdi yeniden başlat", "Khởi động lại ngay"]),
     ("{} 已准备好", ["{} 已準備好安裝", "{} のインストール準備ができました", "{} 설치 준비 완료", "{} est prête à être installée", "{} lista para instalar", "{} جاهز للتثبيت", "{} yüklemeye hazır", "{} đã sẵn sàng cài đặt"]),
     ("无法读取文档索引：{}", ["無法讀取文件索引：{}", "ドキュメントのインデックスを読み込めません：{}", "문서 인덱스를 읽을 수 없습니다: {}", "Impossible de lire l’index des documents : {}", "No se pudo leer el índice de documentos: {}", "تعذّرت قراءة فهرس المستندات: {}", "Belge dizini okunamadı: {}", "Không đọc được chỉ mục tài liệu: {}"]),
     ("无法读取回收站索引：{}", ["無法讀取垃圾桶索引：{}", "ゴミ箱のインデックスを読み込めません：{}", "휴지통 인덱스를 읽을 수 없습니다: {}", "Impossible de lire l’index de la corbeille : {}", "No se pudo leer el índice de la papelera: {}", "تعذّرت قراءة فهرس سلة المهملات: {}", "Çöp Sepeti dizini okunamadı: {}", "Không đọc được chỉ mục Thùng rác: {}"]),

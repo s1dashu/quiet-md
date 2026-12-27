@@ -1,6 +1,7 @@
 //! The window's side of a folder's page and its navigation: opening a folder, its header's path
 //! and the crumbs a long path folds, the page laid out in its view, a folder's row menu (its
 //! rows `folders::row_menu`'s), and where a new page goes.
+use crate::card_wall::{CardWall, WallEvent};
 use crate::app::Workspace; use crate::shell::View;
 use crate::design::Pointer;
 use crate::l10n::{display_title, tr};
@@ -23,7 +24,8 @@ impl Workspace {
     }
 
     pub(crate) fn creation_parent(&self) -> Option<String> {
-        if self.view == View::Folder { self.folder_current.clone() }
+        if self.notes.width > 0. && self.view == View::Doc { self.notes.folder.clone() }
+        else if self.view == View::Folder { self.folder_current.clone() }
         // Beside the open page; beside its folder when it is the folder's 正文 (#357).
         else if self.view == View::Doc { self.current.as_ref().map(|id| self.row_of(id)).and_then(|id| self.entries.iter().find(|e| e.id == id)).and_then(|e| e.meta.parent.clone()) }
         else { None }
@@ -42,11 +44,12 @@ impl Workspace {
         crate::folder_page::release_visits(Some(id));
         self.hold_visit(id, cx);
         if let Some(meta) = { let _s = crate::devtools::span("folder-touch"); self.store.touch(id) } && self.entries.iter().any(|e| e.id == id) {
-            self.edit_rows_everywhere(cx, |rows| if let Some(entry) = rows.iter_mut().find(|e| e.id == id) { entry.meta = meta; });
+            self.edit_rows_everywhere(cx, |rows| if let Some(entry) = rows.iter_mut().find(|e| e.id == id) { entry.meta = crate::store::Meta { pictures: entry.meta.pictures, ..meta }; });
         }
         self.schedule_view_state(cx);
         if self.manual_page_sort(cx) { let _s = crate::devtools::span("manual-order"); self.prepare_manual_order(false, cx); }
         self.folder_current = Some(id.to_string());
+        self.folder_page.update(cx, |p, _| { p.pics_open = None; p.gallery_notes = false; p.pic_menu = None; });
         self.view = View::Folder;
         self.batch.update(cx, |b, _| b.tree_focus = false);
         self.row_menu = None;
@@ -54,6 +57,7 @@ impl Workspace {
         self.doc_menu = false;
         // The sidebar's folders stay as they are (#556); a click on the folder's own row unfolds it (`sidebar_click`).
         window.focus(&self.focus, cx);
+        if self.wall_open().is_some() { self.card_wall.update(cx, |w, cx| w.arrive(id, cx)); }
         cx.notify();
         true
     }
@@ -110,7 +114,13 @@ impl Workspace {
             }
             crumbs = crumbs.child(sep()).child(link(e.id.clone(), display_title(&e.title), Some(e.id.clone())));
         }
-        crumbs.when(!own, |d| d.child(sep())).child(div().min_w_0().px(px(4.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
+        // the folder's own pictures open: its name leads back to its page
+        let title = if self.folder_page.read(cx).pictures_open(&id) {
+            if !own { crumbs = crumbs.child(sep()); }
+            crumbs = crumbs.child(link("pictures-of".into(), title, Some(id.clone())));
+            tr("图片", "Pictures").to_string()
+        } else { title };
+        crumbs.when(!own || self.folder_page.read(cx).pictures_open(&id), |d| d.child(sep())).child(div().min_w_0().px(px(4.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
             .text_color(crate::ui::crumb_page()).child(ui_text(title).optical()))
     }
 
@@ -135,11 +145,16 @@ impl Workspace {
     pub(crate) fn render_folder(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let id = self.folder_current.clone().unwrap_or_default();
         let header = self.topbar(&id, window, cx);
+        if !self.phone(window) && !self.tabs.parked.get() && self.wall_open().is_some() {
+            return div().size_full().flex().flex_col().child(header).child(self.render_wall(&id, window, cx)).into_any_element();
+        }
         let children = self.level_entries(Some(&id), cx);
         // 瀑布流 lists the pictures too; until they are read it shows nothing rather than the wrong view
         let view = self.page_view(&id, &children, cx);
         // a phone's page (in 批量管理 here) has no 瀑布流
         if !self.phone(window) && view.is_none_or(|v| v == crate::masonry::PageView::Masonry) {
+            // an ordinary folder's pictures by themselves: what else is in it is on its page
+            let children = if self.folder_page.read(cx).pictures_open(&id) { Rc::new(vec![]) } else { children };
             let body = self.render_masonry(&id, &children, window, cx).unwrap_or_else(|| div().flex_1().into_any_element());
             return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
         }
@@ -147,25 +162,32 @@ impl Workspace {
         if !self.phone(window) && view == Some(crate::masonry::PageView::Table) {
             let (dir, views) = (self.table_dir(&id), self.folder_page.read(cx).masonry.table_views(&id));
             let body = self.folder_tables.update(cx, |t, cx| t.body(&id, dir, views, window, cx));
-            return div().size_full().flex().flex_col().child(header).child(body).into_any_element();
+            let pics = self.loose(&id, cx).map(|l| { let env = self.cards_env(cx); div().flex_none().px(px(24.)).child(self.folder_page.read(cx).pictures_row(&l, &env)) });
+            return div().size_full().flex().flex_col().child(header).children(pics).child(body).into_any_element();
         }
+        let pics = if self.phone(window) { None } else { self.loose(&id, cx) };
+        let empty = children.is_empty() && pics.is_none();
         // the grid scrolls right up to the header: its 8 above the cards is inside the list (`render_page_grid`),
         // not a band between, where a scrolling row was cut off 8 under the header
         // a phone's 批量管理 keeps the cards its page had (`shows_grid`)
-        let grid = if self.phone(window) { self.shows_grid(window, cx) } else { view == Some(crate::masonry::PageView::Grid) } && !children.is_empty();
-        let body = if children.is_empty() && crate::cloud::ui::mobile::first_downloading(&self.entries, &id, cx) {
+        let grid = if self.phone(window) { self.shows_grid(window, cx) } else { view == Some(crate::masonry::PageView::Grid) } && !empty;
+        let body = if empty && crate::cloud::ui::mobile::first_downloading(&self.entries, &id, cx) {
             // its folder still coming down (a first download): the grid's skeleton cards, not 还是空的
             let avail = (self.pane_w(window) - 48.).max(1.);
             let n = (((avail + 16.) / (200. + 16.)).floor() as usize).clamp(1, 6);
             let col_w = (avail - 16. * (n - 1) as f32) / n as f32;
             div().pt(px(8.)).px(px(24.)).child(crate::cloud::ui::mobile::skeleton_cards(n * 2, 0, n, col_w, col_w * 6. / 5., 16., window)).into_any_element()
-        } else if children.is_empty() {
+        } else if empty {
             crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element()
         } else {
             let items = if grid { self.render_page_grid(&children, window, cx) } else { self.render_page_list(&children, cx) };
-            self.page_keys(items, children.iter().map(|e| e.id.clone()).collect(), window, cx)
+            let mut ids: Vec<String> = children.iter().map(|e| e.id.clone()).collect();
+            if let Some(l) = &pics { ids.extend((0..l.len()).map(|k| l.id(k))); }
+            self.page_keys(items, ids, window, cx)
         };
-        div().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).into_any_element()
+        // a picture of the grid or the list, opened
+        let viewer = pics.is_some().then(|| self.folder_page.read(cx).masonry.over_page(window)).flatten();
+        div().relative().size_full().flex().flex_col().child(header).when(!grid, |d| d.child(div().h(px(8.)).flex_none())).child(body).children(viewer).into_any_element()
     }
 
     /// A folder's row menu (`folders::row_menu`), and its 排序 submenu when open.
@@ -176,10 +198,12 @@ impl Workspace {
         let info = FolderMenu {
             pos: m.pos, corner: m.corner, page,
             create: m.from.is_none(),
+            kind: self.folder_kind(&m.id),
             pinned: self.entries.iter().any(|e| e.id == m.id && e.meta.pinned),
             template: crate::templates::can_save_as(&self.entries, &m.id),
             reveal: self.store.folder_dir(Some(&m.id)).filter(|_| crate::local_files::can_reveal()),
             zip: self.store.folder_dir(Some(&m.id)).filter(|_| crate::folder_zip::offered()),
+            subfolders: (m.from.as_deref() == Some("notes")).then(|| !crate::prefs::note_layout().1),
         };
         let sort = (!page).then(|| self.folder_sort_row("fr-sort", crate::l10n::text("排序"), m.sub, sub.clone(), cx));
         let copy = crate::copy_path::items(&m.id, true, self.closes_row_menu(cx));
@@ -205,11 +229,13 @@ impl Workspace {
             RowAct::Open(how) => { self.row_menu = None; self.open_in(&id, how, window, cx); }
             RowAct::Comments => self.open_comments_page(Some(id), window, cx),
             RowAct::Rename => self.start_rename(&id, window, cx),
+            RowAct::Subfolders => { self.row_menu = None; self.toggle_note_subfolders(window, cx); }
             RowAct::Duplicate => self.duplicate_doc(&id, window, cx),
             RowAct::Template => { self.close_doc_menu(cx); self.row_menu = None; crate::templates::save_as(&self.store, &id, self.window, cx) }
             RowAct::Move => self.open_move(vec![id], window, cx),
             RowAct::Reveal(dir) => { self.row_menu = None; cx.reveal_path(&dir); cx.notify(); }
             RowAct::Zip(dir) => { self.row_menu = None; cx.notify(); crate::folder_zip::export(&self.store, dir, window, cx) }
+            RowAct::Gallery(on) => { self.row_menu = None; self.set_gallery(&id, on, cx); }
             RowAct::Pin => self.toggle_pin(&id, cx),
             RowAct::Delete => self.ask_delete(&id, window, cx),
         }
@@ -255,5 +281,60 @@ impl Workspace {
     pub(crate) fn top_crumb(&self, key: &str) -> Option<String> {
         let row = crate::shared_store::top_row(key);
         self.entries.iter().any(|e| e.id == row).then_some(row)
+    }
+
+    pub(crate) fn make_card_wall(store: crate::shared_store::SharedStore, window: &mut Window, cx: &mut Context<Self>) -> (Entity<CardWall>, Subscription) {
+        let wall = cx.new(|cx| CardWall::new(store, cx));
+        let sub = cx.subscribe_in(&wall, window, Self::wall_event);
+        (wall, sub)
+    }
+
+    fn wall_event(&mut self, _: &Entity<CardWall>, ev: &WallEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            WallEvent::Open(id, how) => { self.open_in(id, *how, window, cx); }
+            WallEvent::Relative(url, how) => self.open_relative(url, *how, window, cx),
+            WallEvent::Link(url, how) => self.open_link_in(url, *how, window, cx),
+            WallEvent::File(path) => self.open_attachment(path, window, cx),
+            WallEvent::Listed => {
+                self.entries.set(self.store.list());
+                self.sort(cx);
+                self.sync_peers(cx, &self.entries.shared(), None);
+            }
+            WallEvent::Saved(n) => {
+                if let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == n.id) {
+                    (e.title, e.icon, e.body) = (n.title.clone(), n.icon.clone(), n.body.clone());
+                    e.meta = self.store.as_row(&n.id, n.meta.clone());
+                }
+                self.sort(cx);
+                if let Some(p) = self.store.file_path(&n.id) { crate::cloud::Cloud::saved(&p, cx); }
+            }
+            WallEvent::Failed(why) => self.show_toast_kind(crate::ui::ToastKind::Error, &crate::l10n::diagnostic(why), cx),
+            WallEvent::Delete(ids) => self.delete_docs(ids, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Page `id` is a card on the wall on screen.
+    pub(crate) fn on_wall(&self, id: &str) -> bool {
+        self.wall_open().is_some_and(|w| self.entries.iter().any(|e| e.id == id && e.meta.folder.is_none() && e.meta.parent.as_deref() == Some(&w)))
+    }
+
+    /// The wall on screen, if the open page is one.
+    pub(crate) fn wall_open(&self) -> Option<String> {
+        let id = self.folder_current.clone().filter(|_| self.view == View::Folder)?;
+        self.entries.iter().any(|e| e.id == id && e.meta.wall).then_some(id)
+    }
+
+    /// The wall `id` as the page's body.
+    pub(crate) fn render_wall(&self, id: &str, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let env = self.cards_env(cx);
+        let entries = self.level_entries(Some(id), cx);
+        let sort = self.folder_page.read(cx).wall_sort(id);
+        let w = self.pane_w(window);
+        self.card_wall.update(cx, |wall, cx| {
+            if wall.folder() != id { wall.arrive(id, cx); }
+            wall.show(&entries, sort, env, w);
+        });
+        div().flex_1().min_h_0().child(self.card_wall.clone()).into_any_element()
     }
 }

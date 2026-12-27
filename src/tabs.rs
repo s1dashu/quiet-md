@@ -22,29 +22,26 @@ use serde::{Deserialize, Serialize};
 pub(crate) const CLOSED_MAX: usize = 20;
 /// The strip's height, its tabs' widths and the narrowest a pane gets.
 pub const STRIP_H: f32 = crate::design::HEADER_H;
-/// Chrome's geometry (chrome/browser/ui/tabs/tab_style.cc, layout_constants.cc, 2026-12): a tab 256
-/// wide with its feet (`kTabWidth` 232 + 2 × 12), the face rounded 10 at the top
-/// (`GetTopCornerRadius`) and flaring 12 at the foot (`GetBottomCornerRadius`), neighbours overlapping
-/// by 18 so 6 is left between two faces for the divider (2 × 16 there, a hairline × 16 here).
+/// Chrome's widths (chrome/browser/ui/tabs/tab_style.cc, 2026-12): a slot 256 wide, `SIDE` either side
+/// of the tab's face, neighbours overlapping so 6 is left between two faces for the divider.
 pub(crate) const TAB_MAX_W: f32 = 256.;
 /// As narrow as a tab gets, Chrome's way: its icon and its close button (the title gone below
 /// `TITLE_W`); past that the strip scrolls.
 pub(crate) const TAB_MIN_W: f32 = 80.;
 pub(crate) const TITLE_W: f32 = 112.;
-/// The tab in front: its face is inset `FLARE` from either side of its slot, rounded `TOP_R` at the
-/// top, and flares out at the foot into the page by an inward arc of radius `FLARE` that reaches the
-/// slot's edge, so the face and the page below are one surface.
-pub(crate) const FLARE: f32 = 12.;
-const TOP_R: f32 = 10.;
-/// How far each tab's slot runs under the one before: the feet of the tab in front reach into its
-/// neighbours' places, and two faces stand 6 apart.
-pub(crate) const OVERLAP: f32 = 2. * FLARE - 6.;
-/// The hover field and the tabs' contents keep this clear of the strip's foot.
-pub(crate) const FOOT: f32 = STRIP_TOP;
+/// A tab's face, in front or under the pointer, is one rounded field in the strip's middle (maintainer
+/// 2026-12-26, over Chrome's shape flaring into the page): this far in from either side of its slot.
+pub(crate) const SIDE: f32 = 12.;
+pub(crate) const FACE_R: f32 = 8.;
+/// How far each tab's slot runs under the one before: two faces stand 6 apart.
+pub(crate) const OVERLAP: f32 = 2. * SIDE - 6.;
+/// The tabs keep this clear of the strip's foot, as `STRIP_TOP` of its top: their middle is the
+/// strip's and the header's (`HEADER_H` / 2), where the traffic lights stand.
+pub(crate) const FOOT: f32 = STRIP_TOP + STRIP_H - crate::design::HEADER_H;
 /// The strip's own top padding, above the tabs: with `STRIP_H` it puts their middle (and its "+"'s, the
 /// sidebar button's) on the header's, `HEADER_H` / 2, where the traffic lights and the sidebar's and a
 /// one-tab page's header stand (user report, 2026-12-15: under a strip they sat 6pt above the lights).
-pub(crate) const STRIP_TOP: f32 = 10.;
+pub(crate) const STRIP_TOP: f32 = 6.;
 /// How near either end of the tabs a dragged tab scrolls them, and how far each frame.
 pub(crate) const EDGE: f32 = 32.;
 pub(crate) const EDGE_STEP: f32 = 8.;
@@ -145,6 +142,18 @@ pub struct Anchors { pub(crate) more: std::rc::Rc<std::cell::Cell<Option<Bounds<
 
 pub struct Pane { pub id: u64, pub tabs: Vec<Tab>, pub active: usize, pub(crate) anchors: Anchors }
 impl Pane {
+    // The live editor lives in the workspace, not in a parked tab. Follow its id even
+    // when the slot removed for this move was the active one (#927).
+    pub(crate) fn insert_at(&mut self, mut t: Tab, at: Option<u64>, dst_active: Option<u64>) {
+        let pinned = self.pinned();
+        let mut at = at.and_then(|a| self.tabs.iter().position(|t| t.id == a)).unwrap_or(self.tabs.len());
+        // a tab lands among its own kind: dropped among the pinned ones it pins
+        t.pinned = if at < pinned { true } else if at > pinned { false } else { t.pinned };
+        if !t.pinned { at = at.max(pinned) }
+        self.tabs.insert(at, t);
+        self.active = dst_active.and_then(|a| self.tabs.iter().position(|t| t.id == a)).unwrap_or(at);
+    }
+
     pub(crate) fn pinned(&self) -> usize { self.tabs.iter().take_while(|t| t.pinned).count() }
 }
 
@@ -207,6 +216,8 @@ pub struct Layout {
     pub(crate) split_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<Vec<bool>, Bounds<Pixels>>>>,
     /// The width of the pane being drawn, and after the frame the pane in front's (0: not drawn yet).
     pub pane_w: std::cell::Cell<f32>,
+    /// A pane behind is being drawn: it has no 卡片墙, which is the front one's.
+    pub(crate) parked: std::cell::Cell<bool>,
     /// The page's header owns the window's top-left corner this frame (the traffic lights and the
     /// sidebar's button, with the sidebar closed): false under a strip, or in a pane to the right.
     pub corner: std::cell::Cell<bool>,
@@ -266,7 +277,7 @@ pub(crate) struct StripScroll {
 impl Default for Layout {
     fn default() -> Self {
         Layout { panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
-            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), corner: std::cell::Cell::new(true),
+            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), parked: Default::default(), corner: std::cell::Cell::new(true),
             hovered: None, strips: Default::default(), edge: None, edge_task: None, doc_drop: None, window_closed: false, places: Default::default() }
     }
 }
@@ -353,6 +364,22 @@ pub(crate) enum SavedNode {
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct SavedTab { #[serde(default, skip_serializing_if = "Option::is_none")] pub(crate) target: Option<String>, #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub(crate) pinned: bool }
 
+// Keep the actual selected tab, even if another tab shows the same document (#932).
+pub(crate) fn restore_selection(tabs: &mut Vec<SavedTab>, active: usize, known: impl Fn(&Option<String>) -> bool) -> usize {
+    let (mut original, mut kept, mut selected) = (0, 0, 0);
+    tabs.retain(|t| {
+        let keep = known(&t.target);
+        if keep {
+            if original == active { selected = kept; }
+            kept += 1;
+        }
+        original += 1;
+        keep
+    });
+    selected
+}
+
+
 thread_local! {
     /// The tab being dragged by its strip, until the button comes up: GPUI's drag stays inside its
     /// window, so a tab let go outside it is moved from here (`tab_drag_watch`).
@@ -393,13 +420,14 @@ pub use crate::shell::OpenIn;
 pub(crate) enum Landing { Front, Showing(u64), NewTab { front: bool }, Side, Window }
 
 /// Where `how` puts page `id`: the tabs drawn or not (a phone's width has one page), the tab in
-/// front pinned or not and what it shows, the tab already showing `id` if any.
-pub(crate) fn landing(how: OpenIn, tabs_on: bool, pinned: bool, front: Option<&str>, showing: Option<u64>, id: &str) -> Landing {
+/// front keeping its page or not (pinned, or 总是在新标签页打开文档) and what it shows, the tab
+/// already showing `id` if any. `jump`: a plain click goes to that one too, so a page is not open twice.
+pub(crate) fn landing(how: OpenIn, tabs_on: bool, pinned: bool, jump: bool, front: Option<&str>, showing: Option<u64>, id: &str) -> Landing {
     match how {
         OpenIn::Window => Landing::Window,
         _ if !tabs_on => Landing::Front,
         OpenIn::Here if pinned && front.is_some_and(|t| t != id) => showing.map_or(Landing::NewTab { front: true }, Landing::Showing),
-        OpenIn::Here => Landing::Front,
+        OpenIn::Here => showing.filter(|_| jump && front != Some(id)).map_or(Landing::Front, Landing::Showing),
         // a page a tab already shows brings that tab forward (Chrome's 切换到这个标签页)
         OpenIn::Tab | OpenIn::Behind => showing.map_or(Landing::NewTab { front: how == OpenIn::Tab }, Landing::Showing),
         OpenIn::Side => Landing::Side,
@@ -407,27 +435,6 @@ pub(crate) fn landing(how: OpenIn, tabs_on: bool, pinned: bool, front: Option<&s
 }
 
 impl Pane { pub(crate) fn clone_front(&self) -> u64 { self.tabs[self.active].id } }
-
-/// The tab in front's outline in its slot `b`: up from the slot's bottom left corner by an inward
-/// arc (`FLARE`), the face's side, its top rounded `TOP_R`, and down the other side to the bottom
-/// right corner by the mirrored arc.
-pub(crate) fn tab_face(b: Bounds<Pixels>) -> Option<Path> {
-    const K: f32 = 0.552_284_8;
-    let (x0, y0, w, h) = (b.left(), b.top(), b.size.width, b.size.height);
-    let (f, r) = (px(FLARE), px(TOP_R));
-    let p = |x: Pixels, y: Pixels| point(x0 + x, y0 + y);
-    let mut pb = PathBuilder::fill();
-    pb.move_to(p(px(0.), h));
-    pb.cubic_bezier_to(p(f, h - f), p(f * K, h), p(f, h - f + f * K));
-    pb.line_to(p(f, r));
-    pb.cubic_bezier_to(p(f + r, px(0.)), p(f, r - r * K), p(f + r - r * K, px(0.)));
-    pb.line_to(p(w - f - r, px(0.)));
-    pb.cubic_bezier_to(p(w - f, r), p(w - f - r + r * K, px(0.)), p(w - f, r - r * K));
-    pb.line_to(p(w - f, h - f));
-    pb.cubic_bezier_to(p(w, h), p(w - f, h - f + f * K), p(w - f * K, h));
-    pb.close();
-    pb.build().ok()
-}
 
 /// `h`'s tabs moved `dx` sideways (negative: toward the last tab), within their ends; says whether they moved.
 pub(crate) fn scroll_by(h: &ScrollHandle, dx: Pixels) -> bool {
@@ -534,12 +541,33 @@ pub(crate) fn drop_bar() -> Hsla { crate::design::color::muted_foreground() }
 mod tests {
     use super::{Anchors, Axis, Landing, Layout, OpenIn, Pane, SETTINGS, SavedNode, SavedTab, TRASH, Tab, View, landing, non_settings, saved_target_of, target_of};
 
+    #[test]
+    fn restore_duplicate_tab_after_removing_missing_files() {
+        let mut tabs = ["missing", "same", "other", "same"].map(|id| SavedTab { target: Some(id.into()), pinned: false }).into_iter().collect::<Vec<_>>();
+        tabs[3].pinned = true;
+        let active = super::restore_selection(&mut tabs, 3, |id| id.as_deref() != Some("missing"));
+        assert_eq!(active, 2);
+        assert!(tabs[active].pinned);
+        assert_eq!(super::restore_selection(&mut tabs, 20, |_| true), 0);
+    }
+
+    #[test]
+    fn dragging_the_live_tab_keeps_its_editor_in_front() {
+        let mut p = Pane { id: 10, tabs: (1..=3).map(|id| Tab { id, pinned: false, state: None }).collect(), active: 0, anchors: Anchors::default() };
+        for (before, expected) in [(None, [2, 3, 1]), (Some(2), [1, 2, 3]), (Some(3), [2, 1, 3])] {
+            let tab = p.tabs.remove(p.active);
+            p.insert_at(tab, before, Some(1));
+            assert_eq!(p.tabs[p.active].id, 1);
+            assert_eq!(p.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), expected);
+        }
+    }
+
     /// A pinned tab keeps its page (社群 2026-12-16: a link or a search result replaced it): what
     /// it would show opens in a new tab beside it, or in the tab already showing it; anything
     /// else it may still show itself (its own page again, the empty page it started on).
     #[test]
     fn a_pinned_tab_keeps_its_page() {
-        let open = |how, pinned, front: Option<&str>, showing| landing(how, true, pinned, front, showing, "b");
+        let open = |how, pinned, front: Option<&str>, showing| landing(how, true, pinned, true, front, showing, "b");
         assert_eq!(open(OpenIn::Here, false, Some("a"), None), Landing::Front);
         assert_eq!(open(OpenIn::Here, true, Some("a"), None), Landing::NewTab { front: true });
         assert_eq!(open(OpenIn::Here, true, Some("a"), Some(7)), Landing::Showing(7), "the tab already on it comes forward");
@@ -548,12 +576,22 @@ mod tests {
         assert_eq!(open(OpenIn::Here, true, Some(SETTINGS), None), Landing::NewTab { front: true }, "设置 over a pinned page");
     }
 
+    /// A plain click on a page open in another tab goes there; back and forward stay in their own tab.
+    #[test]
+    fn a_page_already_open_is_not_opened_twice() {
+        let open = |jump, front, showing| landing(OpenIn::Here, true, false, jump, front, showing, "b");
+        assert_eq!(open(true, Some("a"), Some(7)), Landing::Showing(7));
+        assert_eq!(open(true, Some("a"), None), Landing::Front);
+        assert_eq!(open(true, Some("b"), Some(1)), Landing::Front, "its own page");
+        assert_eq!(open(false, Some("a"), Some(7)), Landing::Front, "back and forward");
+    }
+
     /// ⌘-click and a middle click leave a new tab behind, 在新标签页中打开 brings it forward, a tab
     /// already on the page comes forward instead (Chrome's 切换到这个标签页); 在右侧打开 and
     /// 在新窗口中打开 do what they say; with no tabs drawn (a phone) everything opens in place but a window.
     #[test]
     fn held_keys_and_menu_items_pick_the_tab() {
-        let open = |how, showing| landing(how, true, false, Some("a"), showing, "b");
+        let open = |how, showing| landing(how, true, false, true, Some("a"), showing, "b");
         assert_eq!(open(OpenIn::Behind, None), Landing::NewTab { front: false });
         assert_eq!(open(OpenIn::Tab, None), Landing::NewTab { front: true });
         assert_eq!(open(OpenIn::Tab, Some(3)), Landing::Showing(3));
@@ -561,9 +599,9 @@ mod tests {
         assert_eq!(open(OpenIn::Side, None), Landing::Side);
         assert_eq!(open(OpenIn::Window, None), Landing::Window);
         for how in [OpenIn::Here, OpenIn::Tab, OpenIn::Behind, OpenIn::Side] {
-            assert_eq!(landing(how, false, true, Some("a"), None, "b"), Landing::Front, "{how:?} without tabs");
+            assert_eq!(landing(how, false, true, true, Some("a"), Some(3), "b"), Landing::Front, "{how:?} without tabs");
         }
-        assert_eq!(landing(OpenIn::Window, false, false, None, None, "b"), Landing::Window);
+        assert_eq!(landing(OpenIn::Window, false, false, true, None, None, "b"), Landing::Window);
         assert_eq!(OpenIn::held(true), OpenIn::Behind);
         assert_eq!(OpenIn::held(false), OpenIn::Here);
     }
@@ -585,6 +623,9 @@ mod tests {
             ("app/web_state.rs", 2),
             // a phone's: one page, no tabs (a card held over a folder, 返回, the folder list)
             ("app/session/card_drag.rs", 1), ("app/cloud/mod.rs", 1),
+            // 三栏's column read through as Notes' list: the next note in the same tab, unless the tab
+            // is pinned or another shows it (then `open_in`)
+            ("app/session/three_pane.rs", 1),
             // a phone's page stack going back (‹, the edge swipe, the system's back)
             ("app/nav_history.rs", 1),
             // the release self-test: a folder hovered, a folder deleted while open

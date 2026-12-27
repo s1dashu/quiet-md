@@ -1166,6 +1166,14 @@ mod tests {
     }
 
     #[test]
+    fn bare_square_root_reserves_the_radical_width() {
+        for src in [r"\sqrt n", r"\sqrt 2", r"\sqrt[3]x"] {
+            let html = render_html(src, false).unwrap();
+            assert!(html.contains("padding-left:"), "{html}");
+        }
+    }
+
+    #[test]
     fn katex_html_parses() {
         let html = render_html("\\frac{a}{b}+\\sqrt{x}", false).unwrap();
         let root = parse(&html).unwrap();

@@ -53,6 +53,9 @@ pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> anyhow::Resul
     Ok(editor)
 }
 
+/// `editor`, begun on a blank card, writes document `id` from here on (`card_wall`).
+pub(crate) fn adopt(id: &str, editor: &Entity<Editor>) { OPEN.with(|o| o.borrow_mut().push((id.to_string(), editor.downgrade()))); }
+
 /// `editor` changed: the windows and the other views showing its document follow at once.
 pub(crate) fn mirror(id: &str, editor: &Entity<Editor>, cx: &mut App) {
     let core = editor.read(cx).core.clone();

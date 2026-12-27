@@ -12,9 +12,23 @@ pub const BODY_MIN: f32 = 9.;
 /// A card's headings stay below its title (14pt, `thumb_page_with`), however big the scale makes them.
 pub const HEADING_MAX: f32 = 13.;
 
+/// Drawn for a 卡片墙.
+pub fn on_wall() -> bool { AT.with(|a| a.get()).is_some() }
+/// A heading's most, at the scale pages are drawn at now.
+pub fn heading_max() -> f32 { if on_wall() { f32::MAX } else { HEADING_MAX } }
 /// What a card draws the page at: `SCALE`, raised until the body is `BODY_MIN`.
-pub fn scale() -> f32 { (BODY_MIN / theme::body_size().max(1.)).max(SCALE) }
+pub fn scale() -> f32 { AT.with(|a| a.get()).unwrap_or_else(|| (BODY_MIN / theme::body_size().max(1.)).max(SCALE)) }
+thread_local! { static AT: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) }; }
+/// `f` with pages drawn at `k` of the editor's size (a 卡片墙's cards, read where they are).
+pub fn with_scale<R>(k: f32, f: impl FnOnce() -> R) -> R {
+    let was = AT.with(|a| a.replace(Some(k)));
+    let r = f();
+    AT.with(|a| a.set(was));
+    r
+}
 pub const RADIUS: f32 = 10.;
+/// A picture's corners: on a 卡片墙 the editor's own (`editor::image`), so opening a card moves nothing.
+pub fn picture_radius() -> f32 { if on_wall() { 5. } else { RADIUS } }
 // Keep the existing callout's closed border: a focus decoration is a separate
 // quote treatment, not a replacement for a stored border colour.
 pub const CALLOUT_RADIUS: f32 = 8.;

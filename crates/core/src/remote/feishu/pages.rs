@@ -78,7 +78,7 @@ impl Pages for StorePages {
             if e.meta.local() { continue }
             let folder = e.meta.folder.is_some();
             if folder && note_of.contains_key(&e.id) { continue }
-            if !folder && !matches!(e.meta.kind, DocKind::Doc | DocKind::Table) { continue }
+            if !folder && (e.meta.pdf() || !matches!(e.meta.kind, DocKind::Doc | DocKind::Table)) { continue }
             // a 正文 sits under its folder's parent
             let parent_of = |id: &str| entries.iter().find(|x| x.id == id).and_then(|x| x.meta.parent.clone());
             let parent = match notes.get(e.id.as_str()) { Some(f) => parent_of(f), None => e.meta.parent.clone() }.map(|p| shown(&p)).unwrap_or_default();

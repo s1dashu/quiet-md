@@ -33,9 +33,10 @@ pub(crate) const PAD: f32 = menu::PAD;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Item { Setup, View, Read, Typewriter, Paragraph, FocusToggle, Refs, Mark, OnTop, Find, IndentAll, Move, Pin, Lock, Child, Window, Copy, Template, CopyMenu, Export, UploadPictures, CopyMd, CopyPath, CopyRel, Print, Info, History, PageComment, Comments, Delete, Shortcuts, Settings, Rule }
 
-/// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file.
+/// The page open: a document, one with a 画板 opened in its place, a 画板 file, a 数据库 file
+/// (a PDF from a folder too: a file's own things, no text of its own).
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Page { Doc, Board, BoardFile, Table }
+pub(crate) enum Page { Doc, Board, BoardFile, Table, Pdf }
 
 pub(crate) fn items(page: Page, child: bool) -> Vec<Item> {
     use Item::*;
@@ -52,6 +53,8 @@ pub(crate) fn items(page: Page, child: bool) -> Vec<Item> {
         Page::BoardFile => vec![top_rule, &[Move, Pin, Lock, Rule, Window, Copy, Template, Rule, CopyMenu, Export, Rule, Info, History, Rule, Delete, Rule, Settings]],
         // a 数据库 file: the file's own things; finding, exporting and copying are the table's (its bar)
         Page::Table => vec![top_rule, &[Move, Pin, Lock, Rule, Window, Copy, Template, Rule, CopyMenu, Rule, History, Rule, Delete, Rule, Settings]],
+        // a PDF: read and searched, never written, so no versions of it and no template
+        Page::Pdf => vec![top, &[Find, Rule, Move, Pin, Rule, Window, Copy, Rule, CopyMenu, Rule, Delete, Rule, Settings]],
     };
     // the web and a phone have one window: no 在新窗口中打开; 复制 › only when it holds something; 设置 last
     // (#832: with the sidebar closed it was out of reach), not on a phone, whose pages list it
@@ -68,7 +71,7 @@ pub(crate) fn sub_items(page: Page) -> SubItems {
     let view: Vec<Item> = match page {
         Page::Doc => vec![Read, Typewriter, Paragraph, FocusToggle, Rule, Refs, Mark],
         Page::Board => vec![Read, Rule, Refs],
-        Page::BoardFile | Page::Table => vec![],
+        Page::BoardFile | Page::Table | Page::Pdf => vec![],
     };
     let copy: &[Item] = if matches!(page, Page::Doc | Page::Board) { &[CopyMd, CopyPath, CopyRel] } else { &[CopyPath, CopyRel] };
     // nor a path another program can open on the web or a phone (copy_path; a phone's are inside the app)

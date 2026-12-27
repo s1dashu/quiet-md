@@ -352,7 +352,8 @@ impl R<'_> {
                         e.add_column(gid, i + 1, window, cx);
                     }),
                 )
-                .tip_above(crate::l10n::text("新增分栏"), None)
+                // its own element: one takes one hover listener, and the circle's is above
+                .child(div().id(("gap-add-tip", key)).absolute().inset_0().tip_above(crate::l10n::text("新增分栏"), None))
                 .when(!circle_hover, |d| d.child(div().size(px(3.)).rounded_full().bg(theme::c(craft::N400))))
                 .when(circle_hover, |d| {
                     // The pin grows from its centre (scale 0 → 1, 0.15s).
@@ -390,5 +391,30 @@ impl R<'_> {
             .children(circle);
         let gap = div().id(("gap", key)).w(px(width)).flex_none().relative().child(strip);
         if last { gap.absolute().top_0().bottom_0().left(relative(1.)) } else { gap }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Editor;
+    use gpui::{AppContext as _, Modifiers, TestAppContext, point, px, size};
+
+    /// The + between columns has a hover of its own and a tooltip: both hear the pointer.
+    #[gpui::test]
+    fn the_add_column_circle_hears_the_pointer_with_its_tooltip(cx: &mut TestAppContext) {
+        let doc = crate::docxml::parse("<title>t</title><grid><column width-ratio=\"0.5\"><p>a</p></column><column width-ratio=\"0.5\"><p>b</p></column></grid>").unwrap();
+        let (editor, mut cx) = crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| Editor::new(doc, 0, None, window, cx)));
+        cx.simulate_resize(size(px(1000.), px(700.)));
+        let grid = cx.update(|_, cx| editor.read(cx).core.doc.blocks[0].id);
+        editor.update(&mut cx, |e, cx| { e.gap_hover = Some((grid, 0, false)); cx.notify(); });
+        let draw = |cx: &mut gpui::VisualTestContext| { cx.run_until_parked(); cx.update(|window, cx| { window.refresh(); let a = window.draw(cx); a.clear(cx); }); cx.run_until_parked(); };
+        draw(&mut cx);
+        draw(&mut cx);
+        // down the gap between the two columns, until the circle above it answers
+        let heard = (0..100).any(|y| {
+            cx.simulate_mouse_move(point(px(500.), px(4. * y as f32)), None, Modifiers::default());
+            cx.update(|_, cx| editor.read(cx).gap_hover) == Some((grid, 0, true))
+        });
+        assert!(heard);
     }
 }

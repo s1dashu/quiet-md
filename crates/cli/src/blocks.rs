@@ -194,6 +194,56 @@ pub fn from_markdown(md: &str) -> Vec<Block> {
     fdl_core::api::convert::paste::markdown_to_blocks(md, off)
 }
 
+/// Markdown has no separate file-card syntax. Only restore a card for the very same
+/// link in the original cell; never infer an attachment from an arbitrary pasted URL.
+pub fn keep_cell_files(old: &Block, new: &mut Block, root: &std::path::Path) {
+    let (BlockKind::Table(before), BlockKind::Table(after)) = (&old.kind, &mut new.kind) else { return };
+    for (row, dest) in before.rows.iter().zip(&mut after.rows) {
+        for (cell, target) in row.iter().zip(dest) {
+            // Markdown carries the source and caption, but not the crop or original path spelling.
+            let mut pictures = cell.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Image { .. }));
+            for b in &mut target.blocks {
+                if !matches!(b.kind, BlockKind::Image { .. }) { continue }
+                let Some(old) = pictures.next() else { break };
+                let rendered = |item: &Block| fdl_core::api::convert::markdown::clipboard(None, std::slice::from_ref(item), root, None);
+                if rendered(old) == rendered(b) {
+                    b.kind = old.kind.clone();
+                    b.align = old.align;
+                }
+            }
+            let mut cards: Vec<_> = cell.blocks.iter().filter_map(|b| {
+                let BlockKind::File(f) = &b.kind else { return None };
+                if f.src.is_empty() { return None }
+                let md = fdl_core::api::convert::markdown::clipboard(None, std::slice::from_ref(b), root, None);
+                Some((inline_text(md.trim_end(), false), b.kind.clone()))
+            }).collect();
+            if cards.is_empty() { continue }
+            let mut out = vec![];
+            for b in std::mem::take(&mut target.blocks) {
+                if b.kind != BlockKind::Text { out.push(b); continue }
+                let (mut start, mut at) = (0, 0);
+                for line in b.text.text.split('\n') {
+                    let end = at + line.len();
+                    if let Some(i) = cards.iter().position(|(text, _)| text.text == line && *text == b.text.slice(at..end)) {
+                        let mut push = |kind, text| { let mut part = Block::new(kind, text); part.align = b.align; out.push(part); };
+                        if start < at { push(BlockKind::Text, b.text.slice(start..at - 1)); }
+                        push(cards.remove(i).1, RichText::default());
+                        start = end + 1;
+                    }
+                    at = end + 1;
+                }
+                if start == 0 { out.push(b); }
+                else if start <= b.text.text.len() {
+                    let mut tail = b;
+                    tail.text = tail.text.slice(start..tail.text.text.len());
+                    out.push(tail);
+                }
+            }
+            target.blocks = out;
+        }
+    }
+}
+
 /// One line of Markdown as rich text (inline styles and links).
 pub fn inline_text(s: &str, code: bool) -> RichText { if code { RichText::plain(s) } else { fdl_core::api::convert::paste::md_inline(s) } }
 

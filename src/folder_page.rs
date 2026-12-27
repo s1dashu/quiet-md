@@ -9,6 +9,7 @@ pub(crate) mod bs;
 mod text_preview;
 #[path = "folder_header.rs"]
 pub(crate) mod header;
+mod loose;
 mod pictures;
 mod masonry_page;
 pub(crate) mod menus;
@@ -25,6 +26,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 pub(crate) use crate::page_order::*;
+pub(crate) use loose::{Loose, PICTURES};
+pub(crate) use masonry_page::{add_label, gallery_label, untitled_gallery};
 
 /// A card's title steps this far right in 批量管理, past its checkbox (`geo.checkbox` and a gap).
 pub(crate) const CHECK_ROOM: f32 = 24.;
@@ -67,7 +70,10 @@ type Grids = HashMap<crate::model::BlockId, Rc<crate::table::still::Thumb>>;
 /// `tables`: the 数据库 files the page shows (their rows drawn in the card), saved apart from the page.
 /// `listed`: for a preview with a child-page list, the entries' generation and the card's own
 /// stamp it was built against; the same pair needs no new look at the page's siblings.
-pub(crate) struct ThumbContent { pub(crate) blocks: Vec<crate::model::Block>, pub(crate) eqnos: EquationNumbers, pub(crate) grids: Grids, pub(crate) has_subpages: bool, pub(crate) tables: Vec<String>, pub(crate) listed: (u64, u64) }
+pub(crate) struct ThumbContent { pub(crate) blocks: Vec<crate::model::Block>, pub(crate) eqnos: EquationNumbers, pub(crate) grids: Grids, pub(crate) has_subpages: bool, pub(crate) tables: Vec<String>, pub(crate) listed: (u64, u64),
+    /// Where the to-dos' boxes were drawn, for a 卡片墙's card, whose boxes are ticked there.
+    pub(crate) boxes: TodoBoxes }
+pub(crate) type TodoBoxes = Rc<RefCell<HashMap<crate::model::BlockId, Bounds<Pixels>>>>;
 pub(crate) type Thumb = Rc<ThumbContent>;
 
 /// The files of the 数据库 blocks in `blocks`, at any depth.
@@ -322,7 +328,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
     let metrics = bs::typography(&b.kind);
     let (font_size, line_height) = if cell && !matches!(b.kind, BlockKind::Heading { .. } | BlockKind::Code { .. }) { (14., 22.) } else { (metrics.size, metrics.line_height) };
     // A heading no bigger than the card's title: its line shrinks with it.
-    let shrink = if matches!(b.kind, BlockKind::Heading { .. }) { (bs::HEADING_MAX / (font_size * s)).min(1.) } else { 1. };
+    let shrink = if matches!(b.kind, BlockKind::Heading { .. }) { (bs::heading_max() / (font_size * s)).min(1.) } else { 1. };
     let spec = thumb_spec(b, ink, quote);
     let color = spec.color;
     let mut node = div().w_full().min_w_0().flex_none().flex().flex_col()
@@ -336,16 +342,16 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
             let ratio = width.unwrap_or(690.).max(1.) / height.unwrap_or(460.).max(1.);
             node = match b.align { crate::model::Align::Left | crate::model::Align::Justify => node.items_start(), crate::model::Align::Center => node.items_center(), crate::model::Align::Right => node.items_end() };
             // Reserve the proportional height at the available width before loading.
-            let media = div().relative().flex_none().w_full().max_w_full().overflow_hidden().when_some(*width, |d, w| d.w(px(w * s)))
+            let media = div().relative().flex_none().w_full().max_w_full().overflow_hidden().when_some(width.filter(|w| !bs::on_wall() || w * s < 190.), |d, w| d.w(px(w * s)))
                 .map(|mut d| { d.style().aspect_ratio = Some(ratio); d });
             node = node.child(if let Some(path) = path {
                 // The web demo fetches pictures on first use: an empty frame until then.
                 if fdl_core::vfs::pending(&path) { media.into_any_element() } else {
-                media.child(picture(&path, thumb_long(width.unwrap_or(690.).min(690.), ratio) * s).absolute().inset_0().size_full().min_w_0().min_h_0().rounded(px(bs::RADIUS * s)).object_fit(ObjectFit::Contain)).into_any_element() }
+                media.child(picture(&path, thumb_long(width.unwrap_or(690.).min(690.), ratio) * s).absolute().inset_0().size_full().min_w_0().min_h_0().rounded(px(bs::picture_radius() * s)).object_fit(ObjectFit::Contain)).into_any_element() }
             } else {
-                media.rounded(px(bs::RADIUS * s)).bg(bs::code_surface()).flex().items_center().justify_center().child(icon("image-broken", 24. * s, Theme::text_disabled())).into_any_element()
+                media.rounded(px(bs::picture_radius() * s)).bg(bs::code_surface()).flex().items_center().justify_center().child(icon("image-broken", 24. * s, Theme::text_disabled())).into_any_element()
             });
-            return node.when_some(caption.as_ref().filter(|c| !c.is_empty()), |d, caption| d.child(div().w_full().max_w_full().when_some(*width, |d, w| d.w(px(w * s))).mt(px(6. * s)).text_size(px(13. * s)).line_height(px(20. * s)).text_color(Theme::text_caption()).text_center().child(caption.clone()))).into_any_element();
+            return node.when_some(caption.as_ref().filter(|c| !c.is_empty()), |d, caption| d.child(div().w_full().max_w_full().when_some(width.filter(|w| !bs::on_wall() || w * s < 190.), |d, w| d.w(px(w * s))).mt(px(6. * s)).text_size(px(13. * s)).line_height(px(20. * s)).text_color(Theme::text_caption()).text_center().child(caption.clone()))).into_any_element();
         }
         BlockKind::Divider => return node.h(px(25. * s)).justify_center().child(div().h(px(s)).w_full().bg(Theme::line_divider())).into_any_element(),
         BlockKind::Grid => node = node.flex_row().gap(px(20. * s)),
@@ -450,11 +456,17 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, ink: Option<Hsla>, quot
                 _ => div().size(px(5. * s)).bg(Theme::text_caption()),
             }).into_any_element()),
             BlockKind::Ordered { seq } => Some(div().min_w(px(18. * s)).mr(px(6. * s)).flex_none().text_color(Theme::text_caption()).child(fdl_core::editor::core::ordered_marker(seq.unwrap_or(1), list_depth)).into_any_element()),
-            BlockKind::Todo { done } => Some(div().w(px(24. * s)).h(px(line_height * s)).flex_none().flex().items_center().child(div().size(px(16. * s)).rounded(px(4. * s)).border(px(s)).border_color(if done { Theme::primary_500() } else { Theme::text_disabled() }).bg(if done { Theme::primary_500() } else { Theme::bg_body() }).flex().items_center().justify_center().when(done, |d| d.child(icon("todo-check", 12. * s, gpui::white())))).into_any_element()),
+            BlockKind::Todo { done } => Some(div().w(px(24. * s)).h(px(line_height * s)).flex_none().flex().items_center().when(bs::on_wall(), |d| { let (at, id) = (th.boxes.clone(), b.id); d.child(canvas(move |b, _, _| { at.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size(px(16. * s))) }).child(div().size(px(16. * s)).rounded(px(4. * s)).border(px(s)).border_color(if done { Theme::primary_500() } else { Theme::text_disabled() }).bg(if done { Theme::primary_500() } else { Theme::bg_body() }).flex().items_center().justify_center().when(done, |d| d.child(icon("todo-check", 12. * s, gpui::white())))).into_any_element()),
             _ => None,
         };
         let text = if b.text.runs.iter().any(|r| r.marks.inline.as_ref().is_some_and(|i| i.equation().is_some())) {
             text_preview::PreviewText { text: b.text.clone(), runs, size: font_size * s, line_height: line_height * s, align: b.align, eq_counter: th.eqnos.get(&b.id).copied().unwrap_or(0) }.into_any_element()
+        } else if bs::on_wall() {
+            // read where it is and edited in the same place: set as the editor sets it, so opening it moves no word
+            let mut spec = spec.clone();
+            (spec.size, spec.line_height) = (font_size, line_height);
+            if let BlockKind::Heading { level, .. } = b.kind { (spec.weight, spec.font) = (theme::heading_weight(level), Some(theme::heading_font(level)).filter(|f| *f != theme::body_font())); }
+            crate::editor::catalogue::still_text(b.id, &b.text, spec, b.align).into_any_element()
         } else { StyledText::new(b.text.text.clone()).with_runs(runs).into_any_element() };
         node = node.child(div().flex().items_start().children(marker).child(div().min_w_0().flex_1().map(|d| match b.align { crate::model::Align::Center => d.text_center(), crate::model::Align::Right => d.text_right(), _ => d }).child(text)));
     }
@@ -536,6 +548,12 @@ pub struct FolderPage {
     pub(crate) list_hover: Option<SharedString>,
     /// 瀑布流 (`masonry`): its scroll, springs, pictures and viewer.
     pub(crate) masonry: Rc<crate::masonry::Masonry>,
+    /// The ordinary folder whose 「图片」 card is open: its page shows the pictures in it.
+    pub(crate) pics_open: Option<String>,
+    /// A 图库 with notes in it (put there from outside) lists them under its line.
+    pub(crate) gallery_notes: bool,
+    /// The right-click menu of a picture: which, and where.
+    pub(crate) pic_menu: Option<(std::sync::Arc<std::path::Path>, Point<Pixels>)>,
 }
 
 pub(crate) struct Level { pub(crate) key: (u64, u64), pub(crate) parent: Option<String>, pub(crate) order: Order, pub(crate) entries: Rc<Vec<Entry>> }
@@ -573,6 +591,9 @@ impl Default for FolderPage {
             level: Default::default(),
             list_hover: None,
             masonry: Default::default(),
+            pics_open: None,
+            gallery_notes: false,
+            pic_menu: None,
         }
     }
 }
@@ -685,7 +706,7 @@ impl FolderPage {
                 if q.len() >= 128 { q.remove(0); }
                 q.push((e.clone(), entries.generation()));
             }
-            return self.thumbs.borrow().get(&e.id).map(|(_, t, _)| t.clone()).unwrap_or_else(|| Rc::new(ThumbContent { blocks: vec![], eqnos: HashMap::new(), grids: HashMap::new(), has_subpages: false, tables: vec![], listed: (0, 0) }));
+            return self.thumbs.borrow().get(&e.id).map(|(_, t, _)| t.clone()).unwrap_or_else(|| Rc::new(ThumbContent { blocks: vec![], eqnos: HashMap::new(), grids: HashMap::new(), has_subpages: false, tables: vec![], listed: (0, 0), boxes: Default::default() }));
         }
         // Building the whole library tree for each new card stalls a grid. Only a child-page
         // list needs it, either to check a cached list or to fill one just read.
@@ -704,7 +725,7 @@ impl FolderPage {
             cached_tables.hash(&mut full_stamp);
             if *m == full_stamp.finish() {
                 *used = web_time::Instant::now();
-                *t = Rc::new(ThumbContent { blocks: t.blocks.clone(), eqnos: t.eqnos.clone(), grids: t.grids.clone(), has_subpages: true, tables: t.tables.clone(), listed });
+                *t = Rc::new(ThumbContent { blocks: t.blocks.clone(), eqnos: t.eqnos.clone(), grids: t.grids.clone(), has_subpages: true, tables: t.tables.clone(), listed, boxes: Default::default() });
                 return t.clone();
             }
             list = Some((children, children_stamp));
@@ -756,7 +777,7 @@ impl FolderPage {
             tt.hash(&mut base);
             (entries.generation(), base.finish())
         } else { listed };
-        let t: Thumb = Rc::new(ThumbContent { blocks, eqnos, grids, has_subpages, tables, listed });
+        let t: Thumb = Rc::new(ThumbContent { blocks, eqnos, grids, has_subpages, tables, listed, boxes: Default::default() });
         // A failed read (mid-write by another process, still in iCloud) is not
         // remembered: the card would stay blank until the document changes.
         if !read { return t; }
@@ -920,7 +941,7 @@ pub(crate) fn weight3(mut d: Div) -> Div {
 
 /// A document's icon: its emoji, or the monochrome page glyph.
 pub(crate) fn entry_icon(e: &Entry) -> AnyElement {
-    if e.meta.folder.is_some() && e.note.is_none() { return icon("folder", 22., Theme::icon()).mr(px(13.)).into_any_element(); }
+    if e.meta.folder.is_some() && e.note.is_none() { return icon(crate::search::folder_glyph(&e.meta), 22., Theme::icon()).mr(px(13.)).into_any_element(); }
     match &e.icon {
         _ if e.meta.named_by_file() => crate::search::doc_icon_named(crate::search::file_glyph(&e.meta)).mr(px(12.)).into_any_element(),
         Some(em) => div().size(px(24.)).mr(px(12.)).flex_none().flex().items_center().justify_center().text_size(px(18.)).child(em.clone()).into_any_element(),

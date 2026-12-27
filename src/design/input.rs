@@ -50,7 +50,7 @@ pub struct Input {
     pub size: f32,
     pub line_height: f32,
     pub mono: bool,
-    pub color: Hsla,
+    pub color: Option<Hsla>,
     pub placeholder_color: Hsla,
     pub max_len: Option<usize>,
     /// Only digits get in, full-width ones as ASCII (a sign-in code); a phone shows its number keyboard.
@@ -104,7 +104,7 @@ impl Input {
             // macOS's control text: 13pt.
             size: 13., line_height: 20., mono: false,
             // the text field's look (`input::TextField`), kept as it was
-            color: crate::theme::Theme::text(), placeholder_color: crate::theme::Theme::text_placeholder(),
+            color: None, placeholder_color: crate::theme::Theme::text_placeholder(),
             max_len: None, digits: false, email: false, masked: false, tab_events: false,
             pending: Pending::default(), placeholder, shown: (false, None), marked: Rc::default(), at: Rc::default(), me: cx.entity().downgrade(), _subs: vec![sub],
         }
@@ -166,8 +166,8 @@ impl Input {
     /// as the text field drew them, so Kit's are left clear: a colour with no alpha is "unset" to
     /// it (its theme's then), so nearly none.
     fn style(&self) -> InputEditorStyle {
-        let clear = Hsla { a: 1e-6, ..self.color };
-        InputEditorStyle { foreground: self.color, muted_foreground: self.placeholder_color, selection: clear, caret: clear, ..Default::default() }
+        let clear = Hsla { a: 1e-6, ..field_ink(self.color) };
+        InputEditorStyle { foreground: field_ink(self.color), muted_foreground: self.placeholder_color, selection: clear, caret: clear, ..Default::default() }
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -270,6 +270,9 @@ impl InputHandler for Handler {
     fn text_input_editable_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> { self.inner.text_input_editable_range(window, cx) }
 }
 
+// Settings fields can outlive the theme they were created in (#953).
+fn field_ink(custom: Option<Hsla>) -> Hsla { custom.unwrap_or_else(crate::theme::Theme::text) }
+
 impl Render for Input {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(window, cx);
@@ -284,7 +287,7 @@ impl Render for Input {
         let scale = window.scale_factor();
         div()
             .flex().flex_1().min_w_0().relative().h(px((self.line_height * scale).ceil() / scale))
-            .text_size(px(self.size)).line_height(px(self.line_height)).text_color(self.color)
+            .text_size(px(self.size)).line_height(px(self.line_height)).text_color(field_ink(self.color))
             // the text field's face: the UI's (or mono), Chinese from PingFang SC (`rich_text::font_for`)
             .font(Font {
                 family: if self.mono { crate::editor_theme::mono_font().into() } else { crate::editor_theme::ui_family().into() },
@@ -350,6 +353,18 @@ fn marks(me: &Entity<Input>, b: Bounds<Pixels>, caret: bool, window: &mut Window
 #[cfg(test)]
 mod tests {
     use super::admit;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn field_ink_tracks_theme_unless_overridden() {
+        use super::field_ink;
+        let light = crate::theme::with_dark(false, || field_ink(None));
+        crate::theme::with_dark(true, || {
+            assert_ne!(light, field_ink(None));
+            assert_eq!(field_ink(None), crate::theme::Theme::text());
+            assert_eq!(field_ink(Some(light)), light);
+        });
+    }
 
     #[test]
     fn admits_an_address_and_a_code() {

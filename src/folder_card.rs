@@ -416,6 +416,11 @@ pub(crate) struct FileDrop {
     sy: usize,
     dirs: usize,
     other: usize,
+    /// The pictures among them, and whether they are over a 图库 (its page or its card), which takes those.
+    pics: usize,
+    gallery: bool,
+    /// Over a 卡片笔记夹, which takes pictures too, a card for each.
+    wall: bool,
     pub(crate) at: Point<Pixels>,
     /// The folder card under the pointer.
     pub(crate) over: Option<String>,
@@ -446,7 +451,7 @@ pub(crate) const ART_H: f32 = 168.;
 
 impl FileDrop {
     pub(crate) fn new(paths: Vec<std::path::PathBuf>) -> Self {
-        let (mut md, mut xml, mut csv, mut sy, mut dirs, mut other) = (0, 0, 0, 0, 0, 0);
+        let (mut md, mut xml, mut csv, mut sy, mut dirs, mut other, mut pics) = (0, 0, 0, 0, 0, 0, 0);
         for p in &paths {
             if p.fs_is_dir() { dirs += 1; }
             else if crate::local_files::is_markdown_path(p) { md += 1; }
@@ -454,9 +459,10 @@ impl FileDrop {
             else if crate::transfer::is_csv_path(p) { csv += 1; }
             else if crate::transfer::is_siyuan_zip(p) { sy += 1; }
             else { other += 1; }
+            if crate::masonry::files::only_pictures(std::slice::from_ref(p)).len() == 1 { pics += 1; }
         }
         Self {
-            paths, md, xml, csv, sy, dirs, other, at: point(px(0.), px(0.)), over: None, zone: Default::default(), inside: false, drop_at: point(px(0.), px(0.)),
+            paths, md, xml, csv, sy, dirs, other, pics, gallery: false, wall: false, at: point(px(0.), px(0.)), over: None, zone: Default::default(), inside: false, drop_at: point(px(0.), px(0.)),
             show: Fade::new(0., 240., 21.), veil: Fade::new(0., 160., 25.), arm: Fade::new(0., 300., 23.),
             dip: Fade::new(0., 520., 15.), land: Fade::new(0., 150., 21.), shake: Fade::new(0., 700., 9.),
             // Each paper surfaces a little after the one in front.
@@ -465,7 +471,8 @@ impl FileDrop {
         }
     }
 
-    pub(crate) fn importable(&self) -> usize { self.md + self.xml + self.csv + self.sy + self.dirs }
+    /// What would go in: the pictures into a 图库, what can be imported into any other folder.
+    pub(crate) fn importable(&self) -> usize { if self.gallery { self.pics } else { self.md + self.xml + self.csv + self.sy + self.dirs + if self.wall { self.pics } else { 0 } } }
 
     /// The pointer went somewhere else that takes the drop (the sidebar).
     pub(crate) fn leave(&mut self) { if self.landed.is_none() { self.leaving = true; } }
@@ -473,18 +480,26 @@ impl FileDrop {
     /// "2 个 Markdown 文件 · 1 个文件夹".
     pub(crate) fn summary(&self) -> String {
         let mut parts = vec![];
+        if self.gallery {
+            let other = self.paths.len() - self.pics;
+            if self.pics > 0 { parts.push(crate::localized_count!(self.pics, "{} 张图片", "{} picture", "{} pictures", self.pics)); }
+            if other > 0 && !parts.is_empty() { parts.push(crate::localized_format!("{} 个不支持的文件会被跳过", "{} unsupported skipped", other)); }
+            return parts.join(" · ")
+        }
         if self.md > 0 { parts.push(crate::localized_count!(self.md, "{} 个 Markdown 文件", "{} Markdown file", "{} Markdown files", self.md)); }
         if self.xml > 0 { parts.push(crate::localized_count!(self.xml, "{} 个 DocxXML 文件", "{} DocxXML file", "{} DocxXML files", self.xml)); }
         if self.csv > 0 { parts.push(crate::localized_count!(self.csv, "{} 个 CSV 文件", "{} CSV file", "{} CSV files", self.csv)); }
         if self.sy > 0 { parts.push(crate::localized_count!(self.sy, "{} 个思源笔记导出包", "{} SiYuan export", "{} SiYuan exports", self.sy)); }
         if self.dirs > 0 { parts.push(crate::localized_count!(self.dirs, "{} 个文件夹", "{} folder", "{} folders", self.dirs)); }
-        if self.other > 0 && !parts.is_empty() { parts.push(crate::localized_format!("{} 个不支持的文件会被跳过", "{} unsupported skipped", self.other)); }
+        if self.wall && self.pics > 0 { parts.push(crate::localized_count!(self.pics, "{} 张图片", "{} picture", "{} pictures", self.pics)); }
+        let other = if self.wall { self.other.saturating_sub(self.pics) } else { self.other };
+        if other > 0 && !parts.is_empty() { parts.push(crate::localized_format!("{} 个不支持的文件会被跳过", "{} unsupported skipped", other)); }
         parts.join(" · ")
     }
 
     /// The front paper's tag: what kind of file leads.
     pub(crate) fn tag(&self) -> Option<&'static str> {
-        if self.md > 0 { Some("MD") } else if self.xml > 0 { Some("XML") } else if self.csv > 0 { Some("CSV") } else if self.sy > 0 { Some("SY") } else { None }
+        if self.gallery { None } else if self.md > 0 { Some("MD") } else if self.xml > 0 { Some("XML") } else if self.csv > 0 { Some("CSV") } else if self.sy > 0 { Some("SY") } else { None }
     }
 }
 

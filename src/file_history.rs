@@ -10,7 +10,9 @@ pub(crate) struct Record { pub(crate) token: u64, pub(crate) label: &'static str
     pub(crate) tops: Vec<fdl_core::top_folders::TopFolderEntry>,
     /// Places only, no file touched: 置顶's (id, `pin_order` before, after) and the top-level folders'
     /// order (keys before, after), dragged by hand.
-    pub(crate) places: Places }
+    pub(crate) places: Places,
+    /// Pictures this step put elsewhere, from where to where (`masonry::files`).
+    pub(crate) pics: Vec<(std::path::PathBuf, std::path::PathBuf)> }
 
 #[derive(Clone, Default)]
 pub(crate) struct Places { pub pins: Vec<(String, Option<String>, Option<String>)>, pub tops: Option<(Vec<String>, Vec<String>)> }
@@ -45,7 +47,7 @@ mod tests {
     #[core::prelude::v1::test]
     fn the_folders_undo_only_without_the_document() {
         let mut h = FileHistory::default();
-        h.undo.push(Record { token: 1, label: "创建副本", changes: vec![], entries: vec![], across: vec![], tops: vec![], places: Places::default() });
+        h.undo.push(Record { token: 1, label: "创建副本", changes: vec![], entries: vec![], across: vec![], tops: vec![], places: Places::default(), pics: vec![] });
         let mut table = fdl_core::table::Doc::new(fdl_core::table::Base::blank_seeded(0, 2));
         let (t, f) = (table.base.tables[0].id, table.base.tables[0].fields[0].id);
         let r = table.base.tables[0].records[0].id;

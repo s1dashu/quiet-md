@@ -279,7 +279,8 @@ pub(crate) fn tip_with(el: Stateful<Div>, side: TipSide, label: impl Fn(&mut Win
             TIP_PRESSED.set(Some(b));
             if shown_for(&life) { hide(window, cx); }
         })
-        .on_hover(move |on, window, cx| {
+        // on a layer of its own: an element takes one hover listener, and that one is the caller's
+        .child(div().id("tip-hover").absolute().inset_0().on_hover(move |on, window, cx| {
             let Some((b, life)) = hover.take_bounds() else { return };
             // hover listeners run in reverse paint order: the next trigger may have shown its own
             if !*on { if shown_for(&life) { hide(window, cx); } return }
@@ -287,7 +288,7 @@ pub(crate) fn tip_with(el: Stateful<Div>, side: TipSide, label: impl Fn(&mut Win
             let Some(text) = label(window).filter(|t| !t.is_empty()) else { return };
             FOCUS_TIP.set(None);
             show(text, b, side, life, window, cx);
-        })
+        }))
 }
 
 /// The trigger's last painted bounds and life, left in place.

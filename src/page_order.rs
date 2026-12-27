@@ -17,6 +17,8 @@ impl SortDir {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title, Kind }
+/// The order a 卡片笔记夹 starts with: the card written last heads it.
+pub(crate) const NEWEST: SortSpec = SortSpec { field: PageSort::Created, dir: SortDir::Desc };
 /// The orders as every 排序 menu lists them (显示, the sidebar's, 仅此文件夹 without 手动排序).
 pub(crate) const SORTS: [PageSort; 6] = [PageSort::Manual, PageSort::Title, PageSort::Created, PageSort::Modified, PageSort::Visited, PageSort::Kind];
 impl PageSort {

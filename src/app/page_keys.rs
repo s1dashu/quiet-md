@@ -32,6 +32,13 @@ impl Workspace {
             let id = ids[i].clone();
             match k.key.as_str() {
                 "enter" | "space" => { self.card_click(&id, window, cx); if self.view == crate::shell::View::Folder && self.batch.read(cx).on() { window.focus(&self.page_nav.handle, cx); } cx.notify(); return true }
+                _ if id.starts_with(crate::folder_page::PICTURES) => if menu {
+                    let at = self.folder_page.read(cx).folders.slots.borrow().get(&id).map_or(point(px(0.), px(0.)), |b| point(b.left() + px(16.), b.top() + px(16.)));
+                    let path = std::path::Path::new(&id[crate::folder_page::PICTURES.len()..]).into();
+                    self.folder_page.update(cx, |p, _| p.pic_menu = Some((path, at)));
+                    cx.notify();
+                    return true;
+                },
                 "f2" => { self.start_rename(&id, window, cx); return true }
                 _ if menu => {
                     let b = self.folder_page.read(cx).folders.slots.borrow().get(&id).copied();

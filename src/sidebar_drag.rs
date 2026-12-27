@@ -41,6 +41,7 @@ pub(crate) struct Row { pub(crate) entry: Rc<Entry>, pub(crate) depth: usize }
 /// walks every entry, most of a frame in a vault of 15,000 notes.
 #[derive(Default)]
 pub(crate) struct RowCache {
+    pub(crate) folders_only: bool,
     pub(crate) key: (u64, u64),
     pub(crate) order: Option<crate::folder_page::Order>,
     pub(crate) overrides: Rc<crate::folder_page::FolderSorts>,
@@ -52,7 +53,9 @@ pub(crate) struct RowCache {
 
 /// A row whose middle a drop goes into: a plain folder. A document, one with child pages (#357)
 /// too, only opens a slot before or after it (#418): dropping on a page reorders, never nests.
-pub(crate) fn takes_drop(e: &Entry) -> bool { e.meta.folder.is_some() && e.note.is_none() }
+pub(crate) fn takes_drop(e: &Entry) -> bool { takes_files(e) && !e.meta.is_gallery() }
+/// Files from the Finder: a 图库 takes the pictures among them.
+pub(crate) fn takes_files(e: &Entry) -> bool { e.meta.folder.is_some() && e.note.is_none() }
 
 /// How deep a slot between `prev` and `next` sits, `desired` by the pointer's x: one under `prev`
 /// only when it is a folder or its children are shown right below it (among a page's child pages).
@@ -156,6 +159,8 @@ pub(crate) struct SidebarDrag {
     pub(crate) last_width: Option<f32>,
     pub(crate) leaving: FxHashMap<String, Leaving>,
     pub(crate) hovered: Option<String>,
+    /// The row whose menu is open: it stays as hovered, its chevron with it, the pointer in the menu or not.
+    pub(crate) held: Option<String>,
     pub(crate) primed: bool,
     pub(crate) pill: Option<Pill>,
     pub(crate) zone: Option<(Spring<4>, Fade)>,
@@ -200,7 +205,7 @@ impl SidebarDrag {
 pub(crate) fn row_face(e: &Entry) -> Div {
     div().h(px(crate::sidebar::ROW_H)).w_full().pl(px(6.)).flex().items_center()
         .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().map(|d| match &e.icon {
-            _ if e.meta.folder.is_some() && e.note.is_none() => d.child(icon("folder", crate::sidebar::ROW_ICON, Theme::icon())),
+            _ if e.meta.folder.is_some() && e.note.is_none() => d.child(icon(crate::search::folder_glyph(&e.meta), crate::sidebar::ROW_ICON, Theme::icon())),
             _ if e.meta.named_by_file() => d.child(icon(crate::search::file_glyph(&e.meta), crate::sidebar::ROW_ICON, Theme::icon())),
             Some(em) => d.text_size(px(13.)).line_height(px(20.)).child(em.clone()),
             None => d.child(icon("doc", crate::sidebar::ROW_ICON, Theme::icon())),

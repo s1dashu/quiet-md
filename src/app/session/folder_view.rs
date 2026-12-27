@@ -1,14 +1,17 @@
 //! The window's side of a folder's page: its view and sort order (kept in `folder_page::FolderPage`,
 //! remembered in settings.json), the level a page lists, a card picked in 批量管理.
+use crate::l10n::tr;
 use crate::app::Workspace;
+use crate::masonry::files::Pics;
 use crate::folder_page::{fetch_card_grids, Order, PageSort, SortSpec, held_generation, hold};
 use crate::store::Entry;
-use gpui::*;
+use gpui::{prelude::FluentBuilder, *};
 use std::rc::Rc;
 
 impl Workspace {
     /// In 批量管理 a click checks or unchecks; otherwise it opens.
     pub(crate) fn card_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if id.starts_with(crate::folder_page::PICTURES) { if !self.batch.read(cx).on() { self.folder_page.read(cx).masonry.clone().open_card(id, window, cx); } return }
         if !self.batch.read(cx).on() { return self.open(id, window, cx) }
         if !self.in_batch_scope(id, cx) { return }
         self.batch.update(cx, |b, _| b.tree_focus = false);
@@ -128,6 +131,7 @@ impl Workspace {
     /// How folder page `folder` shows what it lists (`FolderPage::page_view`); `None` while that
     /// depends on a listing still being read.
     pub(crate) fn page_view(&self, folder: &str, entries: &[Entry], cx: &mut Context<Self>) -> Option<crate::masonry::PageView> {
+        if self.is_gallery(folder) || self.folder_page.read(cx).pictures_open(folder) { return Some(crate::masonry::PageView::Masonry) }
         let store = &self.store;
         self.folder_page.update(cx, |p, cx| p.page_view(folder, entries, store, cx))
     }
@@ -193,5 +197,201 @@ impl Workspace {
     /// a phone shows it (`phone_list`; 批量管理 there keeps the cards it had).
     pub(crate) fn shows_grid(&self, window: &Window, cx: &App) -> bool {
         if crate::theme::compact(f32::from(window.viewport_size().width)) { !self.phone_list(cx) || self.batch.read(cx).on() } else { self.folder_page.read(cx).grid }
+    }
+
+    // ---- 图库 (`masonry`): pictures put in, taken out and moved, and an ordinary folder's own pictures.
+
+    pub(crate) fn is_gallery(&self, id: &str) -> bool { self.entries.iter().any(|e| e.id == id && e.meta.is_gallery()) }
+
+    pub(crate) fn folder_kind(&self, id: &str) -> crate::folders::row_menu::FolderKind {
+        use crate::folders::row_menu::FolderKind;
+        let Some(e) = self.entries.iter().find(|e| e.id == id) else { return FolderKind::Folder { turns: false } };
+        if e.meta.wall { return FolderKind::Wall }
+        if e.meta.is_gallery() { return FolderKind::Gallery }
+        // a folder with notes in it makes a 图库 of its pictures instead (整理成图库)
+        let turns = crate::shared_store::top_of_row(id).is_none() && !self.entries.iter().any(|c| c.meta.parent.as_deref() == Some(id) && !crate::masonry::is_subfolder(c));
+        FolderKind::Folder { turns }
+    }
+
+    /// Ordinary folder `folder`'s own pictures, a card each after its pages. `None`: none, or a folder that isn't an ordinary one.
+    pub(crate) fn loose(&self, folder: &str, cx: &mut Context<Self>) -> Option<crate::folder_page::Loose> {
+        if self.entries.iter().any(|e| e.id == folder && (e.meta.wall || e.meta.is_gallery())) || self.folder_page.read(cx).pictures_open(folder) { return None }
+        let store = &self.store;
+        self.folder_page.update(cx, |p, cx| p.loose_cards(folder, store, cx))
+    }
+
+    /// The 表格's 「图片」 row opened: the page shows ordinary folder `folder`'s own pictures.
+    pub(crate) fn open_pictures(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        self.reset_folder_scroll(cx);
+        self.folder_page.update(cx, |p, _| p.pics_open = Some(folder.to_string()));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Back from them to the folder's page. True when they were open.
+    pub(crate) fn shut_pictures(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.folder_page.update(cx, |p, _| p.pics_open.take()).is_none() { return false }
+        self.reset_folder_scroll(cx);
+        cx.notify();
+        true
+    }
+
+    /// 图库 `id`'s 「添加图片」: files picked, copied in.
+    pub(crate) fn pick_pictures(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menus();
+        cx.notify();
+        if crate::lock_ui::refuse_folder(&self.store, Some(id), self.window, cx) { return }
+        let picked = crate::devtools::take_pick();
+        let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions {
+            files: true, directories: false, multiple: true,
+            prompt: Some(crate::folder_page::add_label().into()),
+            extensions: Some(fdl_core::shown::PICTURES.iter().map(|e| SharedString::from(*e)).collect()),
+        }));
+        let id = id.to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
+            let Some(paths) = paths.filter(|p| !p.is_empty()) else { return };
+            let _ = this.update_in(cx, |w, window, cx| w.bring_pictures(&id, Pics::Files(paths), window, cx));
+        }).detach();
+    }
+
+    /// ⌘V on a 图库's page: pictures copied as files, or a picture itself. False: none there, or no 图库.
+    pub(crate) fn paste_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.folder_current.clone().filter(|f| self.view == crate::shell::View::Folder && self.is_gallery(f)) else { return false };
+        let fake = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().clone();
+        let (mut files, mut images) = (vec![], vec![]);
+        match fake {
+            Some(f) => images = f.images,
+            None => for e in cx.read_from_clipboard().iter().flat_map(|i| i.entries()) {
+                match e { ClipboardEntry::ExternalPaths(p) => files.extend(p.paths().to_vec()), ClipboardEntry::Image(i) => images.push(i.clone()), _ => {} }
+            },
+        }
+        let files = crate::masonry::files::only_pictures(&files);
+        if !files.is_empty() { self.bring_pictures(&id, Pics::Files(files), window, cx); return true }
+        let pics: Vec<(String, Vec<u8>)> = images.iter().filter_map(|i| crate::pictures::clipboard_image_data(i).ok())
+            .map(|(b, ext)| (format!("{}.{ext}", tr("粘贴的图片", "Pasted Picture")), b.into_owned())).filter(|(n, _)| fdl_core::shown::is_picture(n)).collect();
+        if pics.is_empty() { return false }
+        self.bring_pictures(&id, Pics::Pasted(pics), window, cx);
+        true
+    }
+
+    /// The library's folder for what is taken out of it today: undoing an addition puts it there too.
+    fn pictures_bin(&self, id: &str) -> Option<std::path::PathBuf> {
+        Some(crate::store::Store::removed_today(&self.store.top_path(&self.store.top_of(id)?)?))
+    }
+
+    /// `pics` into 图库 `id`, off the window's thread; one step of the history.
+    pub(crate) fn bring_pictures(&mut self, id: &str, pics: Pics, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::lock_ui::refuse_folder(&self.store, Some(id), self.window, cx) { return cx.notify() }
+        let (Some(dir), Some(bin)) = (self.store.folder_dir(Some(id)), self.pictures_bin(id)) else { return };
+        let id = id.to_string();
+        let work = cx.background_executor().spawn(async move {
+            use crate::masonry::files;
+            match pics { Pics::Files(p) => files::copy_in(&files::only_pictures(&p), &dir, &bin), Pics::Pasted(p) => files::write_in(&p, &dir, &bin) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (moves, failed) = work.await;
+            let _ = this.update_in(cx, |w, _, cx| {
+                let n = moves.len();
+                if n > 0 {
+                    w.keep_gallery(&id);
+                    w.remember_pictures(0, moves, crate::folder_page::add_label());
+                    w.pictures_changed(cx);
+                }
+                if failed > 0 { w.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_count!(failed, "{} 张图片没能放进来", "{} picture could not be added", "{} pictures could not be added", failed), cx); }
+                else if n > 0 { w.show_toast(&crate::localized_count!(n, "已添加 {} 张图片", "Added {} picture", "Added {} pictures", n), cx); }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// A folder that was a 图库 by what is in it is one from now on, whatever is put in or taken out.
+    fn keep_gallery(&mut self, id: &str) {
+        if self.entries.iter().any(|e| e.id == id && e.meta.gallery.is_none() && e.meta.is_gallery()) { let _ = self.store.update_meta(id, |m| { m.gallery = Some(true); m.kept = true; }); }
+    }
+
+    /// The folders' pictures are read again, and the list with them (a folder of pictures shows by them).
+    fn pictures_changed(&mut self, cx: &mut Context<Self>) {
+        self.folder_page.read(cx).masonry.recheck();
+        self.entries.set(self.store.list());
+        self.sort(cx);
+        cx.notify();
+    }
+
+    /// A picture's 删除: into the library's folder for the day (`Store::removed_today`), undone from the toast or ⌘Z.
+    pub(crate) fn delete_picture(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        let Some(id) = self.folder_current.clone() else { return };
+        if crate::lock_ui::refuse_folder(&self.store, Some(&id), self.window, cx) { return cx.notify() }
+        let Some(bin) = self.pictures_bin(&id) else { return };
+        let (moves, failed) = crate::masonry::files::move_into(&[path.to_path_buf()], &bin);
+        if failed > 0 { return self.show_toast_kind(crate::ui::ToastKind::Error, tr("图片没能删除", "The picture could not be deleted"), cx) }
+        self.keep_gallery(&id);
+        let step = self.remember_pictures(0, moves, tr("删除图片", "Delete Picture"));
+        self.pictures_changed(cx);
+        let ws = cx.entity().downgrade();
+        self.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Success, tr("已删除图片", "Picture deleted"))
+            .action(tr("撤销", "Undo"), move |window, cx| { let _ = ws.update(cx, |w, cx| w.undo_step(step, window, cx)); }), cx);
+    }
+
+    /// 整理成图库: a 图库 made in ordinary folder `folder`, its own pictures moved in, opened with its name
+    /// to be typed; one step of the history.
+    pub(crate) fn tidy_pictures(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.still_loading(cx) || crate::lock_ui::refuse_folder(&self.store, Some(folder), self.window, cx) { return cx.notify() }
+        let store = &self.store;
+        let (paths, _) = self.folder_page.update(cx, |p, cx| p.loose_pictures(folder, usize::MAX, store, cx));
+        if paths.is_empty() { return }
+        let label = crate::folder_page::menus::tidy_label();
+        let Some((id, step)) = self.make_kind(tr("图片", "Pictures"), Some(folder.to_string()), label, |m| m.gallery = Some(true), cx) else { return };
+        let Some(dir) = self.store.folder_dir(Some(&id)) else { return };
+        let paths: Vec<_> = paths.iter().map(|p| p.to_path_buf()).collect();
+        let (moves, failed) = crate::masonry::files::move_into(&paths, &dir);
+        self.remember_pictures(step, moves, label);
+        self.pictures_changed(cx);
+        if failed > 0 { self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_count!(failed, "{} 张图片没能移过去", "{} picture could not be moved", "{} pictures could not be moved", failed), cx); }
+        if self.open_in(&id, crate::shell::OpenIn::Here, window, cx) { self.start_rename(&id, window, cx); }
+    }
+
+    /// 转为图库 / 转回普通文件夹: folder `id`'s mark, no file moved.
+    pub(crate) fn set_gallery(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        if crate::lock_ui::refuse(&self.store, id, self.window, cx) { return cx.notify() }
+        if let Err(e) = self.store.update_meta(id, |m| { m.gallery = Some(on); m.kept = true; }) { return self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx) }
+        self.folder_page.update(cx, |p, _| { p.pics_open = None; p.view_menu = false; });
+        self.pictures_changed(cx);
+    }
+
+    /// Notes out of 图库 `id`, to the folder it is in.
+    pub(crate) fn notes_out(&mut self, id: &str, notes: &[String], cx: &mut Context<Self>) {
+        let up = self.entries.iter().find(|e| e.id == id).and_then(|e| e.meta.parent.clone());
+        self.keep_gallery(id);
+        self.move_docs(notes, up, cx);
+    }
+
+    /// A picture's right-click menu, when open.
+    pub(crate) fn picture_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::design::{MenuItem, Popover, hang};
+        let (path, at) = self.folder_page.read(cx).pic_menu.clone()?;
+        crate::design::menu::set_viewport(window);
+        let (pos, corner) = hang(Bounds::new(at, size(px(0.), px(0.))), crate::design::Align::Start, Some(120.));
+        let act = |f: fn(&mut Workspace, &std::path::Path, &mut Context<Workspace>)| {
+            let path = path.clone();
+            cx.listener(move |w: &mut Workspace, _: &ClickEvent, _, cx| { w.folder_page.update(cx, |p, _| p.pic_menu = None); f(w, &path, cx); cx.notify(); })
+        };
+        let menu = Popover::new("picture-menu").menu().fit(crate::design::room(pos, corner)).w(px(crate::design::menu_w::SM))
+            .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.folder_page.update(cx, |p, _| p.pic_menu = None); cx.notify(); }))
+            .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { w.folder_page.update(cx, |p, _| p.pic_menu = None); cx.notify(); }))
+            .child(MenuItem::new("pic-copy").icon("copy").label(tr("复制图片", "Copy Picture")).on_click(act(|w, path, cx| {
+                let mime = path.extension().map(|e| e.to_string_lossy().to_lowercase()).map(|e| match e.as_str() { "jpg" => "image/jpeg".into(), "svg" => "image/svg+xml".into(), e => format!("image/{e}") });
+                let image = mime.and_then(|m| ImageFormat::from_mime_type(&m)).and_then(|f| Some(Image::from_bytes(f, std::fs::read(path).ok()?)));
+                let Some(image) = image else { return w.show_toast_kind(crate::ui::ToastKind::Error, crate::l10n::text("无法读取这张图片"), cx) };
+                match crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+                    Some(f) => *f = crate::clipboard::FakeClipboard { images: vec![image], ..Default::default() },
+                    None => cx.write_to_clipboard(ClipboardItem::new_image(&image)),
+                }
+                w.show_toast(crate::l10n::text("已复制图片"), cx);
+            })))
+            .when(crate::local_files::can_reveal(), |m| m.child(MenuItem::new("pic-reveal").icon("folder").label(crate::local_files::show_in_files()).on_click(act(|_, path, cx| cx.reveal_path(path)))))
+            .child(MenuItem::new("pic-delete").icon("bin").label(tr("删除", "Delete")).on_click(act(|w, path, cx| w.delete_picture(path, cx))));
+        Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::MENU).into_any_element())
     }
 }

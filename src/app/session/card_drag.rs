@@ -1,6 +1,7 @@
 //! The window's side of a card carried on a folder page (`folder_card::drag`): what the page
 //! under it shows, a pane's edge it would open by, and what a drop asks (`DragEnd`), done.
 use crate::app::Workspace;
+use crate::masonry::files::Pics;
 use crate::folder_card::drag::{DragEnd, Pickup};
 use crate::folder_card::{EDGE_SPEED, Face, Paper, edge_scroll, seed};
 use crate::theme::{self, Theme};
@@ -208,8 +209,15 @@ impl Workspace {
     /// `file_drag_move` from a position and the dragged paths (scripted runs too).
     pub(crate) fn file_drag_at(&mut self, at: Point<Pixels>, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
         if !matches!(self.view, crate::shell::View::Default | crate::shell::View::Folder) { return; }
+        // onto a card being written: its text shows where they go
+        if self.wall_open().is_some() && self.card_wall.read(cx).writing_at(at).is_some() {
+            if self.folder_page.update(cx, |p, _| p.folders.file_leave()) { cx.notify(); }
+            return
+        }
         let shown = self.level_entries(self.folder_current.as_deref(), cx);
-        self.folder_page.update(cx, |p, _| p.folders.file_at(at, paths, &shown));
+        let wall = self.wall_open().is_some();
+        let gallery = self.view == crate::shell::View::Folder && self.folder_current.as_deref().is_some_and(|f| self.is_gallery(f));
+        self.folder_page.update(cx, |p, _| p.folders.file_at(at, paths, &shown, (gallery, wall)));
         cx.notify();
     }
 
@@ -231,8 +239,21 @@ impl Workspace {
         }
         let page = if self.view == crate::shell::View::Folder { self.folder_current.clone() } else { None };
         let Some(landed) = self.folder_page.update(cx, |p, _| p.folders.file_drop(paths, page)) else { return };
+        if let Some((Some(target), paths)) = &landed && self.is_gallery(target) { self.bring_pictures(&target.clone(), Pics::Files(paths.clone()), window, cx); return cx.notify() }
+        let mut landed = landed;
+        if let Some((Some(target), paths)) = &mut landed && self.entries.iter().any(|e| e.id == *target && e.meta.wall) {
+            let pics = self.pictures_to_wall(&target.clone(), paths, window, cx);
+            paths.retain(|p| !pics.contains(p));
+        }
         if let Some((target, paths)) = landed && !paths.is_empty() { self.import_paths(&paths, target, false, window, cx); }
         cx.notify();
+    }
+
+    /// The pictures among `paths` onto the wall `folder`, a card each; which they were.
+    pub(crate) fn pictures_to_wall(&mut self, folder: &str, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) -> Vec<std::path::PathBuf> {
+        let pics = crate::masonry::files::only_pictures(paths);
+        if !pics.is_empty() { self.card_wall.update(cx, |w, cx| w.drop_pictures(folder, &pics, window, cx)); }
+        pics
     }
 
     /// The veil and the tray, over the page while files are dragged in.

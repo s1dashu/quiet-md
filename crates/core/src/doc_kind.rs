@@ -1,4 +1,4 @@
-//! What a library file holds, by its name: a document (DocxXML or Markdown; an HTML page and an
+//! What a library file holds, by its name: a document (DocxXML or Markdown; an HTML page, a PDF and an
 //! Obsidian Base, read only), a 画板 or a 数据表. The one list the store, a folder's list and sync go by.
 
 use serde::{Deserialize, Serialize};
@@ -36,13 +36,16 @@ impl DocKind {
     pub fn of_name(name: &str) -> Option<(DocKind, bool)> { kind_of_name(name) }
 }
 
-/// A file name nothing here writes, only reads: an `.html` page, an Obsidian `.base`.
+/// A file name nothing here writes, only reads: an `.html` page, an Obsidian `.base`, a `.pdf`.
 pub fn read_only_name(name: &str) -> bool {
-    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, e)| ["html", "htm", "base"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, e)| ["html", "htm", "base", "pdf"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
+/// A PDF by its file name: a page of its own in a folder, its bytes never read as text (#715).
+pub fn is_pdf_name(name: &str) -> bool { name.rsplit_once('.').is_some_and(|(s, e)| !s.is_empty() && e.eq_ignore_ascii_case("pdf")) }
+
 /// The files a folder lists, by extension in any case: their kind, and whether Markdown.
-pub const LIBRARY_FILES: [(&str, DocKind, bool); 10] = [
+pub const LIBRARY_FILES: [(&str, DocKind, bool); 11] = [
     ("xml", DocKind::Doc, false),
     ("md", DocKind::Doc, true), ("markdown", DocKind::Doc, true), ("mdown", DocKind::Doc, true),
     // MDX (Mintlify, Docusaurus, Nextra docs): Markdown whose JSX and `import` lines are kept as they are.
@@ -51,6 +54,8 @@ pub const LIBRARY_FILES: [(&str, DocKind, bool); 10] = [
     ("html", DocKind::Doc, false), ("htm", DocKind::Doc, false),
     // An Obsidian Base: a folder's pages as a table, its views read and never written (`table::obsidian_base`, #498).
     ("base", DocKind::Doc, false),
+    // A PDF, read and never written (`pdf_doc`, #715).
+    ("pdf", DocKind::Doc, false),
     ("excalidraw", DocKind::Board, false),
     ("sqlite", DocKind::Table, false),
 ];
@@ -59,4 +64,12 @@ pub const LIBRARY_FILES: [(&str, DocKind, bool); 10] = [
 pub fn kind_of_name(name: &str) -> Option<(DocKind, bool)> {
     let ext = name.rsplit_once('.').filter(|(s, _)| !s.is_empty())?.1;
     LIBRARY_FILES.iter().find(|(e, ..)| e.eq_ignore_ascii_case(ext)).map(|&(_, k, md)| (k, md))
+}
+
+/// A PDF's page: the file as an attachment, which the app shows as its pages over the pane where it can read them.
+pub fn pdf_doc(title: &str, file: &std::path::Path) -> crate::model::Document {
+    use crate::model::{Block, BlockKind, Document, FileBlock, FileView, RichText};
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let block = FileBlock { src_kind: "path".into(), src: file.to_string_lossy().into_owned(), name, view: FileView::Card };
+    Document { title: RichText::plain(title), blocks: vec![Block::new(BlockKind::File(block), RichText::default())], ..Default::default() }
 }

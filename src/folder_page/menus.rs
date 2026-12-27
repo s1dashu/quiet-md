@@ -12,6 +12,8 @@ use std::rc::Rc;
 /// What a row of the sort and view menus asks for.
 #[derive(Clone)]
 pub(crate) enum SortAct {
+    /// 整理成图库: this folder's own pictures into a 图库 of their own.
+    Tidy(String),
     /// The order every folder follows (手动排序 made ready first); the one it has flips.
     Sort(PageSort),
     Dir(SortDir),
@@ -171,6 +173,31 @@ impl FolderPage {
         menu
     }
 
+    /// The order the wall `folder` shows in: its own, else newest first. It follows no folder above
+    /// it: what is written goes on top until this folder is told otherwise.
+    pub(crate) fn wall_sort(&self, folder: &str) -> SortSpec { self.own_sort(folder).filter(|s| WALL_SORTS.contains(&s.field)).unwrap_or(crate::page_order::NEWEST) }
+
+    /// 显示 for the page of a 卡片笔记夹: it has the one view, so its order alone.
+    pub(crate) fn wall_menu(&self, folder: &str, to: &OnSort) -> Popover {
+        let now = self.wall_sort(folder);
+        let (out, keys) = (to.clone(), to.clone());
+        // its first order is kept as none of its own
+        let pick = |spec: SortSpec| ask(to, SortAct::FolderSort(folder.to_string(), (spec != crate::page_order::NEWEST).then_some(spec)));
+        let mut menu = Popover::new("view-menu").menu().w(px(crate::design::menu_w::SM))
+            .on_mouse_down_out(move |_: &MouseDownEvent, window, cx| out(SortAct::CloseView, window, cx))
+            .keyboard(move |window, cx| keys(SortAct::CloseView, window, cx))
+            .child(MenuLabel::new(tr("排序", "Sort by")));
+        for (index, field) in WALL_SORTS.into_iter().enumerate() {
+            let spec = if field == now.field { now } else { SortSpec { field, dir: field.default_dir() } };
+            menu = menu.child(MenuItem::new(SharedString::from(format!("wall-order-{index}"))).label(crate::l10n::label(field.label())).checked(field == now.field).on_click(pick(spec)));
+        }
+        menu = menu.child(MenuSeparator::new());
+        for (index, dir) in [SortDir::Asc, SortDir::Desc].into_iter().enumerate() {
+            menu = menu.child(MenuItem::new(SharedString::from(format!("page-dir-{index}"))).label(dir.label()).checked(now.dir == dir).on_click(pick(SortSpec { field: now.field, dir })));
+        }
+        menu
+    }
+
     fn new_position_rows(&self, menu: Popover, to: &OnSort) -> Popover {
         menu.child(MenuSeparator::new())
             .child(MenuItem::new("page-new-top").label(tr("新建项放在顶部", "New items at top")).checked(self.new_first).on_click(ask(to, SortAct::NewFirst(true))))
@@ -214,9 +241,10 @@ impl FolderPage {
 
     /// 显示 (Finder's and Notion's view options) for `folder`'s page, which shows `current`: 视图
     /// and 排序 in one menu. `phone`: a phone's page, which shows the folder's view as 宫格 or 列表
-    /// (`phone_list`). `masonry`: the 瀑布流's settings, shown under the views while it's picked.
+    /// (`phone_list`). `masonry`: the 瀑布流's settings, a 图库's instead of the views. `tidy`: the folder has
+    /// pictures of its own to make a 图库 of.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn view_menu(&self, folder: Option<&str>, current: PageView, phone: bool, masonry: Vec<AnyElement>, entries: &[Entry], set: SubSet, sheet: Option<String>, to: &OnSort) -> Popover {
+    pub(crate) fn view_menu(&self, folder: Option<&str>, current: PageView, phone: bool, masonry: Vec<AnyElement>, tidy: bool, entries: &[Entry], set: SubSet, sheet: Option<String>, to: &OnSort) -> Popover {
         let f = folder.unwrap_or_default().to_string();
         // a view picked shows behind the open menu, which keeps it (a radio row) and turns to its options
         let view = |id: &'static str, label: &'static str, v: PageView| {
@@ -228,13 +256,14 @@ impl FolderPage {
             .on_mouse_down_out(move |ev: &MouseDownEvent, window, cx| { if in_sort_sub(ev.position) { return } out(SortAct::CloseView, window, cx); })
             .on_mouse_move(sub_shut(set.clone()))
             .keyboard(move |window, cx| keys(SortAct::CloseView, window, cx))
-            .child(MenuLabel::new(tr("视图", "View")))
+            // a 图库 has its one view
+            .when(is_masonry, |m| m.children(masonry))
+            .when(!is_masonry, |m| m.child(MenuLabel::new(tr("视图", "View")))
             .child(view("tb-grid", tr("宫格", "Grid"), PageView::Grid))
             .child(view("tb-list", tr("列表", "List"), PageView::List))
             .when(!phone, |m| m.child(view("tb-table", tr("表格", "Table"), PageView::Table)))
-            // the least used, last
-            .when(!phone, |m| m.child(view("tb-masonry", tr("图片瀑布流", "Masonry"), PageView::Masonry)))
-            .when(is_masonry, |m| m.child(MenuSeparator::new()).children(masonry))
+            // where 图片瀑布流 was: pictures show in a 图库
+            .when(tidy, |m| m.child(MenuItem::new("tb-tidy").icon("folder-image").label(tidy_label()).on_click(ask(to, SortAct::Tidy(f.clone()))))))
             // 列表: which time columns show beside 标题 (#536: none, a list of titles alone).
             .when(!phone && current == PageView::List, |m| {
                 let mut m = m.child(MenuSeparator::new()).child(MenuLabel::new(tr("列", "Columns")));
@@ -272,3 +301,9 @@ impl FolderPage {
         menu
     }
 }
+
+/// The orders a 卡片笔记夹 has: no order by hand yet, and its cards are of one kind.
+const WALL_SORTS: [PageSort; 4] = [PageSort::Created, PageSort::Modified, PageSort::Visited, PageSort::Title];
+
+/// The pictures in an ordinary folder made a 图库.
+pub(crate) fn tidy_label() -> &'static str { tr("整理成图库", "Make a Gallery") }

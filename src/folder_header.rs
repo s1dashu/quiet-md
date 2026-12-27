@@ -26,6 +26,8 @@ pub(crate) enum HeaderAct {
     More(bool),
     /// The "+": the 新建 menu under it, or shut when `false`.
     Create(bool),
+    /// 整理成图库, on the page of a folder's own pictures.
+    Tidy,
     /// 批量管理's 全选: these checked (none: all cleared).
     Check(Vec<String>),
     Copy,
@@ -44,13 +46,13 @@ fn ask(to: &OnHeader, a: HeaderAct) -> impl Fn(&ClickEvent, &mut Window, &mut Ap
 
 /// What is open of the header's menus at render: a popover's outside press clears it on
 /// mouse-down, before a click would fire.
-pub(crate) struct Open { pub view: bool, pub more: bool, pub create: bool }
+pub(crate) struct Open { pub view: bool, pub more: bool, pub create: bool, /** What the "+" does, where it opens no menu. */ pub add: Option<&'static str> }
 
 impl FolderPage {
-    /// The header's controls, right of the path: "+", 显示 (its glyph the view `shown`), 搜索, "…".
+    /// The header's controls, right of the path: "+", 显示 (its glyph the view `shown`; a 卡片墙 has the one), 搜索, "…".
     pub(crate) fn header_actions(&self, shown: PageView, open: Open, to: &OnHeader) -> Div {
         let icon_btn = crate::ui::header_icon;
-        let Open { view: view_open, more: more_open, create: create_open } = open;
+        let Open { view: view_open, more: more_open, create: create_open, add } = open;
         let search = icon_btn("tb-search", "search").has_popup()
             .tip(tr("搜索文档", "Search documents"), Some(crate::shortcuts::hint("workspace::FocusSearch", "⌘ + J")))
             .on_click(ask(to, HeaderAct::Search));
@@ -69,7 +71,7 @@ impl FolderPage {
         };
         // its "+", last and in sight: the 新建 menu every "+" opens, its 导入 submenu at its end (`render_create_menu`)
         let primary = icon_btn("folder-new", "plus").relative().has_popup().selected(create_open).child(self.track("create-folder"))
-            .when(!create_open, |d| d.tip(tr("新建", "New"), Some(crate::shortcuts::hint("workspace::NewDoc", "⌘ + N"))))
+            .when(!create_open, |d| d.tip(add.unwrap_or(tr("新建", "New")), Some(crate::shortcuts::hint("workspace::NewDoc", "⌘ + N"))))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(ask(to, HeaderAct::Create(!create_open)));
         div().relative().flex_none().flex().items_center().gap(px(crate::design::HEADER_ACTIONS_GAP))

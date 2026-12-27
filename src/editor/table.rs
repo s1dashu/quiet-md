@@ -778,7 +778,8 @@ impl R<'_> {
 
         // A header row whose cells all end in it stays in view while the
         // table scrolls under it; painted after the body so it covers it.
-        let sticky = t.header_rows > 0 && t.cells().all(|(r, _, c)| r > 0 || c.rowspan <= 1);
+        // (a card has no page top to pin its header to)
+        let sticky = ed.card.is_none() && t.header_rows > 0 && t.cells().all(|(r, _, c)| r > 0 || c.rowspan <= 1);
         let st = Rc::new(StickyState::default());
         let pin_el = |el: AnyElement, lead: bool| Sticky { child: el, st: st.clone(), lead: lead.then(|| (id, ed.tables.stuck.clone())) }.into_any_element();
         let mut head: Vec<AnyElement> = vec![];
@@ -998,6 +999,8 @@ impl R<'_> {
                         }),
                     )));
                 let ks: &[usize] = if r + 1 == nrows { &[r, r + 1] } else { &[r] };
+                // a card's edge is nearer than a page's: the "+" keeps inside it
+                let left = if ed.card.is_some() { -7. } else { -15.5 };
                 for &k in ks {
                     let below = k > r;
                     let hovered = insert == Some((id, false, k));
@@ -1005,9 +1008,9 @@ impl R<'_> {
                     // An unmarked zone 19 × 15 left of the bar on the boundary; hovered, 24 × 22 with
                     // the round "+" on the boundary.
                     let zone = if hovered {
-                        place(zone.left(px(-15.5)).w(px(24.)), -11.5, 22., below).child(plus(9., 11.5, key(3, k)))
+                        place(zone.left(px(left)).w(px(24.)), -11.5, 22., below).child(plus(9., 11.5, key(3, k)))
                     } else {
-                        place(zone.left(px(-15.5)).w(px(19.)), -8., 15., below)
+                        place(zone.left(px(left)).w(px(19.)), -8., 15., below)
                     };
                     seg = seg.child(
                         zone.tip_above(crate::l10n::text("插入行"), None)
@@ -1226,6 +1229,33 @@ mod tests {
         // a mouse that scrolls sideways itself (or a platform that turned it) is left alone
         assert_eq!(lines(ev(ScrollDelta::Lines(point(-3., 0.)), true).scroll_delta()), Some((-3., 0.)));
         assert!(matches!(ev(ScrollDelta::Pixels(point(px(0.), px(-40.))), true).scroll_delta(), ScrollDelta::Pixels(p) if p.x == px(0.) && p.y == px(-40.)));
+    }
+
+    /// The pointer over a table's edges: its insert points draw, and light up there (user report,
+    /// 2026-12-26: a card with a table in it stopped a debug build).
+    #[gpui::test]
+    fn the_pointer_over_a_tables_edge_finds_an_insert_point(cx: &mut gpui::TestAppContext) {
+        use crate::model::{Block, BlockKind, Document, RichText, TableCell};
+        use gpui::AppContext;
+        let table = Table { col_widths: vec![100., 100.], header_rows: 0, header_col: false, caption: None, rows: vec![vec![TableCell::empty(), TableCell::empty()]; 2], nowrap: vec![] };
+        let doc = Document { blocks: vec![Block::new(BlockKind::Table(table), RichText::default())], ..Default::default() };
+        let (editor, mut vcx) = crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| super::Editor::new(doc, 0, None, window, cx)));
+        vcx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        vcx.run_until_parked();
+        let id = vcx.update(|_, cx| editor.read(cx).core.doc.blocks[0].id);
+        let draw = |vcx: &mut gpui::VisualTestContext| for _ in 0..2 { vcx.update(|window, cx| { window.refresh(); let a = window.draw(cx); a.clear(cx); }) };
+        for cols in [true, false] {
+            draw(&mut vcx);
+            let seg = vcx.update(|_, cx| editor.read(cx).tables.geo.borrow().get(&(id, cols, 0)).copied()).expect("the table's bars are placed");
+            // over the first boundary, a little outside the bar
+            let p = if cols { point(seg.left(), seg.top() - px(6.)) } else { point(seg.left() - px(6.), seg.top()) };
+            for p in [seg.center() + point(px(30.), px(30.)), p, p + point(px(1.), px(0.))] {
+                vcx.simulate_mouse_move(p, None, gpui::Modifiers::default());
+                vcx.run_until_parked();
+                draw(&mut vcx);
+            }
+            assert_eq!(vcx.update(|_, cx| editor.read(cx).tables.insert), Some((id, cols, 0)), "at {p:?}, the bar at {seg:?}");
+        }
     }
 
     #[test]

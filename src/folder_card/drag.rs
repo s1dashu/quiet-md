@@ -139,7 +139,7 @@ impl FolderCards {
         let Some(d) = self.drag.as_ref().filter(|d| d.started && !d.returning) else { return false };
         // Only folders on the page now: bounds linger for cards of pages left behind; never into
         // itself or a folder inside it.
-        let takes = |id: &str| id != d.id && !d.excluded.contains(id) && shown.iter().any(|e| e.id == id && e.meta.folder.is_some() && e.note.is_none());
+        let takes = |id: &str| id != d.id && !d.excluded.contains(id) && shown.iter().any(|e| e.id == id && e.meta.folder.is_some() && e.note.is_none() && !e.meta.is_gallery());
         let (over, target) = if d.slots.is_empty() {
             (shown.iter().filter(|e| takes(&e.id)).find(|e| self.bounds.borrow().get(&e.id).is_some_and(|b| b.contains(&at))).map(|e| e.id.clone()), None)
         } else { aim_reorder(d, at, &takes) };

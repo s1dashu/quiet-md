@@ -100,7 +100,7 @@ impl Workspace {
         if changes.is_empty() { return 0; }
         self.file_history.next += 1;
         let token = self.file_history.next;
-        self.file_history.undo.push(Record { token, label, changes, entries, across: vec![], tops: vec![], places: Places::default() });
+        self.file_history.undo.push(Record { token, label, changes, entries, across: vec![], tops: vec![], places: Places::default(), pics: vec![] });
         if self.file_history.undo.len() > 100 { self.file_history.undo.remove(0); }
         self.file_history.redo.clear();
         token
@@ -111,9 +111,37 @@ impl Workspace {
         if places.pins.is_empty() && places.tops.is_none() { return; }
         self.file_history.next += 1;
         let token = self.file_history.next;
-        self.file_history.undo.push(Record { token, label, changes: vec![], entries: vec![], across: vec![], tops: vec![], places });
+        self.file_history.undo.push(Record { token, label, changes: vec![], entries: vec![], across: vec![], tops: vec![], places, pics: vec![] });
         if self.file_history.undo.len() > 100 { self.file_history.undo.remove(0); }
         self.file_history.redo.clear();
+    }
+
+    /// Pictures put elsewhere, a step of its own; `token`: with the step that made the folder they went to.
+    pub(crate) fn remember_pictures(&mut self, token: u64, pics: crate::masonry::files::Moves, label: &'static str) -> u64 {
+        if let Some(r) = self.file_history.undo.iter_mut().find(|r| r.token == token) { r.pics = pics; return token }
+        if pics.is_empty() { return 0 }
+        self.file_history.next += 1;
+        let token = self.file_history.next;
+        self.file_history.undo.push(Record { token, label, changes: vec![], entries: vec![], across: vec![], tops: vec![], places: Places::default(), pics });
+        if self.file_history.undo.len() > 100 { self.file_history.undo.remove(0); }
+        self.file_history.redo.clear();
+        token
+    }
+
+    /// A toast's 撤销: step `token`, while it is still the last.
+    pub(crate) fn undo_step(&mut self, token: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_history.busy || self.file_history.undo.last().is_none_or(|r| r.token != token) { return }
+        self.file_history.requests.push_back(false);
+        self.run_file_history(window, cx);
+    }
+
+    /// `Record::pics` back (undo) or again (redo), where they are now kept in `record`.
+    fn shift_pictures(&mut self, record: &mut Record, redo: bool, cx: &mut Context<Self>) {
+        if record.pics.is_empty() { return }
+        let (pics, failed) = crate::masonry::files::shift(&record.pics, redo);
+        record.pics = pics;
+        self.folder_page.read(cx).masonry.recheck();
+        if failed > 0 { self.show_toast_kind(crate::ui::ToastKind::Error, &crate::localized_count!(failed, "{} 张图片没能放回去", "{} picture could not be put back", "{} pictures could not be put back", failed), cx); }
     }
 
     /// `Places` back (undo) or again (redo): a pin no longer pinned stays as it is.
@@ -219,9 +247,10 @@ impl Workspace {
         }
         let redo = self.file_history.requests.pop_front().unwrap();
         let record = if redo { self.file_history.redo.last() } else { self.file_history.undo.last() }.cloned();
-        let Some(record) = record else { self.file_history.requests.clear(); return; };
+        let Some(mut record) = record else { self.file_history.requests.clear(); return; };
         if record.changes.is_empty() && record.across.is_empty() && record.tops.is_empty() {
             let done = self.apply_places(&record.places, redo, cx);
+            if !record.pics.is_empty() { self.shift_pictures(&mut record, redo, cx); self.entries.set(self.store.list()); }
             if redo { self.file_history.redo.pop(); self.file_history.undo.push(record.clone()); }
             else { self.file_history.undo.pop(); self.file_history.redo.push(record.clone()); }
             match done {
@@ -241,6 +270,8 @@ impl Workspace {
             }
         }
         self.file_history.busy = true;
+        // out of the folder this step made before it goes; into it again once it is back
+        if !redo { self.shift_pictures(&mut record, false, cx); }
         let previous = self.entries.shared();
         for (a, b) in &record.entries {
             let target = if redo { b } else { a };
@@ -301,6 +332,7 @@ impl Workspace {
                 w.file_history.busy = false;
                 match result {
                     Ok(()) => {
+                        if redo && !record.pics.is_empty() { w.shift_pictures(&mut record, true, cx); entries = w.store.list(); }
                         // Top-level folders deleted with a folder of another: back with it, or off again.
                         if !record.tops.is_empty() {
                             if redo { let dirs: Vec<std::path::PathBuf> = record.tops.iter().map(|t| t.path.clone()).collect(); let _ = w.store.take_tops_within(&dirs); }
@@ -323,6 +355,7 @@ impl Workspace {
                         w.show_toast(&format!("{}{}", if redo { crate::l10n::tr("已重做：", "Redone: ") } else { crate::l10n::tr("已撤销：", "Undone: ") }, record.label), cx);
                     }
                     Err(e) => {
+                        if !redo { w.shift_pictures(&mut record, true, cx); }
                         w.entries.set(if entries.is_empty() && !previous.is_empty() { previous } else { entries });
                         w.file_history.requests.clear();
                         w.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx);

@@ -59,7 +59,7 @@ impl Workspace {
 
     fn drag_rows(&self, cx: &App) -> Rc<Vec<Row>> {
         let page = self.folder_page.read(cx);
-        self.sidebar.read(cx).rows(&self.entries, self.list_key(), page.order(), page.overrides().clone())
+        self.sidebar.read(cx).rows(&self.entries, self.list_key(), page.order(), page.overrides().clone(), self.notes.width > 0.)
     }
 
     pub(crate) fn arm_folder_drag(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -258,6 +258,10 @@ impl Workspace {
         let renaming = self.rename.as_ref().map(|r| r.id.clone());
         let viewport_h = f32::from(window.viewport_size().height);
         let batch = self.batch.read(cx).ids.clone();
+        // its "…" or "+" menu, or the one a right click on it opened
+        let menu = self.row_menu.as_ref().filter(|m| !m.batch).map(|m| (m.id.clone(), m.from.as_ref().map(|f| f.starts_with("sidebar:"))));
+        let add = self.create.read(cx).open.as_ref().and_then(|(p, _, _)| p.clone()).filter(|p| self.create.read(cx).open_from(&format!("add-doc-{p}")));
+        self.sidebar.update(cx, |s, _| s.drag.held = add.or_else(|| menu.and_then(|(id, from)| from.unwrap_or_else(|| [&s.drag.hovered, &s.drag.held].contains(&&Some(id.clone()))).then_some(id))));
         let laid = self.sidebar.update(cx, |s, _| s.step(rows, width, renaming, viewport_h, dt, batch.as_deref()));
         if laid.moving { window.request_animation_frame(); }
         let sidebar = self.sidebar.downgrade();
@@ -279,6 +283,10 @@ impl Workspace {
         let (icon, alt) = if batch_press { (false, false) } else { (icon, alt) };
         let on_icon = icon && self.sidebar.read(cx).drag.has_children(id);
         if tab && !on_icon { self.open_in(id, crate::shell::OpenIn::Behind, window, cx); return }
+        if self.notes.width > 0. && !on_icon && self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some() && !e.meta.wall && !e.meta.is_gallery()) {
+            self.browse_folder(id, window, cx);
+            return;
+        }
         // A document with children opens; its chevron folds it.
         if let Some(note) = self.entries.iter().find(|e| e.id == id).and_then(|e| e.note.clone()) {
             if on_icon {
@@ -316,6 +324,17 @@ impl Workspace {
 
     fn click_tree_row(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_click(id, window, cx);
+        // a 卡片墙: its first card has the keys, clicked again too
+        if self.wall_open().is_some_and(|w| w == id) && self.rename.is_none() && !self.batch.read(cx).on() {
+            self.sidebar.update(cx, |s, _| s.cursor = Some(id.to_string()));
+            self.batch.update(cx, |b, _| b.tree_focus = false);
+            return self.card_wall.update(cx, |w, cx| w.to_blank(cx))
+        }
+        if self.notes.focus.is_focused(window) {
+            self.sidebar.update(cx, |s, _| s.cursor = Some(id.to_string()));
+            self.batch.update(cx, |b, _| b.tree_focus = false);
+            return
+        }
         if !self.drawer(window) && self.sidebar_open && self.confirm.is_none() && self.rename.is_none() {
             self.sidebar.update(cx, |s, _| s.cursor = Some(id.to_string()));
             self.batch.update(cx, |b, _| b.tree_focus = true);

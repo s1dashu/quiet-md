@@ -1,7 +1,7 @@
 //! A folder page as a 瀑布流: its pictures laid out in rows, each carried to its place by a
 //! spring, decoded nearest first, leaning in under the pointer; the subfolders in a row above.
 use super::FolderPage;
-use super::cards::CardEnv;
+use super::cards::{CardAct, CardEnv};
 use crate::design::{color, shadow};
 use crate::l10n::tr;
 use crate::design::motion::Spring;
@@ -12,20 +12,25 @@ use std::rc::Rc;
 use web_time::Instant;
 use crate::masonry::{AHEAD, AHEAD_LEAD, AHEAD_TRAIL, DWELL, FADE, HOVER_IN, HOVER_OUT, HOVER_STILL, HOVER_ZOOM, Kind, Lean, Motion, RADIUS, SIDE, TILE, TILE_ROOM, TILE_SHADOW, TOP, decode_long, is_subfolder, layout, rung};
 
+/// A 图库's 「＋」.
+pub(crate) fn add_label() -> &'static str { tr("添加图片", "Add Pictures") }
+/// The names people see, in one place.
+pub(crate) fn gallery_label() -> &'static str { tr("图库", "Gallery") }
+pub(crate) fn untitled_gallery() -> &'static str { tr("未命名图库", "Untitled Gallery") }
+
 impl FolderPage {
-    /// Folder page `folder` as a 瀑布流. `None` while its pictures are first read.
+    /// 图库 `folder` (`gallery`), or an ordinary folder's own pictures (`entries` empty then). `None` while its pictures are first read.
     /// `main_w`: the page's width; `env`: what the cards in the row above know of the window.
-    pub(crate) fn masonry_page(&mut self, folder: &str, entries: &Rc<Vec<Entry>>, main_w: f32, env: &CardEnv, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn masonry_page(&mut self, folder: &str, gallery: bool, entries: &Rc<Vec<Entry>>, main_w: f32, env: &CardEnv, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mz = self.masonry.clone();
         let look = mz.look(folder);
         let dir = Self::picture_dir(&env.store, folder);
-        let pics = match &dir { Some(d) => self.pictures(d, look.deep, &env.store, cx)?, None => Rc::new(vec![]) };
-        let cards = self.masonry_cards(entries, &pics);
-        // the row above the pictures: the subfolders (unless hidden), then the pages
-        let subs: Vec<&Entry> = entries.iter().filter(|e| is_subfolder(e)).chain(entries.iter().filter(|e| !is_subfolder(e))).collect();
-        if cards.list.is_empty() && subs.is_empty() {
-            return Some(crate::trash::empty_state("illus/empty-list.svg", tr("这个文件夹还是空的", "This folder is empty")).into_any_element());
-        }
+        let pics = match &dir { Some(d) => self.pictures(d, look.deep && gallery, &env.store, cx)?, None => Rc::new(vec![]) };
+        let cards = self.masonry_cards(&pics);
+        // the row above the pictures: the subfolders, then the notes put in from outside, once asked for
+        let notes: Vec<String> = entries.iter().filter(|e| !is_subfolder(e)).map(|e| e.id.clone()).collect();
+        let subs: Vec<&Entry> = entries.iter().filter(|e| is_subfolder(e)).chain(entries.iter().filter(|e| !is_subfolder(e) && self.gallery_notes)).collect();
+        if cards.list.is_empty() && entries.is_empty() { return Some(self.empty_gallery(folder, gallery, env)) }
         let width = (main_w - SIDE * 2.).max(1.);
         let (target, gap) = (look.column(), look.spacing());
         let mut m = mz.motion.borrow_mut();
@@ -181,6 +186,7 @@ impl FolderPage {
                             let h = &p.masonry.hover;
                             if *on { h.set(Some((pi, Instant::now()))); cx.notify(); } else if h.get().is_some_and(|(p, _)| p == pi) { h.set(None); cx.notify(); }
                         }))
+                        .on_mouse_down(MouseButton::Right, { let (to, path) = (env.to.clone(), pic.path.clone()); move |ev, window, cx| to(CardAct::PictureMenu(path.clone(), ev.position), window, cx) })
                         .on_click(cx.listener(move |p, _, window, cx| {
                             let Some(at) = order.iter().position(|o| *o == pi) else { return };
                             let from = p.masonry.motion.borrow().shown.get(&key).copied();
@@ -199,9 +205,11 @@ impl FolderPage {
         let area = div().relative().w(px(lay.width)).h(px(lay.height)).flex_none()
             .child(canvas(move |b, _, _| origin_rec.set(b.origin), |_, _, _, _| {}).absolute().inset_0())
             .children(els);
+        let line = (!notes.is_empty()).then(|| self.notes_line(folder, notes, env, cx));
         let strip = (!subs.is_empty()).then(|| self.subfolder_strip(&subs, main_w, env, cx));
         let content = div().id("masonry").size_full().overflow_y_scroll().track_scroll(&mz.scroll)
             .child(div().flex().flex_col().px(px(SIDE)).pt(px(TOP)).pb(px(48.))
+                .children(line)
                 .children(strip.map(|s| div().flex_none().mt(px(-TILE_ROOM.min(TOP))).pb(px(gap.max(12.) + 4.)).mb(px(6. - TILE_SHADOW)).child(s)))
                 .child(div().relative().child(canvas(move |b, _, _| {
                     // how far below the content's top the cards begin (the scroll offset taken out)
@@ -212,11 +220,35 @@ impl FolderPage {
                 // as the other empty states draw it (`trash::empty_state`), with a line on what it shows
                 .when(cards.list.is_empty(), |d| d.child(div().pt(px(if subs.is_empty() { 120. } else { 56. })).flex().flex_col().items_center()
                     .child(img(crate::trash::illus_for("illus/empty-pictures.svg")).size(px(120.)))
-                    .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(crate::theme::Theme::text_caption()).child(tr("这个文件夹里没有图片", "No pictures in this folder")))
-                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(color::muted_foreground()).child(tr("图片瀑布流只排列图片", "Masonry shows pictures only"))))));
+                    .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(crate::theme::Theme::text_caption()).child(tr("这里还没有图片", "No pictures here yet"))))));
         let left = mz.left.clone();
         Some(div().relative().flex_1().min_h_0().flex().flex_col().child(canvas(move |b, _, _| left.set(f32::from(b.left())), |_, _, _, _| {}).absolute().inset_0()).child(content).child(mz.bar.render(&mz.scroll))
             .children(self.masonry.render_viewer(window)).into_any_element())
+    }
+
+    /// A 图库 with nothing in it: how to put pictures in.
+    fn empty_gallery(&self, folder: &str, gallery: bool, env: &CardEnv) -> AnyElement {
+        let (to, id) = (env.to.clone(), folder.to_string());
+        div().flex_1().flex().flex_col().items_center().justify_center().pb(px(64.))
+            .child(img(crate::trash::illus_for("illus/empty-pictures.svg")).size(px(120.)))
+            .child(div().mt(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(crate::theme::Theme::text_caption())
+                .child(if gallery && !crate::design::touch() { tr("把图片拖进来，或者粘贴到这里", "Drag pictures here, or paste them") } else { tr("这里还没有图片", "No pictures here yet") }))
+            .when(gallery, |d| d.child(crate::design::Button::outline("gallery-add").sized(crate::design::ButtonSize::Sm).mt(px(12.)).icon("plus").label(add_label())
+                .on_click(move |_, window, cx| to(CardAct::NewChild(id.clone()), window, cx))))
+            .into_any_element()
+    }
+
+    /// 「这里还有 2 篇笔记」 over a 图库: notes put in from outside (the Finder, sync), never hidden.
+    fn notes_line(&self, folder: &str, notes: Vec<String>, env: &CardEnv, cx: &mut Context<Self>) -> AnyElement {
+        use crate::design::{Button, ButtonSize};
+        let (to, id, n, open) = (env.to.clone(), folder.to_string(), notes.len(), self.gallery_notes);
+        div().flex_none().mb(px(12.)).flex().items_center().gap(px(4.)).text_size(px(13.)).line_height(px(20.)).text_color(crate::theme::Theme::text_caption())
+            .child(div().mr(px(4.)).child(crate::localized_count!(n, "这里还有 {} 篇笔记", "{} note is in here too", "{} notes are in here too", n)))
+            .child(Button::ghost("gallery-notes").sized(ButtonSize::Xs).label(if open { tr("收起", "Hide") } else { tr("查看", "Show") })
+                .on_click(cx.listener(|p, _, _, cx| { p.gallery_notes = !p.gallery_notes; cx.notify(); })))
+            .child(Button::ghost("gallery-notes-out").sized(ButtonSize::Xs).label(tr("移到上一级", "Move Up One Level"))
+                .on_click(move |_, window, cx| to(CardAct::NotesOut(id.clone(), notes.clone()), window, cx)))
+            .into_any_element()
     }
 
     /// The subfolders above a 瀑布流, one row however many there are, scrolled sideways: the

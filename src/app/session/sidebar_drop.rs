@@ -19,8 +19,16 @@ impl Workspace {
     }
 
     /// Files from the Finder let go over the sidebar.
-    pub(crate) fn sidebar_files_dropped(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+    pub(crate) fn sidebar_files_dropped(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = self.sidebar.update(cx, |s, _| s.drop.take()) else { return };
+        if let Some(id) = target.parent.as_deref().filter(|p| self.is_gallery(p)) { return self.bring_pictures(id, crate::masonry::files::Pics::Files(paths), window, cx) }
+        // onto a 卡片笔记夹: its pictures a card each
+        let mut paths = paths;
+        if let Some(id) = target.parent.as_deref().filter(|p| self.entries.iter().any(|e| e.id == **p && e.meta.wall)) {
+            let pics = self.pictures_to_wall(id, &paths, window, cx);
+            paths.retain(|p| !pics.contains(p));
+            if paths.is_empty() { return cx.notify() }
+        }
         let (dirs, files): (Vec<_>, Vec<_>) = paths.into_iter().filter(|p| importable(p)).partition(|p| p.fs_is_dir());
         if dirs.is_empty() && files.is_empty() {
             self.show_toast_kind(crate::ui::ToastKind::Error, tr("支持导入 Markdown、DocxXML 文件和文件夹", "Markdown and DocxXML files and folders can be imported"), cx);
@@ -87,6 +95,6 @@ impl Workspace {
                 if ev.bounds.contains(&at) { w.sidebar_drop_at(at, cx); } else if w.sidebar.update(cx, |s, _| s.drop.take()).is_some() { cx.notify(); }
             }))
             // Where it is let go decides, not the last move heard.
-            .on_drop(cx.listener(|w, paths: &ExternalPaths, window, cx| { w.sidebar_drop_at(window.mouse_position(), cx); w.sidebar_files_dropped(paths.paths().to_vec(), cx) }))
+            .on_drop(cx.listener(|w, paths: &ExternalPaths, window, cx| { w.sidebar_drop_at(window.mouse_position(), cx); w.sidebar_files_dropped(paths.paths().to_vec(), window, cx) }))
     }
 }

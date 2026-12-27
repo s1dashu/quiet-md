@@ -887,9 +887,9 @@ impl SettingsView {
                 // 网页搜索 opens the selection in the browser; which site is the
                 // user's habit, so it is a preference rather than a constant.
                 row(tr("网页搜索", "Web search"), desc(tr("选中文字后「网页搜索」用哪个网站。", "Which site “Web search” opens the selected text in.")), {
-                    let sel = match p.search_engine.as_str() { "baidu" => 1, "bing" => 2, "duckduckgo" => 3, _ => 0 };
-                    self.select("search-engine", vec!["Google", tr("百度", "Baidu"), "Bing", "DuckDuckGo"], sel,
-                        |w, i, cx| w.set_pref(|p| p.search_engine = ["", "baidu", "bing", "duckduckgo"][i].into(), cx), cx)
+                    let sel = match p.search_engine.as_str() { "baidu" => 1, "bing" => 2, "duckduckgo" => 3, "kagi" => 4, _ => 0 };
+                    self.select("search-engine", vec!["Google", tr("百度", "Baidu"), "Bing", "DuckDuckGo", "Kagi"], sel,
+                        |w, i, cx| w.set_pref(|p| p.search_engine = ["", "baidu", "bing", "duckduckgo", "kagi"][i].into(), cx), cx)
                 }).into_any_element(),
             ]).collect()))
             .into_any_element()
@@ -1085,6 +1085,10 @@ impl SettingsView {
         div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
             .child(div().w_full().flex().flex_col().gap(px(crate::design::geo().section_gap))
                 .child(group("group-appearance", None, [
+                    (!cfg!(mobile)).then(|| row(tr("窗口布局", "Window layout"),
+                        Some(format!("{}  ·  {}", tr("三栏在目录和正文之间显示笔记列表", "Three columns adds a note list beside the editor"), crate::shortcuts::hint("workspace::ToggleLayout", "⌘ + ⇧ + \\")).into()),
+                        segmented("window-layout", &[tr("双栏", "Two columns"), tr("三栏", "Three columns")], usize::from(prefs().three_pane),
+                            |w, i, cx| w.set_pref(|p| p.three_pane = i == 1, cx), cx)).into_any_element()),
                     Some(row(tr("外观", "Appearance"), None, {
                         let at = match prefs().appearance.as_str() { "light" => 1, "dark" => 2, _ => 0 };
                         segmented("appearance", &[tr("跟随系统", "System"), tr("浅色", "Light"), tr("深色", "Dark")], at,

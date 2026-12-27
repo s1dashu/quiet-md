@@ -1167,6 +1167,37 @@ impl TooltipDriver for OurTooltip {
 
 tooltip_contract!(tooltip_ours, super::OurTooltip);
 
+/// A trigger that listens for the pointer itself: its tooltip shows and its own listener hears.
+/// (One listener an element: two stopped a debug build, and a release build lost the first.)
+struct TipAndHover(bool);
+impl Render for TipAndHover {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::design::tooltip::TipExt;
+        div().size_full().child(div().id("both").absolute().left(px(100.)).top(px(100.)).size(px(30.)).tip("Both", None)
+            .on_hover(cx.listener(|t, on: &bool, _, _| t.0 = *on)))
+    }
+}
+
+#[gpui::test]
+fn a_tooltip_leaves_the_triggers_own_hover_listener(cx: &mut TestAppContext) {
+    let (host, vcx) = window_view(cx, |_, _| TipAndHover(false));
+    let mut vcx = vcx.clone();
+    vcx.simulate_window_resize(vcx.window_handle(), size(px(600.), px(400.)));
+    vcx.run_until_parked();
+    frames(&mut vcx, 16);
+    let at = |p, vcx: &mut VisualTestContext| {
+        vcx.simulate_mouse_move(p, None, Modifiers::default());
+        vcx.run_until_parked();
+        frames(vcx, 1500);
+        crate::design::tooltip::TIP_AT.set(None);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        (vcx.update(|_, cx| host.read(cx).0), crate::design::tooltip::TIP_AT.get().is_some())
+    };
+    assert_eq!(at(point(px(115.), px(115.)), &mut vcx), (true, true));
+    assert_eq!(at(point(px(400.), px(300.)), &mut vcx), (false, false));
+}
+
 /// Folder cards lift their buttons while the pointer is still over them.
 #[gpui::test]
 fn tooltip_leaves_a_moving_trigger(cx: &mut TestAppContext) {

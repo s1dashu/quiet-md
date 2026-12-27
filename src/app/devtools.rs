@@ -714,7 +714,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                     }
                     handle.update(cx, |ws, window, cx| match paths {
                         // Over the sidebar the tree takes it; otherwise the page.
-                        Some(p) if drop => { FILE_DRAG.lock().unwrap().take(); if ws.sidebar_drop_at(at, cx) { ws.sidebar_files_dropped(p, cx); } else { ws.file_drag_at(at, p.clone(), cx); ws.file_drop_paths(p, window, cx); } }
+                        Some(p) if drop => { FILE_DRAG.lock().unwrap().take(); if ws.sidebar_drop_at(at, cx) { ws.sidebar_files_dropped(p, window, cx); } else if ws.wall_open().is_some() && let Some(first) = ws.card_wall.read(cx).writing_at(at) { ws.card_wall.update(cx, |w, cx| w.drop_on_writing(first, at, &p, window, cx)); } else { ws.file_drag_at(at, p.clone(), cx); ws.file_drop_paths(p, window, cx); } }
                         Some(p) => { if !ws.sidebar_drop_at(at, cx) { ws.file_drag_at(at, p, cx); } }
                         None => cx.notify(),
                     }).unwrap();

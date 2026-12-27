@@ -28,8 +28,10 @@ pub(crate) struct Shown {
     pub(crate) more: Option<Bounds<Pixels>>,
     /// 新建子文档 (#357): under a document of the library
     pub(crate) takes_children: bool,
-    /// an `.html` or a `.base` is read, never written: no versions of it to keep or look back on
+    /// an `.html`, a `.base` or a `.pdf` is read, never written: no versions of it to keep or look back on
     pub(crate) read_only_file: bool,
+    /// a card of a 卡片笔记夹: no comments
+    pub(crate) no_comments: bool,
     pub(crate) store: crate::shared_store::SharedStore,
     pub(crate) window: AnyWindowHandle,
 }
@@ -65,7 +67,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
     let sub_bounds = m.sub_bounds.clone();
     let child = matches!(page, Page::Doc | Page::Board) && !cfg!(mobile) && m.takes_children;
     let read_only_file = m.read_only_file;
-    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && (matches!(i, Item::History) || matches!(page, Page::Doc) && matches!(i, Item::View))) && !((read_only_file || reading) && matches!(i, Item::UploadPictures))).collect();
+    let list: Vec<Item> = items(page, child).into_iter().filter(|i| !(read_only_file && (matches!(i, Item::History) || matches!(page, Page::Doc) && matches!(i, Item::View))) && !((read_only_file || reading) && matches!(i, Item::UploadPictures)) && !(m.no_comments && matches!(i, Item::PageComment | Item::Comments))).collect();
     // → opens a row's submenu from the keyboard, as the pointer resting on it does
     let open_sub = |s: DocSub| { let to = to.clone(); move |window: &mut Window, cx: &mut App| to(Act::Sub(Some(s)), window, cx) };
     let mut menu = Popover::new("doc-menu")
@@ -128,7 +130,7 @@ pub(crate) fn menu(m: &Shown, to: &OnAct) -> Vec<AnyElement> {
                 .switch(on_top)
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::OnTop(!on_top))).into_any_element(),
-            Item::Find => menu_item("dm-find", "text-search", crate::l10n::text("查找和替换"), false, false)
+            Item::Find => menu_item("dm-find", "text-search", if page == Page::Pdf { crate::l10n::text("查找") } else { crate::l10n::text("查找和替换") }, false, false)
                 .shortcut(k("workspace::FindInDoc", "⌘ + F"))
                 .on_hover(hover_sub(stay))
                 .on_click(ask(to, Act::Find)).into_any_element(),

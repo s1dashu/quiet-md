@@ -752,7 +752,12 @@ fn encode_query(s: &str) -> String {
 
 /// 网页搜索: the site is a preference (设置 › 通用), Google by default.
 fn web_search_url(s: &str) -> String {
-    let base = match crate::prefs::prefs().search_engine.as_str() {
+    search_with(&crate::prefs::prefs().search_engine, s)
+}
+
+fn search_with(engine: &str, s: &str) -> String {
+    let base = match engine {
+        "kagi" => "https://kagi.com/search?q=",
         "bing" => "https://www.bing.com/search?q=",
         "baidu" => "https://www.baidu.com/s?wd=",
         "duckduckgo" => "https://duckduckgo.com/?q=",
@@ -819,6 +824,12 @@ mod tests {
         assert_eq!(link_at(&t, 5), Some((2..6, "u".into())));
         assert_eq!(link_at(&t, 1), None);
         assert_eq!(link_at(&t, 6), None);
+    }
+
+    #[test]
+    fn web_search_encodes_the_query_and_keeps_the_default() {
+        assert_eq!(super::search_with("kagi", "中 &+"), "https://kagi.com/search?q=%E4%B8%AD%20%26%2B");
+        assert_eq!(super::search_with("unknown", "x"), "https://www.google.com/search?q=x");
     }
 
     #[test]

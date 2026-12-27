@@ -83,7 +83,7 @@ use gpui::{BoxShadow, Bounds, Corners, Hsla, Pixels, Window, point, px, rgb};
 
 pub use crate::theme::neutral;
 
-fn hex(v: u32) -> Hsla { rgb(v).into() }
+pub(crate) fn hex(v: u32) -> Hsla { rgb(v).into() }
 /// `light` in the light look, `dark` in the dark one.
 fn pick(light: u32, dark_v: u32) -> Hsla { hex(if dark() { dark_v } else { light }) }
 /// `c / a` in Tailwind: the colour at an opacity.

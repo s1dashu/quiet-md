@@ -58,6 +58,11 @@ fn clampf(v: f32, lo: f32, hi: f32) -> f32 {
     v.max(lo).min(hi)
 }
 
+// The caption starts 6px below the image. Leave room for its 20px line and bottom padding.
+fn caption_scroll(bottom: f32, top: f32, limit: f32) -> f32 {
+    (bottom + 30. - limit).max(0.).min((bottom - top).max(0.))
+}
+
 /// `cubic-bezier(.34,.69,.1,1)`, roughly.
 fn ease_out(k: f32) -> f32 {
     1. - (1. - k).powi(3)
@@ -1127,7 +1132,8 @@ impl Editor {
             Some(c) => c.id,
             None => self.active_image(focused)?,
         };
-        if self.menu.is_some()
+        if self.img.caption_focus == Some(id)
+            || self.menu.is_some()
             || self.slash.is_some()
             || self.img.resize.is_some()
             || self.img.lightbox.is_some()
@@ -1381,6 +1387,12 @@ impl Editor {
             && caption.is_none()
         {
             *caption = Some(String::new());
+        }
+        if let Some(rect) = self.probed(Probe::Image(id)) {
+            let viewport = self.list.viewport_bounds();
+            let bottom = self.key_bar_top(window).unwrap_or(viewport.bottom()).min(viewport.bottom());
+            let dy = caption_scroll(rect.bottom().into(), viewport.top().into(), bottom.into());
+            if dy > 0. { self.list.scroll_by(px(dy)); }
         }
         self.img.caption_focus = Some(id);
         if let Some(f) = self.caption_field(id) {
@@ -2474,6 +2486,10 @@ fn next_downloads(remote: &HashMap<String, Remote>) -> Vec<String> {
     remote.iter().filter(|(_, s)| **s == Remote::Queued).map(|(u, _)| u.clone()).take(MAX_DOWNLOADS.saturating_sub(busy)).collect()
 }
 
+// The image crate can encode AVIF without having an AVIF decoder. Prefer formats
+// both fetch paths can display when a CDN negotiates the response (#607, #701).
+const IMAGE_ACCEPT: &str = "image/webp,image/png,image/jpeg,image/gif,image/svg+xml,*/*;q=0.1";
+
 const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 /// The longest one picture takes, every Referer and retry together (#683): each try had a minute of its own, and
@@ -2498,7 +2514,7 @@ fn download_before(url: &str, dest: &Path, referer: Option<&str>, until: Instant
     let Some(assets) = dir.parent() else { return false };
     if !assets.fs_symlink_metadata().is_ok_and(|m| m.is_dir())
         || fdl_core::vfs::create_dir_all(dir).is_err() || !dir.fs_symlink_metadata().is_ok_and(|m| m.is_dir()) { return false }
-    let mut headers = vec![("User-Agent".to_string(), BROWSER_UA.to_string()), ("Accept".to_string(), "image/avif,image/webp,image/png,image/*,*/*;q=0.8".to_string())];
+    let mut headers = vec![("User-Agent".to_string(), BROWSER_UA.to_string()), ("Accept".to_string(), IMAGE_ACCEPT.to_string())];
     if let Some(r) = referer { headers.push(("Referer".into(), r.into())) }
     #[cfg(target_os = "ios")]
     let Ok(res) = ({
@@ -2550,6 +2566,7 @@ fn download(url: &str, dest: &Path, referer: Option<&str>, until: Instant) -> bo
     let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else { return false };
     let mut curl = std::process::Command::new("curl");
     curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--connect-timeout", "15", "--max-time", "60", "--speed-time", "20", "--speed-limit", "1", "--retry", "2", "--retry-delay", "1", "-A", BROWSER_UA])
+        .arg("-H").arg(format!("Accept: {IMAGE_ACCEPT}"))
         .args(referer.map(|r| ["-e", r]).into_iter().flatten())
         // (Schannel fails the whole fetch when it can't reach a certificate's revocation server; a browser goes on, #756)
         .args(cfg!(target_os = "windows").then_some("--ssl-no-revoke"))
@@ -2711,6 +2728,13 @@ pub(crate) fn localize_images_in(assets: &Path, blocks: &mut Vec<Block>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tall_image_scrolls_only_enough_to_reveal_its_caption() {
+        assert_eq!(super::caption_scroll(800., 60., 600.), 230.);
+        assert_eq!(super::caption_scroll(580., 60., 600.), 10.);
+        assert_eq!(super::caption_scroll(250., 60., 600.), 0.);
+    }
+
     use super::{cap, clipboard_image_data, decode_kept, decode_png, image_block_from_file_in, image_block_named, is_image_name, is_local_image_file, is_svg_text, local_file, local_image_path, localize_images_in, looks_svg, pasted_remote, BAD_DIMS};
     use crate::model::{Block, BlockKind, RichText};
     use gpui::ImageFormat;
@@ -2998,13 +3022,16 @@ mod tests {
             let n = s.read(&mut req).unwrap_or(0);
             let req = String::from_utf8_lossy(&req[..n]).to_ascii_lowercase();
             let ua = req.lines().find(|l| l.starts_with("user-agent:")).unwrap_or_default().trim().to_string();
-            let _ = tx.send(ua);
+            let accept = req.lines().find_map(|l| l.strip_prefix("accept: ")).unwrap_or_default();
+            let _ = tx.send((ua, accept.to_owned()));
             let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             let _ = s.write_all(&body);
         });
         let dest = dir.join("out");
         assert!(super::download(&format!("http://127.0.0.1:{port}/x"), &dest, None, std::time::Instant::now() + super::FETCH_FOR));
-        let ua = rx.recv().unwrap();
+        let (ua, accept) = rx.recv().unwrap();
+        assert_eq!(accept, super::IMAGE_ACCEPT);
+        assert!(!accept.contains("avif"));
         assert!(ua.starts_with("user-agent: mozilla/5.0"), "got: {ua:?}");
         assert!(dest.fs_is_file());
         let _ = std::fs::remove_dir_all(&dir);

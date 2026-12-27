@@ -38,3 +38,19 @@ pub fn call<R>(f: impl FnMut() -> R) -> R {
     #[cfg(not(feature = "hotpatch"))]
     { let mut f = f; f() }
 }
+
+/// Stands in for a thread local whose value has to outlive a patch (a patched thread local starts
+/// over; a static stays). For the main thread alone.
+#[cfg(feature = "hotpatch")]
+pub struct Kept<T>(std::sync::OnceLock<T>, fn() -> T);
+// SAFETY: only the main thread reaches one, as it did the thread local (checked in `with`).
+#[cfg(feature = "hotpatch")]
+unsafe impl<T> Sync for Kept<T> {}
+#[cfg(feature = "hotpatch")]
+impl<T> Kept<T> {
+    pub const fn new(init: fn() -> T) -> Self { Self(std::sync::OnceLock::new(), init) }
+    pub fn with<R>(&'static self, f: impl FnOnce(&T) -> R) -> R {
+        assert_eq!(std::thread::current().name(), Some("main"), "a Kept value is the main thread's");
+        f(self.0.get_or_init(self.1))
+    }
+}

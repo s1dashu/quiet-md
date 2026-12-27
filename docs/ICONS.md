@@ -16,9 +16,9 @@ Project-drawn icons that sit beside Nucleo ones (the shell, the block handle, th
 
 Each project-drawn file opens with a comment beginning 本项目绘制 that says what it shows.
 
-## `assets/icons/`: 86 Nucleo icons
+## `assets/icons/`: 88 Nucleo icons
 
-Nucleo UI Outline 18, UI Fill 18 and UI Essential Outline 18, under the project’s commercial Nucleo licence (up to 100 icons in an open-source project). 86 files draw on 77 distinct Nucleo icons: several names reuse one icon (for example `code` and `braces` are both Code, `doc` and `file-text` both FileContent). They are excluded from the MIT licence and may not be extracted into an icon set.
+Nucleo UI Outline 18, UI Fill 18 and UI Essential Outline 18, under the project’s commercial Nucleo licence (up to 100 icons in an open-source project). 88 files draw on 78 distinct Nucleo icons: several names reuse one icon (for example `code` and `braces` are both Code, `doc` and `file-text` both FileContent). They are excluded from the MIT licence and may not be extracted into an icon set.
 
 Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 and `nucleo-ui-essential-outline-18` 1.1.8 by comparing the drawn shapes.
 
@@ -45,6 +45,7 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `copy.svg` | UI Outline 18 | Copy | identical to the package |
 | `divider.svg` | UI Outline 18 | Minus | identical to the package |
 | `doc-md.svg` | UI Outline 18 | FileContent | FileContent with MD lettering added by the project. |
+| `doc-pdf.svg` | UI Outline 18 | FileContent | FileContent with PDF lettering added by the project. |
 | `doc.svg` | UI Outline 18 | FileContent | identical to the package |
 | `ellipsis.svg` | UI Outline 18 | Dots | identical to the package |
 | `eraser.svg` | UI Outline 18 | Eraser | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
@@ -107,11 +108,12 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `underline.svg` | UI Outline 18 | TextUnderline | identical to the package |
 | `view-grid.svg` | UI Outline 18 | Grid | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-26); four squares, as Finder draws its icon view, also on the folder header's 显示 while the folder is a grid |
 | `view-list.svg` | UI Outline 18 | BulletList | identical to the package |
+| `view-masonry.svg` | UI Outline 18 | SquareLayoutGrid3 | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-27); the 瀑布流, project-drawn before |
 | `view-settings.svg` | UI Outline 18 | Sliders | identical to the package |
 | `whiteboard.svg` | UI Essential Outline 18 | Shapes | identical to the package |
 | `x.svg` | UI Outline 18 | Xmark | identical to the package |
 
-The 28 project-drawn icons in this folder (MIT; `chevrons-down-up`, a top-level folder menu's 全部折叠, `chevrons-up-down` turned inward; `move-top` and `move-bottom`, 批量操作's 移到最前 / 移到最后, arrows to a bar drawn to keep the allowance; `mail`, 用邮箱登录's envelope, drawn to the rules above; `chevrons-up-down`, the web account row's opener, drawn rather than taken from Nucleo to keep the license's 100-icon allowance; `diamond`, the board's diamond tool, as Nucleo has no diamond outline; `sync-ring`, the spinner of a syncing folder, as Nucleo's circular arrows read as "refresh", not as "in progress"; `update-arrow`, the bold block arrow on the header's green Restart to update button, as Nucleo's outline arrows are single strokes and its filled one would count against the allowance; `view-masonry`, the folder page's 瀑布流, two columns of cards of uneven heights drawn to the rules above; `template`, 新建's 从模板新建, a page laid out in parts, drawn to keep the allowance) are listed in THIRD_PARTY.md; each opens with a comment saying so.
+The 28 project-drawn icons in this folder (MIT; `folder-image`, a 图库, folder.svg's outline with a picture in it, as Nucleo has no folder of pictures; `chevrons-down-up`, a top-level folder menu's 全部折叠, `chevrons-up-down` turned inward; `move-top` and `move-bottom`, 批量操作's 移到最前 / 移到最后, arrows to a bar drawn to keep the allowance; `mail`, 用邮箱登录's envelope, drawn to the rules above; `chevrons-up-down`, the web account row's opener, drawn rather than taken from Nucleo to keep the license's 100-icon allowance; `diamond`, the board's diamond tool, as Nucleo has no diamond outline; `sync-ring`, the spinner of a syncing folder, as Nucleo's circular arrows read as "refresh", not as "in progress"; `update-arrow`, the bold block arrow on the header's green Restart to update button, as Nucleo's outline arrows are single strokes and its filled one would count against the allowance; `template`, 新建's 从模板新建, a page laid out in parts, drawn to keep the allowance) are listed in THIRD_PARTY.md; each opens with a comment saying so.
 
 ## `assets/editor-icons/`: 177 icons
 
@@ -150,7 +152,7 @@ The 28 project-drawn icons in this folder (MIT; `chevrons-down-up`, a top-level 
 | `todo.svg` | CheckboxChecked |
 | `type.svg` | Text |
 
-30 files, each a different Nucleo icon, 20 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, MsgContent, PaintRoller, Paperclip, Stopwatch, Table, TableColNewLeft, TableColNewRight, TableRowNewBottom, TableRowNewTop, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 97 distinct Nucleo icons (PaperPlane, the agent panel's 问 Codex, went with the button) of the 100 its licence allows.
+30 files, each a different Nucleo icon, 20 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, MsgContent, PaintRoller, Paperclip, Stopwatch, Table, TableColNewLeft, TableColNewRight, TableRowNewBottom, TableRowNewTop, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 98 distinct Nucleo icons (PaperPlane, the agent panel's 问 Codex, went with the button) of the 100 its licence allows.
 
 | File | Lucide icon |
 |---|---|

@@ -73,7 +73,7 @@ impl Workspace {
 
     /// What the sidebar takes from the pane's width: nothing when closed or a drawer.
     pub(crate) fn sidebar_room(&self, window: &Window) -> f32 {
-        if self.sidebar_open && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
+        self.notes.width + if self.sidebar_open && !self.drawer(window) { self.sidebar_w(window) } else { 0. }
     }
 
     /// The drawer: the sidebar over the note, a scrim behind it that closes it when tapped.

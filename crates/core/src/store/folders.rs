@@ -153,6 +153,13 @@ impl Store {
             copies.push((id.to_string(), new.clone()));
             return Ok(new);
         }
+        // a PDF: its file, as it is
+        if m.pdf() && !self.flat {
+            let own = title.map_or_else(|| stem_of(base_name(&m.rel)).to_string(), str::to_string);
+            let new = self.copy_file_in(id, &own, parent)?;
+            copies.push((id.to_string(), new.clone()));
+            return Ok(new);
+        }
         let mut doc = self.load(id)?;
         if let Some(t) = title { doc.title = crate::model::RichText::plain(t); }
         if let Some((now, zh)) = template && m.kind != DocKind::Board { crate::template::fill_doc(&mut doc, now, zh); }

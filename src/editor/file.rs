@@ -714,6 +714,8 @@ impl Editor {
         // One still being made stays queued; a preview is kept by the file's size and time (`thumb_dir`).
         self.file.thumbs.borrow_mut().retain(|_, t| *t == Thumb::Pending);
         self.img.generation += 1;
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        if let Some(v) = &self.pdf { v.update(cx, |v, cx| v.file_changed(cx)) }
         cx.notify();
     }
 

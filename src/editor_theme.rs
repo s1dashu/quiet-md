@@ -6,11 +6,21 @@ pub fn style() -> &'static crate::themes::Style { crate::themes::active() }
 /// Body text at 外观 › 正文字号 (`themes::doc_len`), like every type metric below.
 pub fn body_size() -> f32 { doc_len(style().num("page.size")) }
 /// 外观 › 行高 / 段间距 (#591) on top of the theme's (`themes::body_line_for`, `block_gap_for`).
-pub fn body_line() -> f32 { crate::themes::body_line_for(body_size(), doc_len(style().num("page.line"))) }
-pub fn block_gap() -> f32 { crate::themes::block_gap_for(style().num("p.gap"), body_size()) }
+pub fn body_line() -> f32 {
+    let size = body_size();
+    // a card's few lines need more air than a page's
+    let line = if crate::themes::on_card() { (size * 1.6).round() } else { doc_len(style().num("page.line")) };
+    crate::themes::body_line_for(size, line)
+}
+pub fn block_gap() -> f32 { if crate::themes::on_card() { return 6. } crate::themes::block_gap_for(style().num("p.gap"), body_size()) }
 fn h(level: u8) -> u8 { level.clamp(1, 9) }
 pub fn heading_metrics(level: u8) -> BlockMetrics {
     let (s, l) = (style(), h(level));
+    // on a card: a step or two over the text, close to it
+    if crate::themes::on_card() {
+        let size = (body_size() * [1.28, 1.18, 1.1].get(l as usize - 1).copied().unwrap_or(1.)).round();
+        return BlockMetrics { size, line_height: (size * 1.5).round(), mt: 8., mb: 4. }
+    }
     BlockMetrics { size: doc_len(s.num(&format!("h{l}.size"))), line_height: doc_len(s.num(&format!("h{l}.line"))), mt: s.num(&format!("h{l}.mt")), mb: s.num(&format!("h{l}.mb")) }
 }
 pub fn heading_weight(level: u8) -> gpui::FontWeight { gpui::FontWeight(style().num(&format!("h{}.weight", h(level)))) }

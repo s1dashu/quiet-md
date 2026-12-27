@@ -54,6 +54,10 @@ pub enum EditorEvent {
     Mode(bool),
     /// The 已锁定 reminder's 解锁 (lock_ui.rs).
     Unlock,
+    /// A card is about to take a picture, which goes beside its file: a blank one has none yet.
+    NeedsFile,
+    /// 删除卡片, in the menu of a card being written.
+    DeleteCard,
     /// 选择要展示的文档信息 / 隐藏文档信息 changed the info row.
     Info(crate::store::InfoRow),
     /// A 创建副本 button was clicked.
@@ -417,10 +421,21 @@ pub struct Editor {
     pub(super) embeds: super::embed::EmbedUi,
     /// A 嵌入's preview (embed.rs): a page shown inside another, whose own previews are cards.
     pub embedded: bool,
+    /// A card of a 卡片笔记夹, on its wall or opened as a page: it takes no comments and shows none it has
+    /// (they stay in the file).
+    pub no_comments: bool,
+    /// A card on a 卡片墙 (`card.rs`).
+    pub card: Option<super::card::CardText>,
     /// Passages of this page attached to an agent's context, ⌘-selected in its panel (agent_note.rs).
     pub attached: Vec<Selection>,
     /// A standalone 数据库 (`.sqlite`): its table fills the pane.
     pub table_file: bool,
+    /// A PDF from a folder, at this path: read only, never saved, its pages over the whole pane (pdf/).
+    pub pdf_file: Option<std::path::PathBuf>,
+    /// How far it is read: a page and points down it.
+    pub(super) pdf_place: Rc<std::cell::Cell<Option<(usize, f32)>>>,
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    pub(super) pdf: Option<Entity<super::pdf::PdfView>>,
     /// An `.html` page (#438), at this path: read only, never saved, with browser and source actions in the header.
     pub html_file: Option<std::path::PathBuf>,
     pub html_source: Option<std::sync::Arc<str>>,
@@ -855,8 +870,14 @@ impl Editor {
             datatables: Default::default(),
             embeds: Default::default(),
             embedded: false,
+            no_comments: false,
+            card: None,
             attached: vec![],
             table_file: false,
+            pdf_file: None,
+            pdf_place: Default::default(),
+            #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+            pdf: None,
             html_file: None,
             html_source: None,
             html_code: None,
@@ -884,11 +905,20 @@ impl Editor {
 
     // ---- bookkeeping
 
+    /// ⌘+ ⌘− ⌘0 with a PDF in front: its pages take the size (pdf/). False when there is none.
+    pub fn zoom_pdf(&mut self, up: Option<bool>, cx: &mut Context<Self>) -> bool {
+        #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+        return self.zoom_pdf_view(up, cx);
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        { let _ = (up, cx); false }
+    }
+
     /// 阅读位置: the top row and how far into it the page sits. `None` at the
     /// very top, so a document that was never scrolled keeps no entry. One not drawn
     /// yet is still where it is to be put.
     pub fn scroll_top(&self) -> Option<(usize, f32)> {
         if self.restore_top.is_some() { return self.restore_top }
+        if self.pdf_file.is_some() { return self.pdf_place.get() }
         let top = self.list.logical_scroll_top();
         (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| (top.item_ix, f32::from(top.offset_in_item)))
     }
@@ -896,7 +926,7 @@ impl Editor {
     /// Where the caret is, to be written down (src/restore.rs): the anchor's and the head's
     /// selectable stop and offset in it. `None` in a 画板 or a 数据表 file, which have none.
     pub fn caret_place(&self) -> Option<[u32; 4]> {
-        if self.board_file || self.table_file { return None }
+        if self.board_file || self.table_file || self.pdf_file.is_some() { return None }
         let units = self.core.units();
         let ix = |b| units.iter().position(|u| u.id == b).map(|i| i as u32);
         let s = self.core.sel;
@@ -907,7 +937,7 @@ impl Editor {
     /// changed so that it no longer fits (fewer stops, or the two ends now in different tables).
     /// The page isn't scrolled to it: the 阅读位置 says where the page is.
     pub fn put_caret(&mut self, at: [u32; 4]) {
-        if self.board_file || self.table_file { return }
+        if self.board_file || self.table_file || self.pdf_file.is_some() { return }
         let units = self.core.units();
         let pos = |u: u32, off: u32| -> Option<(Pos, Option<BlockId>)> {
             let u = units.get(u as usize)?;
@@ -1064,6 +1094,7 @@ impl Editor {
         let reveal = intent == ScrollIntent::RevealCaret;
         // `$x$` typed delimiters first turns into an equation once the caret leaves it.
         self.core.equation_on_leave();
+        self.keep_out_of_title();
         if reveal { self.core.reveal_caret(); }
         // A folded code block opens once the caret is inside it.
         if reveal && !self.core.in_block_mode() && self.core.set_code_folded(self.core.sel.head.block, false) {
@@ -1651,6 +1682,7 @@ impl Editor {
 
     /// Several at once, inserted in the order picked (#634).
     pub(super) fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.card.is_some() { cx.emit(EditorEvent::NeedsFile); }
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -2722,6 +2754,9 @@ impl Editor {
         } else if self.focus_mode && self.core.cell_sel.is_none() && !self.core.in_block_mode() && (self.read_only || self.core.sel.is_collapsed()) {
             // 专注模式: the first Esc leaves it instead of selecting the block
             return cx.emit(EditorEvent::FocusEscape);
+        } else if self.card.is_some() && self.core.cell_sel.is_none() && !self.core.in_block_mode() {
+            // a card on a 卡片墙: put away
+            return cx.emit(EditorEvent::Leave);
         } else if self.read_only {
             // Nothing to select blocks for.
             self.core.sel = Selection::caret(self.core.sel.head);
@@ -3422,7 +3457,7 @@ impl Editor {
 
     /// The text position under `p`, and whether it is the end of a wrapped row
     /// (the caret is drawn there rather than at the next row's start).
-    fn pos_at(&self, p: Point<Pixels>) -> Option<(Pos, bool)> {
+    pub(super) fn pos_at(&self, p: Point<Pixels>) -> Option<(Pos, bool)> {
         let us = self.core.units();
         let atomic = {
             let bb = self.block_bounds.borrow();

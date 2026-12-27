@@ -14,13 +14,15 @@ impl FolderCards {
     pub(crate) fn file_leave(&mut self) -> bool { self.file_drop.as_mut().map(|d| d.leave()).is_some() }
 
     /// Files `paths` dragged to `at` over the level `shown`: the folder card under them notices.
-    pub(crate) fn file_at(&mut self, at: Point<Pixels>, paths: Vec<PathBuf>, shown: &[Entry]) {
+    pub(crate) fn file_at(&mut self, at: Point<Pixels>, paths: Vec<PathBuf>, shown: &[Entry], (gallery, wall): (bool, bool)) {
         if self.file_drop.as_ref().is_none_or(|d| d.landed.is_some()) { self.file_drop = Some(FileDrop::new(paths)); }
         let over = shown.iter().filter(|e| e.meta.folder.is_some() && e.note.is_none())
             .find(|e| self.bounds.borrow().get(&e.id).is_some_and(|b| b.contains(&at)))
-            .map(|e| e.id.clone());
+            .map(|e| (e.id.clone(), e.meta.is_gallery(), e.meta.wall));
         let Some(d) = self.file_drop.as_mut() else { return };
         d.leaving = false;
+        (d.gallery, d.wall) = over.as_ref().map_or((gallery, wall), |o| (o.1, o.2));
+        let over = over.map(|o| o.0);
         if over != d.over {
             // The folder notices, as it does for a dragged card.
             if let Some(f) = over.as_ref().and_then(|k| self.fx.get_mut(k)) { f.dip.v -= 1.6; }
@@ -47,8 +49,9 @@ impl FolderCards {
         d.land.to = 1.;
         d.dip.v += 5.5;
         if let Some(f) = d.over.as_ref().and_then(|k| self.fx.get_mut(k)) { f.dip.v += 5.5; }
+        if d.gallery { return Some(Some((target, crate::masonry::files::only_pictures(&d.paths)))) }
         // Files and folders in one import: one at a time, a second would be dropped while the first runs.
-        let paths: Vec<_> = d.paths.iter().filter(|p| p.fs_is_dir() || crate::local_files::is_markdown_path(p) || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))
+        let paths: Vec<_> = d.paths.iter().filter(|p| d.wall && !crate::masonry::files::only_pictures(std::slice::from_ref(*p)).is_empty() || p.fs_is_dir() || crate::local_files::is_markdown_path(p) || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml"))
             || crate::transfer::is_csv_path(p) || crate::transfer::is_siyuan_zip(p)).cloned().collect();
         Some(Some((target, paths)))
     }
@@ -135,12 +138,16 @@ fn file_drop_layer(d: &mut FileDrop, dragging: bool, place: SharedString, window
         .or(d.paths.first()).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let summary = d.summary();
     let record = d.zone.clone();
+    let gallery = d.gallery;
+    let wall_pics = d.wall && d.pics > 0;
     let (at, drop_at, landed, veil_p, shake_x) = (d.at, d.drop_at, d.landed.is_some(), d.veil.p, shake * 18.);
 
     // ---- Elements.
     let accent = Theme::primary();
     let quiet = if reject { 1. } else { 0. };
-    let (title, sub) = if reject {
+    let (title, sub) = if reject && gallery {
+        (crate::l10n::tr("图库里只能放图片", "A gallery holds pictures only").to_string(), String::new())
+    } else if reject {
         (crate::l10n::tr("这些文件不能导入", "These files can't be imported").to_string(), crate::l10n::tr("支持 Markdown、DocxXML 文件和文件夹", "Markdown, DocxXML files and folders are supported").to_string())
     } else if d.landed.is_some() {
         (crate::localized_format!("已复制到「{}」", "Copied into “{}”", place), crate::l10n::tr("原文件没有改动", "The originals are untouched").to_string())
@@ -159,7 +166,7 @@ fn file_drop_layer(d: &mut FileDrop, dragging: bool, place: SharedString, window
         .map(|d| match tag {
             Some(t) => d.child(div().flex_none().px(px(4.)).h(px(14.)).rounded(px(4.)).bg(accent).flex().items_center()
                 .text_size(px(8.5)).line_height(px(12.)).font_weight(FontWeight::BOLD).text_color(gpui::white()).child(t)),
-            None => d.child(icon("folder", 12., Theme::icon())),
+            None => d.child(icon(if gallery || wall_pics { "folder-image" } else { "folder" }, 12., Theme::icon())),
         })
         .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(10.)).line_height(px(14.))
             .font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).child(ui_text(first.clone()))));

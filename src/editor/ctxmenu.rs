@@ -222,8 +222,8 @@ impl Editor {
                     .push(fire_row(cx, "ctx-all", "batch", crate::l10n::text("全选"), k::SelectAll))
                     .rule()
                     .push(fire_row(cx, "ctx-link", "link", crate::l10n::text("插入链接"), k::Link))
-                    .push(fire_row(cx, "ctx-code", "code", crate::l10n::text("行内代码"), k::InlineCode))
-                    .push(fire_row(cx, "ctx-comment", "comment", crate::l10n::text("评论"), k::AddComment));
+                    .push(fire_row(cx, "ctx-code", "code", crate::l10n::text("行内代码"), k::InlineCode));
+                if !self.no_comments { p = p.push(fire_row(cx, "ctx-comment", "comment", crate::l10n::text("评论"), k::AddComment)) }
                 if let Some(r) = self.ctx_comment_row(cx) { p = p.push(r) }
                 p = p
                     .push(
@@ -236,9 +236,9 @@ impl Editor {
                 if sel {
                     p = p
                         .push(fire_row(cx, "ctx-copy", "copy", crate::l10n::text("复制"), k::Copy))
-                        .push(fire_row(cx, "ctx-md", "export", crate::l10n::text("复制为 Markdown"), k::CopyMarkdown))
-                        // a comment is not an edit: reading mode takes it
-                        .push(fire_row(cx, "ctx-comment", "comment", crate::l10n::text("评论"), k::AddComment));
+                        .push(fire_row(cx, "ctx-md", "export", crate::l10n::text("复制为 Markdown"), k::CopyMarkdown));
+                    // a comment is not an edit: reading mode takes it
+                    if !self.no_comments { p = p.push(fire_row(cx, "ctx-comment", "comment", crate::l10n::text("评论"), k::AddComment)) }
                 }
                 p = p.push(fire_row(cx, "ctx-all", "batch", crate::l10n::text("全选"), k::SelectAll));
                 if let Some(r) = self.ctx_comment_row(cx) { p = p.rule().push(r) }
@@ -343,11 +343,16 @@ impl Editor {
             }
         }
 
+        if self.card.is_some() {
+            p = p.rule().push(danger_act(cx, "ctx-del-card", "bin", crate::l10n::tr("删除卡片", "Delete Card"), |_, _, cx| cx.emit(super::view::EditorEvent::DeleteCard)));
+        }
+
         // The open submenu, hung beside the row that opened it.
         let sub_el: Option<AnyElement> = match (kind, sub) {
             (CtxKind::Caret | CtxKind::Title, Some(CtxSub::Insert)) => Some(hang_sub(
                 insert_y,
                 sub_menu("ctx-insert-sub")
+                    .child(sub_act(cx, CtxSub::Insert, "ctx-ins-image", "image", crate::l10n::text("图片"), |e, window, cx| e.pick_image(window, cx)))
                     .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-link", "link", crate::l10n::text("链接"), k::Link))
                     .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-table", "table", crate::l10n::text("表格"), k::InsertTable))
                     .child(sub_fire(cx, CtxSub::Insert, "ctx-ins-divider", "divider", crate::l10n::text("分隔线"), k::InsertDivider))

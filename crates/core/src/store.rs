@@ -24,7 +24,7 @@ use crate::disk::{Flush, hold_dataless, in_cloud, not_written, placeholder_only,
 use crate::disk::sync_file;
 #[cfg(test)]
 use crate::disk::SYNCED_WRITES;
-use crate::doc_kind::{DocKind, read_only_name};
+use crate::doc_kind::{DocKind, is_pdf_name, read_only_name};
 use crate::library_paths::FORMAT;
 use crate::links;
 use web_time::UNIX_EPOCH;
@@ -103,6 +103,17 @@ pub struct Meta {
     /// 隐藏引用列表 (the "…" menu's 显示引用列表 switch off).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refs_hidden: bool,
+    /// 卡片墙: a folder shown as a wall of its Markdown files (`card_wall`); an older build shows the folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wall: bool,
+    /// 图库: a folder that holds pictures and shows them. `Some(true)`: made or turned into one;
+    /// `Some(false)`: turned back into a folder; unset, one with pictures and nothing else is
+    /// (`pictures`, `is_gallery`). An older build shows the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gallery: Option<bool>,
+    /// A folder holding pictures of its own (none a document's) and nothing listed: found by `list`, never written.
+    #[serde(skip)]
+    pub pictures: bool,
     /// A folder emptied here (what was in it moved or deleted in Quiet): shown
     /// while empty, as one made here is, and as the Finder shows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -162,6 +173,8 @@ pub struct Meta {
 }
 
 impl Meta {
+    /// 图库: made one, or a folder with pictures and nothing else in it.
+    pub fn is_gallery(&self) -> bool { self.folder.is_some() && !self.wall && self.gallery.unwrap_or(self.pictures) }
     /// 本机文件: outside the library's tree.
     pub fn local(&self) -> bool { self.path.is_some() }
     /// A 本机文件 that is a page's attachment (`.assets/files/…` of a library), opened in a
@@ -175,7 +188,11 @@ impl Meta {
     pub fn html(&self) -> bool { self.kind.is_doc() && !self.markdown && crate::html_page::is_html_name(self.file_name()) }
     /// An Obsidian `.base` (#498): a folder's pages as a table, the file read, never written (`table::obsidian_base`).
     pub fn obsidian_base(&self) -> bool { self.kind.is_doc() && !self.markdown && crate::table::obsidian_base::is_base_name(self.file_name()) }
-    /// A page of another program's file that Quiet reads and never writes: an `.html`, a `.base`.
+    /// A `.pdf` (#715): its pages shown, the file never written or read as text.
+    pub fn pdf(&self) -> bool { self.kind.is_doc() && !self.markdown && is_pdf_name(self.file_name()) }
+    /// Only ever in 阅读模式: an `.html`, a `.pdf`.
+    pub fn only_read(&self) -> bool { self.html() || self.pdf() }
+    /// A page of another program's file that Quiet reads and never writes: an `.html`, a `.base`, a `.pdf`.
     pub fn read_only_file(&self) -> bool { self.kind.is_doc() && !self.markdown && read_only_name(self.file_name()) }
     fn file_name(&self) -> &str { base_name(self.path.as_deref().unwrap_or(&self.rel)) }
     /// An older build's 收藏 is 置顶 (the maintainer, 2026-11-26): the next
@@ -187,6 +204,9 @@ impl Meta {
 /// A 数据表 file, by its name.
 fn table_file(p: &Path) -> bool { p.file_name().and_then(|n| n.to_str()).and_then(DocKind::of_name).is_some_and(|k| k.0 == DocKind::Table) }
 
+/// A PDF, by its name.
+fn pdf_file(p: &Path) -> bool { p.file_name().and_then(|n| n.to_str()).is_some_and(is_pdf_name) }
+
 fn catalogue_closed_default() -> bool { true }
 
 impl Default for Meta {
@@ -195,7 +215,7 @@ impl Default for Meta {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, folder_pinned: false, opened: 0,
             width: None, catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false, locked: false,
-            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], table_merge_keys: vec![], folds: vec![], wraps: vec![], unwraps: vec![], code_captions: vec![], feishu: None,
+            info: InfoRow::default(), refs_hidden: false, wall: false, gallery: None, pictures: false, kept: false, table_widths: vec![], table_nowrap: vec![], table_merges: vec![], table_merge_keys: vec![], folds: vec![], wraps: vec![], unwraps: vec![], code_captions: vec![], feishu: None,
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
         }
     }
@@ -622,6 +642,7 @@ impl PreviewLoad {
     pub fn run(self) -> Result<ReadPreview> {
         let text = Store::read_page_text(&self.path)?;
         let doc = if self.kind == DocKind::Board { crate::whiteboard::parse_file(&text, &self.title)? }
+            else if pdf_file(&self.path) { crate::doc_kind::pdf_doc(&self.title, &self.path) }
             else if self.html {
                 let mut doc = crate::html_page::read(&text, "", self.path.parent());
                 doc.title = crate::model::RichText::plain(self.title);
@@ -747,6 +768,10 @@ struct Attached {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     refs_hidden: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wall: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gallery: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     kept: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     table_widths: Vec<Vec<f32>>,
@@ -773,13 +798,13 @@ type DiskIndex = BTreeMap<String, Attached>;
 impl Attached {
     fn of(id: &str, m: &Meta) -> Self {
         Attached { id: id.to_string(), created: m.created, modified: m.modified, pinned: m.pinned, starred: 0, pin_order: m.pin_order.clone(), pinned_at: m.pinned_at, folder_pinned: m.folder_pinned, order: m.order, top_order: m.top_order,
-            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, locked: m.locked, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), table_merges: m.table_merges.clone(), table_merge_keys: m.table_merge_keys.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), unwraps: m.unwraps.clone(), code_captions: m.code_captions.clone(), feishu: m.feishu.clone() }
+            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, locked: m.locked, info: m.info, refs_hidden: m.refs_hidden, wall: m.wall, gallery: m.gallery, kept: m.kept, table_widths: m.table_widths.clone(), table_nowrap: m.table_nowrap.clone(), table_merges: m.table_merges.clone(), table_merge_keys: m.table_merge_keys.clone(), folds: m.folds.clone(), wraps: m.wraps.clone(), unwraps: m.unwraps.clone(), code_captions: m.code_captions.clone(), feishu: m.feishu.clone() }
     }
     /// `starred` is read (`take_star`), and `of` writes it no more: saving drops it from the disk.
     fn meta(&self) -> Meta {
         Meta { created: self.created, modified: self.modified, pinned: self.pinned || self.starred > 0, pin_order: self.pin_order.clone(),
             pinned_at: if self.pinned_at > 0 || self.pinned { self.pinned_at } else { self.starred }, folder_pinned: self.folder_pinned, order: self.order, top_order: self.top_order,
-            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, locked: self.locked, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), table_merges: self.table_merges.clone(), table_merge_keys: self.table_merge_keys.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), unwraps: self.unwraps.clone(), code_captions: self.code_captions.clone(), feishu: self.feishu.clone(), ..Default::default() }
+            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, locked: self.locked, info: self.info, refs_hidden: self.refs_hidden, wall: self.wall, gallery: self.gallery, kept: self.kept, table_widths: self.table_widths.clone(), table_nowrap: self.table_nowrap.clone(), table_merges: self.table_merges.clone(), table_merge_keys: self.table_merge_keys.clone(), folds: self.folds.clone(), wraps: self.wraps.clone(), unwraps: self.unwraps.clone(), code_captions: self.code_captions.clone(), feishu: self.feishu.clone(), ..Default::default() }
     }
 }
 
@@ -1367,8 +1392,7 @@ impl Store {
     pub fn remove_unused_assets(root: &Path, names: &[String]) -> usize {
         use crate::time::{civil, days_from_civil};
         let from = crate::library_paths::assets_in(root);
-        let internal = if crate::library_paths::flat_at(root) { root.to_path_buf() } else { root.join(INTERNAL) };
-        let gone = internal.join("removed-assets");
+        let gone = Self::removed_in(root);
         let (y, m, d, ..) = civil(now());
         let today = days_from_civil(y, m, d);
         if let Ok(rd) = crate::vfs::read_dir(&gone) {
@@ -1417,6 +1441,16 @@ impl Store {
             }
         }
         moved
+    }
+
+    fn removed_in(root: &Path) -> PathBuf {
+        if crate::library_paths::flat_at(root) { root.join("removed-assets") } else { root.join(INTERNAL).join("removed-assets") }
+    }
+
+    /// Where the pictures taken out of a 图库 today go: `remove_unused_assets`' folder for the day, cleared as it is.
+    pub fn removed_today(root: &Path) -> PathBuf {
+        let (y, m, d, ..) = crate::time::civil(now());
+        Self::removed_in(root).join(format!("{y:04}-{m:02}-{d:02}"))
     }
 
     /// Whether `dir` holds a library, of this layout or an older one.
@@ -2250,12 +2284,15 @@ impl Store {
     /// An `.html` page, which nothing here writes (`Meta::html`).
     pub fn is_html(&self, id: &str) -> bool { self.index.get(id).is_some_and(Meta::html) }
 
+    /// A `.pdf` (`Meta::pdf`).
+    pub fn is_pdf(&self, id: &str) -> bool { self.index.get(id).is_some_and(Meta::pdf) }
+
     /// Preview the same revision as the reader, including after an external edit.
     pub fn loaded_html(&self, id: &str) -> Option<std::sync::Arc<str>> {
         if !self.is_html(id) { return None }
         self.loaded.borrow().get(id).map(|s| s.as_str().into())
     }
-    /// A page nothing here writes: an `.html`, a `.base` (`Meta::read_only_file`).
+    /// A page nothing here writes: an `.html`, a `.base`, a `.pdf` (`Meta::read_only_file`).
     pub fn is_read_only_file(&self, id: &str) -> bool { self.index.get(id).is_some_and(Meta::read_only_file) }
 
     /// The folder of a 本机文件, which its images are relative to.
@@ -2343,6 +2380,7 @@ impl Store {
         if self.kind(id) == DocKind::Table { return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel)); }
         // an Obsidian Base: a table of its folder's pages, as its views say (the editor reads them)
         if self.index.get(id).is_some_and(Meta::obsidian_base) { return Ok(crate::table::file_doc(&self.markdown_title(id), &self.index[id].rel)); }
+        if self.is_pdf(id) { return Ok(crate::doc_kind::pdf_doc(&self.markdown_title(id), &self.path(id))); }
         if self.is_html(id) {
             // named by its file, as a Markdown page is
             let mut doc = crate::html_page::read(text, "", self.path(id).parent());
@@ -2371,7 +2409,7 @@ impl Store {
 
     pub fn finish_preview(&self, id: &str, read: ReadPreview) -> Result<Document> {
         anyhow::ensure!(self.index.contains_key(id) && self.path(id) == read.path, "文档在读取时被移动或删除了");
-        if self.kind(id) == DocKind::Board || self.is_html(id) { return Ok(read.doc) }
+        if self.kind(id) == DocKind::Board || self.is_html(id) || self.is_pdf(id) { return Ok(read.doc) }
         if self.is_markdown(id) { return Ok(self.markdown_after_parse(id, &read.text, read.doc)) }
         Ok(self.xml_after_parse(id, &read.text, read.doc))
     }
@@ -2892,10 +2930,10 @@ impl Store {
                 None => {
                     #[cfg(test)]
                     DOC_READS.with(|n| n.set(n.get() + 1));
-                    // a 数据表 is not text: its words come from the file's cells
-                    let table = table_file(&p);
-                    let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
-                    let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
+                    // a 数据表 is not text: its words come from the file's cells; nor is a PDF, listed by its name
+                    let (table, pdf) = (table_file(&p), pdf_file(&p));
+                    let Ok(text) = (if table || pdf { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
+                    let doc = if table || pdf { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
                     let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
                     let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.doc_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); }
@@ -3268,14 +3306,14 @@ impl Store {
         })
     }
 
-    /// The pictures documents show or link to, as paths from the library's top (`Parsed::files`, as
-    /// `list` last read them): a folder whose pictures are all among them holds attachments.
+    /// The pictures and PDFs documents show or link to, as paths from the library's top (`Parsed::files`, as
+    /// `list` last read them): a folder with nothing else in it holds attachments.
     pub fn pictures_used(&self) -> HashSet<String> {
         let mut used = HashSet::new();
         for (id, (_, _, p)) in self.parsed.iter() {
             let Some(m) = self.index.get(id) else { continue };
             let dir = layout::parent_rel(&m.rel);
-            used.extend(p.files.iter().filter_map(|f| layout::link_path(dir, f)).filter(|r| crate::shown::is_picture(r)));
+            used.extend(p.files.iter().filter_map(|f| layout::link_path(dir, f)).filter(|r| crate::shown::is_attachment(r)));
         }
         used
     }
@@ -3326,8 +3364,10 @@ impl Store {
             let mut up = d.as_str();
             loop { keys.insert(format!("{up}/")); match up.rsplit_once('/') { Some((p, _)) => up = p, None => break } }
         }
-        // A folder of pictures shows too (a folder page opens it as a 瀑布流), and so do the folders it is
-        // in, unless every picture in it is a document's or it is where the vault keeps attachments.
+        // A folder of pictures or PDFs shows too (a folder page opens pictures as a 瀑布流), and so do the folders it is
+        // in, unless every one in it is a document's or it is where the vault keeps attachments.
+        // One of pictures alone, no PDF among them, is a gallery.
+        let mut galleries: HashSet<String> = HashSet::new();
         if !found.pictured.is_empty() {
             let used = self.pictures_used();
             let attach = self.top_dir.join(".obsidian").fs_is_dir().then(|| crate::markdown::Attach::of(&self.top_dir));
@@ -3338,7 +3378,13 @@ impl Store {
                 let mut up = d.as_str();
                 loop { keys.insert(format!("{up}/")); match up.rsplit_once('/') { Some((p, _)) => up = p, None => break } }
             }
+            galleries = found.pictured.iter().filter(|(d, pics)| shown.contains(d) && !pics.iter().any(|p| is_pdf_name(p))).map(|(d, _)| d.clone()).collect();
             found.empty.retain(|d| !keys.contains(&format!("{d}/")));
+        }
+        // A PDF is listed where its folder shows; one in a folder of attachments stays out with it.
+        for p in std::mem::take(&mut found.pdfs) {
+            let dir = parent_rel(&p);
+            if dir.is_empty() || keys.contains(&format!("{dir}/")) { keys.insert(p); } else { found.left.push(p); }
         }
         let hidden = found.hider();
         if self.v6 && _lock.is_some() && self.revive(&disk, &keys) { disk = self.to_disk(); }
@@ -3439,10 +3485,10 @@ impl Store {
                 None => {
                     #[cfg(test)]
                     DOC_READS.with(|n| n.set(n.get() + 1));
-                    // a 数据表 is not text: its words come from the file's cells
-                    let table = table_file(&p);
-                    let Ok(text) = (if table { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
-                    let doc = if table { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
+                    // a 数据表 is not text: its words come from the file's cells; nor is a PDF, listed by its name
+                    let (table, pdf) = (table_file(&p), pdf_file(&p));
+                    let Ok(text) = (if table || pdf { Ok(String::new()) } else { crate::vfs::read_to_string(&p) }) else { continue };
+                    let doc = if table || pdf { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
                     let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
                     let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.doc_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); reparsed = true; }
@@ -3460,7 +3506,9 @@ impl Store {
             let p = self.abs(&meta.rel);
             if let Some(f) = crate::vfs::metadata(&p).ok().and_then(|md| crate::file_ids::look(self.inodes.get(id), &meta.rel, &p, &md)) { inodes.insert(id.clone(), f); }
             let title = meta.folder.clone().unwrap_or_default();
-            out.push(Entry { id: id.clone(), meta: meta.clone(), title, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
+            // worked out for the list alone: in the index it would read as a change
+            let meta = Meta { pictures: galleries.contains(&meta.rel), ..meta.clone() };
+            out.push(Entry { id: id.clone(), meta, title, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
         }
         if inodes != self.inodes { self.inodes = inodes; self.inodes_due.set(true); }
         self.save_inodes();
@@ -3624,7 +3672,8 @@ impl Store {
     fn read_page_text(p: &Path) -> Result<String> {
         anyhow::ensure!(!crate::vfs::is_dataless(p), NOT_DOWNLOADED);
         anyhow::ensure!(!links::broken(p), links::GONE);
-        match crate::vfs::read_to_string(p) {
+        // a PDF is not text: there, or not
+        match if pdf_file(p) { crate::vfs::metadata(p).map(|_| String::new()) } else { crate::vfs::read_to_string(p) } {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && crate::disk::placeholder(p).is_some_and(|ph| ph.fs_exists()) => {
                 if let Some(ph) = crate::disk::placeholder(p) { layout::download(&ph); }
                 anyhow::bail!(NOT_DOWNLOADED)
@@ -4100,12 +4149,18 @@ impl Store {
     /// 创建副本 of a 数据表 (`duplicate`): its file copied under `title` into folder `parent`.
     pub(super) fn copy_table_in(&mut self, src: &str, title: &str, parent: Option<&str>) -> Result<String> {
         anyhow::ensure!(!self.flat && self.kind(src) == DocKind::Table, "不是数据库");
+        self.copy_file_in(src, title, parent)
+    }
+
+    /// `src`'s file copied byte for byte under `title` into folder `parent` (a 数据表, a PDF).
+    pub(super) fn copy_file_in(&mut self, src: &str, title: &str, parent: Option<&str>) -> Result<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let lock = self.begin_write()?;
         self.validate_folder(None, parent)?;
         let t = now();
         let dir = self.folder_rel(parent);
-        let rel = join_rel(&dir, &self.free_name(&dir, &file_name_for(title), Some(DocKind::Table.ext(false)), None));
+        let ext = ext_of(&self.index[src]).to_string();
+        let rel = join_rel(&dir, &self.free_name(&dir, &file_name_for(title), Some(&ext), None));
         let from = self.path(src);
         self.index.insert(id.clone(), Meta { created: t, modified: t, opened: t, rel, ..Default::default() });
         derive_tree(&mut self.index);
@@ -4289,7 +4344,7 @@ impl Store {
             }
             group.push((id.clone(), root.clone()));
             // A name already taken in the 回收站 keeps this page (and only it) out.
-            match group.iter().find(|(k, _)| self.trash_path(k).fs_try_exists().unwrap_or(true)) {
+            match group.iter().find(|(k, _)| !self.trash_available(k, &self.trash_path(k))) {
                 Some((k, _)) => self.warnings.push(format!("回收站已存在同名文档，未覆盖：{k}")),
                 None => { items.extend(group); gone.push(id.clone()); }
             }
@@ -4299,6 +4354,25 @@ impl Store {
         if r.is_err() { gone.retain(|id| !self.index.contains_key(id)); }
         if forgot && (items.is_empty() || r.is_err()) && let Err(e) = self.save_index() { return (gone, Err(e)); }
         (gone, r)
+    }
+
+    /// A sync or interrupted restore can leave an unindexed duplicate (#905).
+    /// Never replace another revision, a folder, a link, or a recorded item.
+    fn trash_available(&self, id: &str, target: &Path) -> bool {
+        let existing = match target.fs_symlink_metadata() {
+            Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+            Ok(m) => m,
+        };
+        if self.trash.contains_key(id) || !existing.is_file() || crate::vfs::is_dataless(target) { return false }
+        let from = self.path(id);
+        let Ok(source) = from.fs_symlink_metadata() else { return false };
+        if !source.is_file() || source.len() != existing.len() || crate::vfs::is_dataless(&from) { return false }
+        // Renaming over another hard link to the same inode may succeed but leave both names.
+        if let (Some(a), Some(b)) = (crate::file_ids::of(&from, &source), crate::file_ids::of(target, &existing))
+            && a.same_file(&b) { return false }
+        // Keep the ordinary conflict for large files rather than doubling them in memory.
+        let read = |p: &Path| crate::vfs::read_bounded(p, 16 * 1024 * 1024);
+        read(&from).is_ok_and(|bytes| read(target).is_ok_and(|copy| copy == bytes))
     }
 
     /// Put one entry in the 回收站: a document's file, or a folder with what is left in it.
@@ -4314,7 +4388,7 @@ impl Store {
         for (id, root) in items {
             anyhow::ensure!(safe_entry_id(id), BAD_ID);
             let target = self.trash_path(id);
-            anyhow::ensure!(!target.fs_try_exists()? && !targets.contains(&target), "回收站已存在同名文档，未覆盖：{id}");
+            anyhow::ensure!(self.trash_available(id, &target) && !targets.contains(&target), "回收站已存在同名文档，未覆盖：{id}");
             let meta = self.index.get(id).cloned().unwrap_or_default();
             let from = self.path(id);
             let link = (meta.folder.is_none() && links::is_link(&from)).then(|| { links::pin(&from); links::target(&from) }).flatten();
@@ -5855,6 +5929,69 @@ mod tests {
         assert!(!lib.0.join("设计.html").fs_exists());
         assert_eq!(crate::vfs::read_to_string(lib.0.join("说明.html")).unwrap(), html, "renamed, as it was");
         assert!(s.versions(&id).is_empty());
+    }
+
+    /// #715: a `.pdf` in a folder is listed by its file's name and opens as a page holding the file; its bytes
+    /// are never read as text and nothing writes them: a rename, a copy, a move take the file as it is.
+    #[test]
+    fn a_pdf_is_a_page_never_written() {
+        let lib = Lib::new("pdf-page");
+        let bytes = b"%PDF-1.7\n\xff\xfe\x00 not text";
+        let s = lib.open();
+        crate::vfs::create_dir_all(lib.0.join("论文")).unwrap();
+        crate::vfs::write(lib.0.join("论文/论文.PDF"), bytes).unwrap();
+        crate::vfs::create_dir_all(lib.0.join(".assets")).unwrap();
+        crate::vfs::write(lib.0.join(".assets/own.pdf"), bytes).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let list = s.list();
+        assert!(!list.iter().any(|e| e.title == "own"));
+        let folder = list.iter().find(|e| e.meta.folder.is_some()).expect("a folder of PDFs shows").clone();
+        let e = list.into_iter().find(|e| e.title == "论文" && e.meta.folder.is_none()).expect("listed by its file's name");
+        assert!(e.meta.pdf() && e.meta.only_read() && e.meta.read_only_file() && !e.meta.html() && e.meta.parent.as_ref() == Some(&folder.id));
+        // it is not its folder's 正文, and takes no pages under it
+        assert!(folder.note.is_none() && !s.can_have_children(&e.id));
+        let id = e.id;
+        let d = s.load_for_edit(&id, false).unwrap();
+        let crate::model::BlockKind::File(f) = &d.blocks[0].kind else { panic!("the file") };
+        assert_eq!((d.title.text.as_str(), f.name.as_str(), Path::new(&f.src)), ("论文", "论文.PDF", s.file_path(&id).unwrap().as_path()));
+        assert!(s.refresh_external(&id).unwrap().is_none());
+        assert!(s.save(&id, &d).is_err() && s.save_version_now(&id).is_err() && s.convert(&id, true).is_err());
+        s.rename(&id, "读过").unwrap();
+        let copy = s.duplicate(&id, "副本").unwrap();
+        assert_eq!(s.file_path(&copy).unwrap().file_name().unwrap(), "副本.PDF");
+        for p in ["论文/读过.PDF", "论文/副本.PDF"] { assert_eq!(crate::vfs::read(lib.0.join(p)).unwrap(), bytes, "{p}"); }
+        assert!(s.list().iter().any(|e| e.id == copy && e.meta.pdf()));
+        s.delete(&copy, None).unwrap();
+        s.restore(&copy).unwrap();
+        assert_eq!(crate::vfs::read(lib.0.join("论文/副本.PDF")).unwrap(), bytes);
+        // renaming the folder moves it too
+        s.rename(&folder.id, "文献").unwrap();
+        assert_eq!(crate::vfs::read(lib.0.join("文献/读过.PDF")).unwrap(), bytes);
+        // and so do 删除 and 恢复
+        s.delete(&folder.id, None).unwrap();
+        assert!(!lib.0.join("文献").fs_exists() && s.list().is_empty());
+        s.restore(&folder.id).unwrap();
+        for p in ["文献/读过.PDF", "文献/副本.PDF"] { assert_eq!(crate::vfs::read(lib.0.join(p)).unwrap(), bytes, "{p}"); }
+    }
+
+    /// A folder whose PDFs are all a document's attachments stays out, as one of pictures does; with one that no
+    /// document links to, it shows, all of them in it.
+    #[test]
+    fn a_folder_of_attached_pdfs_stays_out() {
+        let lib = Lib::new("pdf-attached");
+        let s = lib.open();
+        crate::vfs::create_dir_all(lib.0.join("attachments")).unwrap();
+        crate::vfs::write(lib.0.join("attachments/a.pdf"), "%PDF").unwrap();
+        crate::vfs::write(lib.0.join("top.pdf"), "%PDF").unwrap();
+        crate::vfs::write(lib.0.join("note.md"), "[a](attachments/a.pdf) [top](top.pdf)\n").unwrap();
+        drop(s);
+        let mut s = lib.open();
+        s.list();
+        let titles = |s: &mut Store| { let mut t: Vec<String> = s.list().into_iter().map(|e| e.title).collect(); t.sort(); t };
+        assert_eq!(titles(&mut s), ["note", "top"]);
+        crate::vfs::write(lib.0.join("attachments/b.pdf"), "%PDF").unwrap();
+        assert_eq!(titles(&mut s), ["a", "attachments", "b", "note", "top"]);
     }
 
     /// #498: an Obsidian `.base` is listed by its file's name and opens as a page holding the table
@@ -9011,6 +9148,33 @@ mod tests {
         assert_eq!(s.list().len(), 11);
     }
 
+    #[test]
+    fn unindexed_duplicate_in_trash_does_not_block_deletion() {
+        let lib = Lib::new("trash-duplicate");
+        let mut s = lib.open();
+        let id = s.create_from(&doc("duplicate")).unwrap();
+        let bytes = crate::vfs::read(s.path(&id)).unwrap();
+        let trash = s.trash_path(&id);
+        crate::vfs::create_dir_all(s.trash_dir()).unwrap();
+        crate::vfs::write(&trash, vec![b'x'; bytes.len()]).unwrap();
+        assert!(s.delete(&id, None).is_err());
+        assert_eq!(crate::vfs::read(&trash).unwrap(), vec![b'x'; bytes.len()]);
+        #[cfg(unix)]
+        {
+            crate::vfs::remove_file(&trash).unwrap();
+            std::fs::hard_link(s.path(&id), &trash).unwrap();
+            assert!(s.delete(&id, None).is_err());
+            crate::vfs::remove_file(&trash).unwrap();
+        }
+        crate::vfs::write(&trash, &bytes).unwrap();
+        let (gone, result) = s.delete_many(&[(id.clone(), None)]);
+        result.unwrap();
+        assert_eq!(gone, std::slice::from_ref(&id));
+        assert_eq!(crate::vfs::read(&trash).unwrap(), bytes);
+        s.restore(&id).unwrap();
+        assert_eq!(crate::vfs::read(s.path(&id)).unwrap(), bytes);
+    }
+
     /// One page that cannot go (its name is taken in the 回收站) stays, alone.
     #[test]
     fn delete_many_keeps_only_the_page_that_cannot_go() {
@@ -10071,6 +10235,38 @@ mod tests {
         for hidden in ["Notes/img", "attachments", "Code", "Code/src"] { assert!(!folders.contains(hidden), "{hidden} does not show: {folders:?}"); }
     }
 
+    /// A folder of pictures alone is a 图库 without being marked, one with notes too isn't; a mark
+    /// says otherwise either way, is kept on disk, and what is only worked out never is.
+    #[test]
+    fn a_folder_of_pictures_alone_is_a_gallery_until_marked_otherwise() {
+        let lib = Lib::new("gallery-kind");
+        let w = |rel: &str| { let p = lib.0.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, "x").unwrap(); };
+        w("Photos/a.jpg");
+        w("Mixed/a.jpg");
+        w("Mixed/Note.md");
+        w("Papers/a.pdf");
+        w("Scans/a.jpg");
+        w("Scans/b.pdf");
+        let mut s = lib.open();
+        let row = |s: &mut Store, rel: &str| s.list().into_iter().find(|e| e.meta.rel == rel).unwrap();
+        assert!(row(&mut s, "Photos").meta.is_gallery());
+        assert!(!row(&mut s, "Mixed").meta.is_gallery());
+        // a PDF is a page, not a picture
+        assert!(!row(&mut s, "Papers").meta.is_gallery());
+        assert!(!row(&mut s, "Scans").meta.is_gallery());
+        // a note put in from outside: no longer pictures alone
+        w("Photos/Note.md");
+        assert!(!row(&mut s, "Photos").meta.is_gallery());
+        crate::vfs::remove_file(lib.0.join("Photos/Note.md")).unwrap();
+        let (photos, mixed) = (row(&mut s, "Photos").id, row(&mut s, "Mixed").id);
+        s.update_meta(&photos, |m| m.gallery = Some(false)).unwrap();
+        s.update_meta(&mixed, |m| m.gallery = Some(true)).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        assert!(!row(&mut s, "Photos").meta.is_gallery());
+        assert!(row(&mut s, "Mixed").meta.is_gallery());
+    }
+
     /// `![[…]]` embeds of a page follow it as `[[…]]` links do; a vault set not to
     /// update links (Obsidian's `alwaysUpdateLinks`: false) keeps both as they are.
     #[test]
@@ -10720,7 +10916,7 @@ mod tests {
         let g = s.create_folder("里", Some(&f)).unwrap();
         let a = s.create_from(&doc("甲")).unwrap();
         s.set_parent(&a, Some(&g)).unwrap();
-        crate::vfs::write(lib.0.join("夹/里/附件.pdf"), b"pdf").unwrap();
+        crate::vfs::write(lib.0.join("夹/里/附件.docx"), b"docx").unwrap();
         let journal = s.track_file_changes();
         s.delete(&f, None).unwrap();
         s.delete(&g, Some(&f)).unwrap();
@@ -10731,12 +10927,12 @@ mod tests {
         assert!(s.list().is_empty());
         assert_eq!(s.list_trash().len(), 1);
         s.restore(&f).unwrap();
-        assert!(s.abs("夹/里/甲.xml").fs_is_file() && s.abs("夹/里/附件.pdf").fs_is_file());
+        assert!(s.abs("夹/里/甲.xml").fs_is_file() && s.abs("夹/里/附件.docx").fs_is_file());
         let list = s.list();
         assert_eq!(folders_of(&list, &a), ["夹", "里"]);
         s.delete(&f, None).unwrap();
         s.apply_file_history(&changes, false).unwrap();
-        assert!(s.abs("夹/里/甲.xml").fs_is_file() && s.abs("夹/里/附件.pdf").fs_is_file());
+        assert!(s.abs("夹/里/甲.xml").fs_is_file() && s.abs("夹/里/附件.docx").fs_is_file());
         assert_eq!(s.list().len(), 3);
     }
 

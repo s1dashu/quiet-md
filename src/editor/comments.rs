@@ -282,6 +282,7 @@ impl Editor {
 
     /// The open thread on the character at `p` (or just before it), the innermost (shortest) first.
     pub(super) fn comment_at(&self, p: Pos) -> Option<String> {
+        if self.no_comments { return None }
         let t = self.core.text_of(p.block)?;
         let mut best: Option<(usize, String)> = None;
         for (r, m) in t.spans() {
@@ -299,7 +300,7 @@ impl Editor {
     /// filled while their thread is picked or pointed at. A block commented as a whole has its
     /// text so (飞书), but for code, which keeps its bar.
     pub(super) fn comment_runs(&self, id: BlockId, text: &RichText) -> Vec<(std::ops::Range<usize>, bool)> {
-        if self.core.doc.comments.is_empty() && self.cm.draft.is_none() { return vec![] }
+        if self.no_comments || self.core.doc.comments.is_empty() && self.cm.draft.is_none() { return vec![] }
         let lit = |ids: &[String]| ids.iter().any(|c| self.cm.active.as_ref() == Some(c) || self.cm.hover.as_ref() == Some(c));
         let mut out: Vec<(std::ops::Range<usize>, bool)> = vec![];
         if let Some(b) = self.core.block(id) && !matches!(b.kind, BlockKind::Code { .. }) && b.comments.iter().any(|c| self.cm.live.contains(c)) && !text.is_empty() {
@@ -344,6 +345,7 @@ impl Editor {
 
     /// A block anchored as a whole to an open (or the selected) thread: the bar beside it.
     pub(super) fn block_commented(&self, id: BlockId) -> Option<bool> {
+        if self.no_comments { return None }
         let b = self.core.block(id)?;
         if b.comments.is_empty() { return None }
         let active = self.cm.active.as_ref().is_some_and(|a| b.comments.contains(a));
@@ -355,6 +357,7 @@ impl Editor {
 
     /// The threads the pane shows: open, on text or blocks still in the page, in the page's order.
     fn pane_threads(&self) -> Vec<&Thread> {
+        if self.no_comments { return vec![] }
         let mut seen = HashSet::new();
         let order: Vec<&str> = self.cm.spans.iter().filter(|s| seen.insert(s.id.as_str())).map(|s| s.id.as_str()).collect();
         let mut out: Vec<&Thread> = self.core.doc.comments.iter().filter(|t| t.solved.is_none() && !t.whole && order.contains(&t.id.as_str())).collect();
@@ -401,6 +404,7 @@ impl Editor {
 
     /// 评论 (⌘⌥M, the toolbar, the menus): a card for a new comment on what is selected.
     pub fn start_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.no_comments { return }
         if self.preview { self.read_only_toast(cx); return }
         let block_sel = self.core.block_sel;
         if self.core.comment_targets().is_empty() {
@@ -414,6 +418,7 @@ impl Editor {
 
     /// 全文评论: the box at the page's end, scrolled to and typed in.
     pub fn start_page_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.no_comments { return }
         if self.preview { self.read_only_toast(cx); return }
         self.cm.page_open = true;
         let n = self.list.item_count();
@@ -612,6 +617,7 @@ impl Editor {
     /// The pane (or, folded, the marks in the margin), or a narrow pane's sheet. Built from last
     /// frame's layout, with the overlays.
     pub(super) fn comment_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.no_comments { return None }
         self.sync_comments();
         if std::mem::take(&mut self.cm.orphaned) > 0 {
             let me = cx.entity().downgrade();
@@ -1542,6 +1548,7 @@ impl Editor {
 
     /// 全文评论: a heading, the page's comments by time, and a box (飞书's, at the page's end).
     pub(super) fn page_comments(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.no_comments { return None }
         let threads: Vec<Thread> = self.core.doc.comments.iter().filter(|t| t.whole && t.solved.is_none()).cloned().collect();
         if threads.is_empty() && !self.cm.page_open { return None }
         let f = self.cm.page_field.clone();

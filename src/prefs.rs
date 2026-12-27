@@ -174,7 +174,7 @@ pub struct Preferences {
     pub appearance: String,
     /// The last version that opened this library (changelog.rs).
     pub seen_version: String,
-    /// The last version whose ready package a toast offered (update.rs): once per version.
+    /// The last version whose ready package the tray announced (update.rs): once per version.
     pub update_offered: String,
     /// 关闭窗口后在系统托盘中继续运行 (Windows, Linux; tray.rs).
     pub close_to_tray: bool,
@@ -186,7 +186,7 @@ pub struct Preferences {
     pub new_default: String,
     /// The type last created from the 新建 menu: "doc" or "markdown" (empty before any).
     pub last_new: String,
-    /// 网页搜索 engine: "baidu", "bing", "duckduckgo"; empty is Google.
+    /// 网页搜索 engine: "baidu", "bing", "duckduckgo", "kagi"; empty is Google.
     pub search_engine: String,
     /// 启动时打开: true shows the default folder's page; false returns to the
     /// document read last (#234). Named `start_home` in older files.
@@ -197,6 +197,7 @@ pub struct Preferences {
     pub folder_name_unfolds: bool,
     /// 总是在新标签页打开文档 (#795): a page opened with a plain click comes up in a new tab (or the
     /// tab already showing it), as a pinned tab does, instead of replacing the one in front.
+    /// Off for a new install (the maintainer, 2026-12-27); on by default in 0.2.16, and kept where it was saved.
     pub new_tab: bool,
     /// Last explicit outline choice. Until then respect the page's saved state.
     pub outline_pinned: Option<bool>,
@@ -229,6 +230,10 @@ pub struct Preferences {
     /// The sidebar hidden by hand (⌘\\ or its button): new main windows open with it hidden (#510).
     #[serde(default)]
     pub sidebar_closed: bool,
+    #[serde(default)]
+    pub three_pane: bool,
+    #[serde(default)]
+    pub direct_notes_only: bool,
     /// 外观 › 界面字号: "small" or "large"; empty is the 13pt standard.
     pub ui_font: String,
     /// 外观 › 界面字体: the family the sidebar, menus and settings are drawn in
@@ -460,7 +465,7 @@ pub fn migrate_ask_due() -> bool { unix_now().saturating_sub(prefs().migrate_lat
 impl Default for Preferences {
     fn default() -> Self {
         let lang = crate::l10n::system_lang();
-        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, new_tab: true, outline_pinned: None, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), first_line_indent: false, title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), picgo_endpoint: String::new(), picgo_auto: false, typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, live_context: true, live_context_hinted: false, agent_open_on: String::new(), grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
+        Preferences { theme: String::new(), feishu: true, english: lang != Lang::Zh, language: lang.code().into(), remote_images: true, quick_hotkey: true, auto_update: true, usage_stats: Some(true), crash_reports: true, appearance: String::new(), seen_version: String::new(), update_offered: String::new(), close_to_tray: true, tray_hinted: false, motion: String::new(), new_default: String::new(), last_new: String::new(), search_engine: String::new(), start_folder: false, folder_name_unfolds: true, new_tab: false, outline_pinned: None, browser: String::new(), opaque_window: false, emoji_style: String::new(), hide_outline: false, outline_right: false, profile_name: String::new(), profile_avatar: String::new(), comment_pane: String::new(), sidebar_closed: false, three_pane: false, direct_notes_only: false, ui_font: String::new(), ui_family: String::new(), doc_family: String::new(), code_family: String::new(), fallback_family: String::new(), doc_size: String::new(), line_height: String::new(), para_gap: String::new(), first_line_indent: false, title_size: String::new(), page_width: String::new(), migrate_later: 0, find_regex: false, backspace_to_title: true, cjk_spacing: false, font_favorites: vec![], recent_doc_fonts: vec![], recent_ui_fonts: vec![], recent_code_fonts: vec![], recent_fallback_fonts: vec![], quick_note_folder: String::new(), quick_note_path: String::new(), quick_note_name: String::new(), quick_note_drop_empty: false, sync_proxy: String::new(), picgo_endpoint: String::new(), picgo_auto: false, typewriter: false, paragraph_focus: false, insert_menu: String::new(), link_schemes: vec![], vim: false, vim_ime: true, spell_check: false, live_context: true, live_context_hinted: false, agent_open_on: String::new(), grammar_check: false, spell_lang: String::new(), doc_info: false, doc_props: false, smooth_caret: false, page_numbers: false, image_width: String::new(), image_align: String::new(), code_wrap: false, code_indent: String::new(), md_shortcuts: true, auto_pair: false, smart_punct: false, calc: false, paste_plain: false, custom_colors: vec![], last_colors: None, color_presets: vec![], board_top_picks: Default::default(), board: Default::default() }
     }
 }
 
@@ -597,6 +602,11 @@ pub fn spell_check() -> bool { SPELL_CHECK.load(Ordering::Relaxed) }
 pub fn grammar_check() -> bool { GRAMMAR_CHECK.load(Ordering::Relaxed) }
 /// 拼写和语法 › 语言: empty for each paragraph's own.
 pub fn spell_lang() -> String { SPELL_LANG.read().unwrap_or_else(|e| e.into_inner()).clone() }
+
+pub(crate) fn note_layout() -> (bool, bool) {
+    let guard = PREFS.read().unwrap();
+    guard.as_ref().map_or((false, false), |p| (p.three_pane, p.direct_notes_only))
+}
 
 pub fn prefs() -> Preferences {
     if PREFS.read().unwrap().is_none() { load(); }

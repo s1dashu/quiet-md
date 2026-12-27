@@ -16,7 +16,7 @@ Secrets (signing identities, notary and API keys, the minisign key's password, O
 
 ## 1. Pick the commit and cut the release branch
 
-1. The starting point is a main commit whose **full** CI is green: `gh workflow run ci.yml --ref main` (a push to main runs only the quick job; see AGENTS.md › CI). Fix a red run on main first.
+1. The starting point is a main commit whose **full** CI is green: `gh workflow run ci.yml --ref main` (a push to main starts no run; see AGENTS.md › CI). Fix a red run on main first.
 2. Releases come from `release/<v>`, not from main, so the many pushes to main don't knock the release commit out of the way:
    ```sh
    git switch --detach <sha>

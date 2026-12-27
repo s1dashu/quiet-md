@@ -14,9 +14,9 @@
 use super::*;
 
 /// Whether `m` sits in a folder named like itself: a document (not a
-/// Markdown file or a 画板) in the library, `X/X.xml`, or a 数据表, `X/X.sqlite`.
+/// Markdown file, a PDF or a 画板) in the library, `X/X.xml`, or a 数据表, `X/X.sqlite`.
 pub(super) fn note_shape(m: &Meta) -> bool {
-    if m.folder.is_some() || m.local() || m.markdown || !(m.kind.is_doc() || m.kind == DocKind::Table) { return false; }
+    if m.folder.is_some() || m.local() || m.markdown || m.pdf() || !(m.kind.is_doc() || m.kind == DocKind::Table) { return false; }
     let dir = parent_rel(&m.rel);
     !dir.is_empty() && stem_of(base_name(&m.rel)) == base_name(dir)
 }
@@ -79,12 +79,12 @@ impl Store {
     }
 
     /// Whether 新建子文档 can be offered under `id`: a document in the library
-    /// (not a Markdown file, a 画板, a 数据表 or a 本机文件), or a folder with a 正文.
+    /// (not a Markdown file, a PDF, a 画板, a 数据表 or a 本机文件), or a folder with a 正文.
     pub fn can_have_children(&self, id: &str) -> bool {
         if self.flat { return false; }
         match self.index.get(id) {
             Some(m) if m.folder.is_some() => self.note_of(id).is_some(),
-            Some(m) => !m.local() && m.kind.is_doc() && !m.markdown && !m.rel.is_empty(),
+            Some(m) => !m.local() && m.kind.is_doc() && !m.markdown && !m.pdf() && !m.rel.is_empty(),
             None => false,
         }
     }

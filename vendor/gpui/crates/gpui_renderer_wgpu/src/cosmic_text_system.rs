@@ -353,6 +353,12 @@ impl PlatformTextSystem for CosmicTextSystem {
     }
 }
 
+// quiet.md: swash 0.2.10 decodes packed alpha rows with chunks(0) on zero-width
+// glyphs (e.g. a space in SimSun). Keep exact strikes for byte-aligned glyphs.
+fn safe_alpha_depth(depth: u8) -> bool {
+    depth >= 8
+}
+
 impl CosmicTextSystemState {
     fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
         &self.loaded_fonts[font_id.0]
@@ -627,14 +633,21 @@ impl CosmicTextSystemState {
             .hint(true)
             .build();
 
+        let glyph_id: u16 = params.glyph_id.0.try_into()?;
         let sources: &[Source] = if params.is_emoji {
             &[
                 Source::ColorOutline(0),
                 Source::ColorBitmap(StrikeWith::BestFit),
                 Source::Outline,
             ]
-        } else {
+        } else if scaler.has_bitmaps()
+            && font_ref.alpha_strikes()
+                .find_by_exact_ppem((pixel_size * params.scale_factor) as u16, glyph_id)
+                .is_some_and(|strike| safe_alpha_depth(strike.bit_depth()))
+        {
             &[Source::Bitmap(StrikeWith::ExactSize), Source::Outline]
+        } else {
+            &[Source::Outline]
         };
 
         let mut renderer = Render::new(sources);
@@ -647,7 +660,6 @@ impl CosmicTextSystemState {
             renderer.format(Format::Alpha).offset(subpixel_offset);
         }
 
-        let glyph_id: u16 = params.glyph_id.0.try_into()?;
         let rendered = renderer.render(&mut scaler, glyph_id);
         if rendered.as_ref().is_some_and(|im| im.placement.width > 0 && im.placement.height > 0) {
             return Ok(rendered);
@@ -1340,6 +1352,14 @@ fn has_color_glyphs(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_alpha_strikes_do_not_reach_swash_row_decoder() {
+        for depth in [1, 2, 4] {
+            assert!(!safe_alpha_depth(depth));
+        }
+        assert!(safe_alpha_depth(8));
+    }
 
     #[cfg(feature = "test-support")]
     use std::{cell::RefCell, rc::Rc};

@@ -28,6 +28,7 @@ mod search;
 mod trash;
 mod tree;
 mod tree_writes;
+pub(crate) mod three_pane;
 pub(crate) use entries::share_with_all;
 pub(crate) use tree_writes::TreeWrites;
 pub(crate) use folder_menus::row_sort_sub;

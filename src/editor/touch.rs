@@ -26,6 +26,7 @@ use crate::design::{Button, ButtonSize, Toolbar};
 use crate::feishu_theme::Theme;
 use crate::model::BlockId;
 use gpui::*;
+use std::rc::Rc;
 
 /// A handle's bar and the dot on its outer end.
 const BAR_W: f32 = 2.;
@@ -553,14 +554,15 @@ impl Editor {
         let view_bottom = self.key_bar_top(window).unwrap_or(self.list.viewport_bounds().bottom());
         let above = top - px(MENU_GAP + TOOLBAR_H) >= view_top;
         let (y, corner) = if above || bottom + px(MENU_GAP + TOOLBAR_H) > view_bottom { (top - px(MENU_GAP), Anchor::BottomCenter) } else { (bottom + px(MENU_GAP), Anchor::TopCenter) };
-        let list = match &blocks { Some(_) => block_items(self.read_only), None => items(self.read_only, caret) };
+        let list: Rc<[Item]> = match &blocks { Some(_) => block_items(self.read_only), None => items(self.read_only, caret) }.iter().copied().filter(|i| !self.no_comments || *i != Item::Comment).collect();
         // the system's edit menu where there is one, over the top of what it points at (it goes
         // under by itself when there is no room); moved along each frame
         let entries = list.iter().map(|&it| gpui::EditMenuItem { label: it.label().into(), paste: it == Item::Paste }).collect();
         let this = cx.entity().downgrade();
+        let picks = list.clone();
         if window.show_edit_menu(point(cx_x, top), entries, move |i, window, cx| {
             this.update(cx, |e, cx| match i {
-                Some(i) => e.touch_act(list[i], window, cx),
+                Some(i) => e.touch_act(picks[i], window, cx),
                 None => {
                     let top = e.list.logical_scroll_top();
                     e.touch.menu = false; e.touch.hushed.set(Some(here)); e.touch.moved.set(Some((top, top))); cx.notify()
@@ -568,7 +570,7 @@ impl Editor {
             }).ok();
         }, cx) { self.touch.system.set(true); system.set(true); return None }
         let mut tb = Toolbar::new("touch-menu").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for &it in list {
+        for &it in list.iter() {
             tb = tb.child(Button::ghost(("touch-menu", it as usize)).sized(ButtonSize::Sm).label(it.label()).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |e: &mut Editor, _: &MouseDownEvent, window, cx| { cx.stop_propagation(); e.touch_act(it, window, cx) }),

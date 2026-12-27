@@ -1,5 +1,7 @@
 //! Pages, boards, databases and folders made from a 新建 menu (`folders::CreateMenu`) or a key: the
 //! library session's, opened at once.
+use crate::card_wall::untitled_wall;
+use crate::shell::OpenIn;
 use crate::app::Workspace;
 use crate::folders::{CreateAsk, CreateMenu, Make};
 use crate::l10n::tr;
@@ -30,6 +32,7 @@ impl Workspace {
 
     /// Opens the 新建 menu at `at` (None shuts it).
     pub(crate) fn set_create_menu(&mut self, at: Option<crate::folders::CreateAt>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((Some(p), ..)) = &at && self.plus_of(p, window, cx) { return }
         self.create.update(cx, |m, cx| m.set(at, window, cx));
     }
 
@@ -151,9 +154,57 @@ impl Workspace {
         match make {
             Make::Doc => self.create_doc(false, parent, window, cx),
             Make::Markdown => self.create_doc(true, parent, window, cx),
+            Make::Wall => self.create_wall(parent, window, cx),
+            Make::Gallery => self.create_gallery(parent, window, cx),
             Make::Table => self.create_table(parent, window, cx),
             Make::Board => self.create_board(parent, window, cx),
             Make::Folder => self.new_folder(parent, window, cx),
         }
+    }
+
+    /// The "+" of folder `id`, wherever it is (⌘N too), when the folder holds one kind of thing: a
+    /// wall's next card, pictures into a 图库. False: any other folder, which makes what is picked.
+    pub(crate) fn plus_of(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.next_card(id, window, cx) { return true }
+        // a phone puts pictures in from its own sheets, not yet here
+        if !self.is_gallery(id) || cfg!(mobile) { return false }
+        self.pick_pictures(id, window, cx);
+        true
+    }
+
+    fn next_card(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.entries.iter().any(|e| e.id == id && e.meta.wall) { return false }
+        self.shut_create_menu(cx);
+        if self.wall_open().as_deref() == Some(id) || self.open_in(id, OpenIn::Here, window, cx) { self.card_wall.update(cx, |w, cx| w.to_blank(cx)); }
+        true
+    }
+
+    /// 新建 › 卡片笔记夹: a wall in `parent`, opened with its name to be typed.
+    pub(crate) fn create_wall(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.shut_create_menu(cx);
+        if self.still_loading(cx) || crate::lock_ui::refuse_folder(&self.store, parent.as_deref(), self.window, cx) { return cx.notify() }
+        let Some(id) = self.make_kind(untitled_wall(), parent, tr("新建卡片笔记夹", "New card folder"), |m| m.wall = true, cx).map(|m| m.0) else { return };
+        if self.open_in(&id, OpenIn::Here, window, cx) { self.card_wall.update(cx, |w, _| w.wait()); self.start_rename(&id, window, cx); }
+    }
+
+    /// 新建 › 图库: one in `parent`, opened with its name to be typed.
+    pub(crate) fn create_gallery(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.shut_create_menu(cx);
+        if self.still_loading(cx) || crate::lock_ui::refuse_folder(&self.store, parent.as_deref(), self.window, cx) { return cx.notify() }
+        let made = self.make_kind(crate::folder_page::untitled_gallery(), parent, tr("新建图库", "New gallery"), |m| m.gallery = Some(true), cx);
+        if let Some((id, _)) = made && self.open_in(&id, OpenIn::Here, window, cx) { self.start_rename(&id, window, cx); }
+    }
+
+    /// A folder named `name` in `parent`, marked as its kind, and the step of the history that made it.
+    pub(crate) fn make_kind(&mut self, name: &str, parent: Option<String>, label: &'static str, mark: impl FnOnce(&mut crate::store::Meta), cx: &mut Context<Self>) -> Option<(String, u64)> {
+        let before = self.store.track_file_changes();
+        let made = self.store.create_folder(name, parent.as_deref()).and_then(|id| self.store.update_meta(&id, mark).map(|_| id));
+        let id = match made { Ok(id) => Some(id), Err(e) => { self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx); None } };
+        self.entries.set(self.store.list());
+        self.sort(cx);
+        if let Some(p) = parent { self.sidebar.update(cx, |s, _| s.expanded.insert(p)); }
+        let step = self.remember_files(before, label);
+        cx.notify();
+        id.map(|id| (id, step))
     }
 }

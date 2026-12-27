@@ -17,7 +17,7 @@ pub struct Parts { pub sidebar: FocusHandle, pub header: FocusHandle, pub page: 
 impl Parts { pub fn new(cx: &mut App) -> Self { Parts { sidebar: cx.focus_handle(), header: cx.focus_handle(), page: cx.focus_handle() } } }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Part { Sidebar, Header, Page }
+pub enum Part { Sidebar, Notes, Header, Page }
 
 /// The part after (or before) `at` among those shown, round the end; from none, the first (last).
 pub fn next_part(shown: &[Part], at: Option<Part>, forward: bool) -> Option<Part> {

@@ -72,8 +72,7 @@ It then builds Gradle's release APK, checks the signature (`apksigner`) and 16 K
 The keystore (PKCS12, alias `quiet`, RSA 4096, valid 100 years) also has an offline copy. Android only installs an update signed with the same key: lose it and every installed copy has to be uninstalled first.
 
 CI (`.github/workflows/ci.yml`):
-- every push to main runs "Android clippy" in the quick matrix;
-- the full runs add an "Android build" job: clippy, the library, a debug APK checked for 16 KB alignment and uploaded as an artifact.
+- pushes to main run nothing; the full runs (pull requests, nightly, by hand) have an "Android build" job: clippy, the library, a debug APK checked for 16 KB alignment and uploaded as an artifact.
 
 ## 5. Size
 

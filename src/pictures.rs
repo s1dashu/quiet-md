@@ -50,6 +50,7 @@ impl DocImages {
     }
 }
 
+#[cfg(not(feature = "hotpatch"))]
 thread_local! {
     static PICTURES: std::cell::OnceCell<Entity<DocImages>> = const { std::cell::OnceCell::new() };
     /// When each window last drew a frame.
@@ -58,6 +59,19 @@ thread_local! {
     static SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(2.) };
     /// File and size behind each `picture` key.
     static KEYS: RefCell<HashMap<SharedUri, (Arc<Path>, u32)>> = RefCell::default();
+}
+/// The same, kept through a patch: a patched thread local starts empty, and with no cache behind
+/// it every picture went blank until a restart.
+#[cfg(feature = "hotpatch")]
+use kept::{FRAMES, KEYS, PICTURES, SCALE};
+#[cfg(feature = "hotpatch")]
+mod kept {
+    use super::*;
+    use crate::hotpatch::Kept;
+    pub(super) static PICTURES: Kept<std::cell::OnceCell<Entity<DocImages>>> = Kept::new(std::cell::OnceCell::new);
+    pub(super) static FRAMES: Kept<RefCell<HashMap<WindowId, Instant>>> = Kept::new(RefCell::default);
+    pub(super) static SCALE: Kept<std::cell::Cell<f32>> = Kept::new(|| std::cell::Cell::new(2.));
+    pub(super) static KEYS: Kept<RefCell<HashMap<SharedUri, (Arc<Path>, u32)>>> = Kept::new(RefCell::default);
 }
 
 /// Decodes at a time: half the cores, 2 to 4. Each holds a row of the file

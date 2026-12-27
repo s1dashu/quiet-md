@@ -1,8 +1,9 @@
-//! 瀑布流, a folder page's third view beside 宫格 and 列表: the folder's pictures, each at its
-//! column's width and its own shape (`layout.rs`), less those a document shows (its own, not
-//! the folder's). Its subfolders and pages sit apart above, in one row of tiles; 显示子文件夹里的图片
-//! lays the pictures under the subfolders out too. A folder of pictures alone is a folder too
-//! (`fdl_core::layout::scan`), shown in the sidebar and opened here.
+//! 瀑布流, how a 图库 (`Meta::is_gallery`) shows: its pictures, each at its column's width and its
+//! own shape (`layout.rs`), less those a document shows (its own, not the folder's). Its subfolders
+//! sit apart above, in one row of tiles; 显示子文件夹里的图片 lays the pictures under them out too. A
+//! 图库 is made with 新建, or is any folder with pictures and nothing else in it. An ordinary folder
+//! doesn't show this way (the maintainer, 2026-12-26: the view goes with the kind): pictures beside
+//! its notes are cards of their own on its page (`folder_page::loose`).
 //!
 //! The pictures are listed off the window's thread (`scan.rs`) and decoded at the size a
 //! column shows them through the documents' picture cache (`editor::image::picture`): decoded
@@ -14,9 +15,9 @@
 //! places instead of jumping, the card at the top of the view holding still. A picture opens
 //! in the viewer (`viewer.rs`) by growing out of its card, and shrinks back into it.
 //!
-//! Each folder's view and settings are this computer's (`folder-views.json` beside the app's
-//! settings); a folder never set opens as 瀑布流 when it holds mostly pictures (`AUTO`).
+//! Each folder's view and settings are this computer's (`folder-views.json` beside the app's settings).
 
+pub(crate) mod files;
 pub(crate) mod layout;
 pub(crate) mod scan;
 pub(crate) mod viewer;
@@ -35,10 +36,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use web_time::Instant;
-
-/// A folder never given a view opens as 瀑布流 when it holds at least this many pictures and
-/// they are at least this share of what it lists besides its folders. `None` turns it off.
-pub(crate) const AUTO: Option<(usize, f32)> = Some((4, 0.5));
 
 /// The 大小 slider: a column this wide at its left end and at its right.
 const SIZE: (f32, f32) = (120., 420.);
@@ -101,7 +98,7 @@ impl Look {
 }
 
 /// A folder's pictures as last read, and whether a read is under way.
-pub(crate) struct Scan { pub(crate) pics: Option<Rc<Vec<Pic>>>, pub(crate) stamp: Option<std::time::SystemTime>, pub(crate) reading: bool, pub(crate) checked: Instant }
+pub(crate) struct Scan { pub(crate) pics: Option<Rc<Vec<Pic>>>, pub(crate) stamp: Option<std::time::SystemTime>, pub(crate) reading: bool, pub(crate) checked: Instant, /** Changed here: read again at once. */ pub(crate) stale: bool }
 
 /// A card: a page of `entries` or a picture of the listing, by its place there.
 #[derive(Clone, Copy)]
@@ -159,6 +156,9 @@ pub(crate) const HOVER_STILL: std::time::Duration = std::time::Duration::from_mi
 /// How long the pointer rests on a picture before it decodes at the viewer's size.
 pub(crate) const DWELL: std::time::Duration = std::time::Duration::from_millis(120);
 
+/// Before a picture's path, its id among the keys' items (`page_keys`): no page has one like it.
+pub(crate) const PICTURES: &str = "pictures:";
+
 /// Which slider the pointer holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Held { Size, Gap }
@@ -181,12 +181,14 @@ pub(crate) struct Masonry {
     pub(crate) above: Rc<Cell<f32>>,
     /// The content area's left edge in the window, where the viewer's glass begins.
     pub(super) left: Rc<Cell<f32>>,
+    /// The pictures on an ordinary folder's page (`folder_page::loose`), in its order.
+    page: RefCell<Option<(Rc<Vec<Pic>>, Rc<Vec<usize>>)>>,
 }
 
 impl Default for Masonry {
     fn default() -> Self {
         Masonry { scroll: ScrollHandle::new(), subs_scroll: ScrollHandle::new(), bar: Rc::new(design::ScrollBar::corners(0., design::scroll::WINDOW_R)), looks: Default::default(), scans: Default::default(),
-            motion: Default::default(), viewer: Default::default(), held: Cell::new(None), hover: Cell::new(None), origin: Default::default(), above: Default::default(), left: Default::default() }
+            motion: Default::default(), viewer: Default::default(), held: Cell::new(None), hover: Cell::new(None), origin: Default::default(), above: Default::default(), left: Default::default(), page: Default::default() }
     }
 }
 
@@ -201,7 +203,7 @@ pub(crate) fn decode_long(col: f32, ratio: f32) -> f32 { col.max(layout::card_h(
 
 impl Masonry {
     /// 显示's 瀑布流 settings for folder page `folder`, under its views: 大小 and 间距 with their values (a double click resets one), 显示子文件夹里的图片, and 恢复默认.
-    pub(crate) fn menu_rows(self: &Rc<Self>, folder: &str) -> Vec<AnyElement> {
+    pub(crate) fn menu_rows(self: &Rc<Self>, folder: &str, subfolders: bool) -> Vec<AnyElement> {
         let look = self.look(folder);
         let g = design::geo();
         // labels where the menu rows' are, in a column as wide as the longest
@@ -240,15 +242,57 @@ impl Masonry {
         let value = |v: f32| div().w(px(26.)).flex_none().text_right().text_size(px(g.text)).text_color(color::muted_foreground()).child(format!("{}", v.round() as i32));
         let (f, f2, m, m2) = (folder.to_string(), folder.to_string(), self.clone(), self.clone());
         let custom = look.size.is_some() || look.gap.is_some() || look.deep;
-        vec![
+        let mut rows = vec![
             row(tr("大小", "Size")).child(slider(Held::Size, "masonry-size", look.size())).child(value(look.column())).into_any_element(),
             row(tr("间距", "Spacing")).child(slider(Held::Gap, "masonry-gap", look.gap())).child(value(look.spacing())).into_any_element(),
             design::MenuItem::new("masonry-deep").label(tr("显示子文件夹里的图片", "Pictures in subfolders")).switch(look.deep)
                 .on_click(move |_, window, _| { m.set_look(&f, true, |l| l.deep = !l.deep); window.refresh(); }).into_any_element(),
             design::MenuItem::new("masonry-reset").label(tr("恢复默认", "Reset to default")).disabled(!custom)
                 .on_click(move |_, window, _| { m2.set_look(&f2, true, |l| { l.size = None; l.gap = None; l.deep = false; }); window.refresh(); }).into_any_element(),
-        ]
+        ];
+        if !subfolders { rows.remove(2); }
+        rows
     }
+
+    /// The pictures on ordinary folder `folder`'s page this frame.
+    pub(crate) fn on_page(&self, folder: &str, pics: Option<(Rc<Vec<Pic>>, Rc<Vec<usize>>)>) {
+        let mut m = self.motion.borrow_mut();
+        if m.folder.as_deref() != Some(folder) { *m = Motion { folder: Some(folder.to_string()), cards: m.cards.take(), ..Default::default() }; }
+        *self.page.borrow_mut() = pics;
+    }
+
+    /// Notes the box `path` shows in there, for the viewer to grow from.
+    pub(crate) fn record(self: &Rc<Self>, path: &std::path::Path) -> impl IntoElement + use<> {
+        let (me, key) = (self.clone(), SharedString::from(path.to_string_lossy().into_owned()));
+        canvas(move |b, _, _| { me.motion.borrow_mut().shown.insert(key, b); }, |_, _, _, _| {}).absolute().inset_0()
+    }
+
+    /// The viewer has `path` out of its card.
+    pub(crate) fn out_of_card(&self, path: &std::path::Path) -> bool {
+        self.viewer.borrow().as_ref().filter(|v| !v.ended).and_then(|v| v.hides()).is_some_and(|k| std::path::Path::new(k.as_ref()) == path)
+    }
+
+    /// Opens the picture of a folder page's card `id` (`Loose::id`), growing out of it.
+    pub(crate) fn open_card(&self, id: &str, window: &mut Window, cx: &mut App) {
+        let Some((pics, order)) = self.page.borrow().clone() else { return };
+        let key = id.strip_prefix(PICTURES).unwrap_or(id);
+        let Some(at) = order.iter().position(|i| pics[*i].path.to_string_lossy() == key) else { return };
+        let from = self.motion.borrow().shown.get(key).copied();
+        if let Some(b) = from { self.motion.borrow_mut().decode.0 = rung(f32::from(b.size.width)); }
+        self.open_picture(pics, order, at, from, window, cx);
+    }
+
+    /// The viewer over that page, and where the page's left edge is.
+    pub(crate) fn over_page(self: &Rc<Self>, window: &Window) -> Option<AnyElement> {
+        if self.viewer.borrow().as_ref().is_some_and(|v| v.ended) { *self.viewer.borrow_mut() = None; }
+        // boxes are noted again by the cards on screen
+        self.motion.borrow_mut().shown.clear();
+        let left = self.left.clone();
+        Some(div().absolute().inset_0().child(canvas(move |b, _, _| left.set(f32::from(b.left())), |_, _, _, _| {}).absolute().inset_0()).children(self.render_viewer(window)).into_any_element())
+    }
+
+    /// Pictures put in or taken out here: every folder's read again at its next frame.
+    pub(crate) fn recheck(&self) { for s in self.scans.borrow_mut().values_mut() { s.stale = true; } }
 
     /// A slider let go: its folder's look written. True when one was held.
     pub(crate) fn release_slider(&self, folder: &str) -> bool {

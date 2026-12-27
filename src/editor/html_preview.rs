@@ -465,7 +465,7 @@ impl Editor {
             })));
         }
         widths.push(tw::BUTTON);
-        if !self.read_only {
+        if !self.read_only && !self.no_comments {
             bar = bar.child(ButtonGroupSeparator::new()).child(btn("ht-comment", "comment", "评论")
                 .on_mouse_down(MouseButton::Left, act(|e,id,w,cx| e.block_menu_action(id, super::view::BlockAct::Comment, w, cx))));
             widths.extend([tw::SEPARATOR, tw::BUTTON]);

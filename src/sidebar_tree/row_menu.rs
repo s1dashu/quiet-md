@@ -53,6 +53,8 @@ pub(crate) struct DocMenu {
     pub template: bool,
     /// 转换为 Markdown / Quiet 文档 offered, and which way (it is Markdown now).
     pub convertible: bool,
+    /// 下载 offered.
+    pub download: bool,
     pub markdown: bool,
 }
 
@@ -78,6 +80,23 @@ pub(crate) fn batch_menu(n: usize, pos: Point<Pixels>, corner: Anchor, to: &OnBa
         .child(item("bm-bottom", "move-bottom", crate::l10n::tr("移到最后", "Move to Bottom")).on_click(ask(to, BatchAct::ToEnd(true))))
         .child(item("bm-delete", "bin", crate::l10n::text("删除")).on_click(ask(to, BatchAct::Delete)));
     deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::room(pos, corner))))
+        .with_priority(crate::design::layer::MENU)
+        .into_any_element()
+}
+
+/// A card's menu on a 卡片笔记夹: what a card is for, not all a page's row offers.
+pub(crate) const CARD_ITEMS: usize = 4;
+pub(crate) fn card_menu(pos: Point<Pixels>, corner: Anchor, to: &OnDoc) -> AnyElement {
+    let (out, keys) = (to.clone(), to.clone());
+    let menu = Popover::new("card-menu").menu().w(px(crate::design::menu_w::SM))
+        .on_mouse_down_out(move |_, window, cx| out(DocAct::Close, window, cx))
+        .keyboard(move |window, cx| keys(DocAct::Close, window, cx))
+        .child(item("cm-tab", "plus", crate::l10n::tr("在新标签页中打开", "Open in New Tab")).on_click(ask(to, DocAct::Open(crate::shell::OpenIn::Tab))))
+        .child(item("cm-move", "folder-input", crate::l10n::text("移动到")).on_click(ask(to, DocAct::Move)))
+        .when(crate::local_files::can_reveal(), |d| d.child(item("cm-reveal", "folder", crate::local_files::show_in_files()).on_click(ask(to, DocAct::Reveal))))
+        .child(MenuSeparator::new())
+        .child(item("cm-del", "bin", crate::l10n::text("删除")).destructive(true).on_click(ask(to, DocAct::Delete)));
+    deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(crate::design::menu::window_room())))
         .with_priority(crate::design::layer::MENU)
         .into_any_element()
 }
@@ -153,14 +172,14 @@ pub(crate) fn doc_menu(m: DocMenu, copy: Vec<MenuItem>, lock: MenuItem, sub_boun
         // 锁定 / 解锁 (lock_ui.rs): a page with children, as its folder
         .child(lock.on_hover(set_sub(false)))
         .child(divider())
-        .child(
+        .when(m.download, |d| d.child(
             item("rm-download", "export", crate::l10n::text("下载"))
                 .child(crate::design::record_row("rm-download"))
                 .submenu(true)
                 .open(m.sub)
                 .on_hover(set_sub(true))
                 .opens(move |window, cx| opens(DocAct::Sub(true), window, cx)),
-        )
+        ))
         .when(m.convertible, |d| d.child(
             item("rm-convert", if m.markdown { "doc" } else { "doc-md" }, if m.markdown { crate::l10n::tr("转换为 Quiet 文档", "Convert to Quiet Document") } else { crate::l10n::tr("转换为 Markdown", "Convert to Markdown") })
                 .on_hover(set_sub(false))

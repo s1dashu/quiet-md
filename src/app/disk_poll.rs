@@ -17,11 +17,8 @@ pub fn start(cx: &mut App) {
 fn windows(cx: &App) -> Vec<crate::app::Win> { crate::app::workspaces(cx).into_iter().collect() }
 
 /// Every open top-level folder, and each window's open document's own folder (it may be outside them).
-fn targets(cx: &mut App, windows: &[crate::app::Win]) -> Vec<Target> {
-    let mut t: Vec<Target> = cx.global::<SharedStore>().top_keys_dirs().into_iter().map(|(_, path)| Target { path, deep: true }).collect();
-    for w in windows {
-        let Ok(file) = w.read_with(cx, |w, _| w.current.as_ref().and_then(|id| w.store.file_path(id))) else { continue };
-        let Some(file) = file else { continue };
+fn targets(mut t: Vec<Target>, files: Vec<PathBuf>) -> Vec<Target> {
+    for file in files {
         // A document that is a link: the folder of the file it points to too, where that file changes.
         let real = fdl_core::links::is_link(&file).then(|| fdl_core::links::contents(&file).ok()).flatten();
         for dir in [Some(&file), real.as_ref()].into_iter().flatten().filter_map(|p| p.parent()) {
@@ -56,8 +53,13 @@ async fn run(cx: &mut AsyncApp) {
     loop {
         let open = cx.update(|cx| windows(cx));
         if open.is_empty() { break }
-        let t = cx.update(|cx| targets(cx, &open));
-        watch.follow(t);
+        // Symlink metadata and resolving its destination may hydrate a cloud file.
+        let (roots, files) = cx.update(|cx| {
+            let roots = cx.global::<SharedStore>().top_keys_dirs().into_iter().map(|(_, path)| Target { path, deep: true }).collect();
+            let files = open.iter().filter_map(|w| w.read_with(cx, |w, _| w.current.as_ref().and_then(|id| w.store.file_path(id))).ok().flatten()).collect();
+            (roots, files)
+        });
+        watch.follow(bg.spawn(async move { targets(roots, files) }).await);
         // Reported changes leave a look every half minute for what the system can't report (a
         // folder's parent renamed, `folders.json` moves); without them, every couple of seconds
         // while a window is seen, every half minute while none is.
@@ -71,7 +73,11 @@ async fn run(cx: &mut AsyncApp) {
         soon = busy;
         // A top-level folder gone from the disk leaves the sidebar (and nothing is written there
         // any more); one that is back returns. The first window tells the others.
-        if let Some(w) = entities.first() { cx.update(|cx| w.update(cx, |w, cx| { let _s = crate::devtools::span("check-folders"); w.check_folders(cx) })); }
+        if !busy && let Some(w) = entities.first() {
+            let paths = cx.update(|cx| cx.global::<SharedStore>().top_folders().into_iter().map(|(_, _, p, _)| p).collect());
+            let presence = bg.spawn(async move { folder_presence(paths) }).await;
+            cx.update(|cx| w.update(cx, |w, cx| { let _s = crate::devtools::span("check-folders"); w.check_folders(&presence, cx) }));
+        }
         let (next, now) = shape(folders, dirs(cx)).await;
         folders = next;
         match (paths.as_mut(), watch.take_paths()) { (Some(p), Some(more)) => p.extend(more), (_, None) => paths = None, _ => {} }
@@ -126,5 +132,34 @@ async fn run(cx: &mut AsyncApp) {
         if changes.folders.is_empty() && changes.open_files.is_empty() { continue }
         changes.paths = paths.replace(vec![]);
         cx.update(|cx| on_external_change(cx, &changes));
+    }
+}
+
+// An I/O error on a virtual drive is not evidence the folder disappeared.
+fn folder_presence(paths: Vec<PathBuf>) -> HashMap<PathBuf, bool> {
+    use fdl_core::vfs::PathExt as _;
+    paths.into_iter().filter_map(|path| {
+        let here = path.join(fdl_core::library_paths::INTERNAL).join("format.json").fs_try_exists().ok()?;
+        Some((path, here))
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polling_tracks_external_parents_and_missing_libraries() {
+        let base = fdl_core::vfs::TestDir::new("poll-folders");
+        let dir = base.join("notes");
+        let meta = dir.join(fdl_core::library_paths::INTERNAL);
+        fdl_core::vfs::create_dir_all(&meta).unwrap();
+        fdl_core::vfs::write(meta.join("format.json"), b"{}").unwrap();
+        let other = base.join("other");
+        let found = folder_presence(vec![dir.clone(), other.clone()]);
+        assert!(found[&dir] && !found[&other]);
+        let roots = vec![Target { path: dir.clone(), deep: true }];
+        let watched = targets(roots, vec![dir.join("sub/a.md"), other.join("b.md"), other.join("c.md")]);
+        assert_eq!(watched, [Target { path: dir, deep: true }, Target { path: other, deep: false }]);
     }
 }

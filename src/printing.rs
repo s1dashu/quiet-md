@@ -27,6 +27,31 @@ pub enum Job {
     Print,
 }
 
+// A photo-heavy page can be hundreds of MB. Stream the page-number style into
+// the temporary file without constructing a second copy on the UI thread (#730).
+#[cfg(any(target_os = "windows", test))]
+fn write_webview_page(mut file: impl std::io::Write, html: &str, numbers: bool) -> std::io::Result<()> {
+    if numbers && let Some(at) = html.find("</head>") {
+        file.write_all(&html.as_bytes()[..at])?;
+        file.write_all(b"<style>@page{@bottom-center{content:counter(page);font:9pt sans-serif;color:#737373}}</style>")?;
+        file.write_all(&html.as_bytes()[at..])
+    } else { file.write_all(html.as_bytes()) }
+}
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn printing_keeps_embedded_images_intact_with_page_numbers() {
+    let html = "<head>笔记</head><img src='data:image/png;base64,dGVzdA=='>";
+    for numbers in [false, true] {
+        let mut out = vec![];
+        write_webview_page(&mut out, html, numbers).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.contains("counter(page)"), numbers);
+        assert!(text.starts_with("<head>笔记") && text.ends_with(&html[html.find("</head>").unwrap()..]));
+        if !numbers { assert_eq!(text, html); }
+    }
+}
+
 /// Lays out `html` and runs the job; `Ok(false)` when the user cancelled
 /// the print panel. With 编辑 › 页码 on, each page has its number at the bottom centre (#689).
 pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut AsyncApp) -> Result<bool, String> {
@@ -37,9 +62,7 @@ pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut 
     }
     #[cfg(target_os = "windows")]
     {
-        // Chromium writes it itself, in the page's bottom margin.
-        let html = if numbers { html.replacen("</head>", "<style>@page{@bottom-center{content:counter(page);font:9pt sans-serif;color:#737373}}</style></head>", 1) } else { html };
-        webview2::run(html, title, job, parent, cx).await
+        webview2::run(html, title, job, numbers, parent, cx).await
     }
     #[cfg(target_os = "linux")]
     {
@@ -267,6 +290,7 @@ pub(crate) mod native {
     async fn lay_out(html: String, title: String, job: Job, ns_view: usize, cx: &mut AsyncApp) -> Result<bool, String> {
         let width_px = (PAPER.0 - 2. * MARGIN_X) * PX_PER_PT;
         let (holder, web) = offscreen(width_px, &html, |_| {});
+        drop(html); // WebKit has its own copy while it paginates.
         let cleanup = move || close(holder, web);
         let started = web_time::Instant::now();
         loop {
@@ -622,7 +646,7 @@ pub(crate) mod webview2 {
         url
     }
 
-    pub async fn run(html: String, title: String, job: Job, parent: usize, cx: &mut AsyncApp) -> Result<bool, String> {
+    pub async fn run(html: String, title: String, job: Job, numbers: bool, parent: usize, cx: &mut AsyncApp) -> Result<bool, String> {
         let _ = title; // WebView2 names the print job after the page's <title>.
         let owner = HWND(parent as *mut std::ffi::c_void);
         let print = matches!(job, Job::Print);
@@ -636,7 +660,13 @@ pub(crate) mod webview2 {
             Job::Pdf(_) => None,
         };
         let page = fdl_core::vfs::temp_dir().join(format!("quiet-md-print-{}.html", uuid::Uuid::new_v4()));
-        std::fs::write(&page, html).map_err(|_| fail())?;
+        let path = page.clone();
+        cx.background_executor().spawn(async move {
+            let file = std::fs::File::create_new(&path)?;
+            let result = write_webview_page(file, &html, numbers);
+            if result.is_err() { let _ = std::fs::remove_file(&path); }
+            result
+        }).await.map_err(|_| fail())?;
         let host = unsafe {
             CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), PCWSTR::null(), WS_POPUP, -20000, -20000, 800, 1000, (parent != 0).then_some(owner), None, None, None)
         };

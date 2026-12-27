@@ -60,7 +60,8 @@ impl Render for MoveDialog {
         let dlg = &*self;
         let tree = Tree::new(&dlg.rows);
         let from = dlg.from.clone();
-        let hidden: HashSet<String> = dlg.ids.iter().flat_map(|id| tree.subtree(id)).collect();
+        // nor a 图库, which holds pictures only
+        let hidden: HashSet<String> = dlg.ids.iter().chain(dlg.rows.iter().filter(|e| e.meta.is_gallery()).map(|e| &e.id)).flat_map(|id| tree.subtree(id)).collect();
         let q = dlg.search.read(cx).query().trim().to_lowercase();
         let border = crate::design::color::border();
 
@@ -109,7 +110,7 @@ impl Render for MoveDialog {
         };
         let title = |t: String| div().ml(px(9.)).flex_1().min_w_0().text_size(px(theme::ui_font())).line_height(px(theme::ui_font() + 7.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(t));
         let page_icon = |e: &Entry| match &e.icon {
-            _ if e.meta.folder.is_some() && e.note.is_none() => icon("folder", 16., Theme::icon()).into_any_element(),
+            _ if e.meta.folder.is_some() && e.note.is_none() => icon(crate::search::folder_glyph(&e.meta), 16., Theme::icon()).into_any_element(),
             Some(em) => div().size(px(16.)).flex_none().flex().items_center().justify_center().text_size(px(14.)).child(em.clone()).into_any_element(),
             None => icon(crate::search::file_glyph(&e.meta), 16., Theme::icon()).into_any_element(),
         };

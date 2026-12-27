@@ -24,6 +24,7 @@ impl Workspace {
     fn parts_shown(&self) -> Vec<Part> {
         let mut v = vec![];
         if self.sidebar_open && !self.focus_mode.on() { v.push(Part::Sidebar); }
+        if self.notes.width > 0. { v.push(Part::Notes); }
         if self.view == View::Doc && !self.focus_mode.on() { v.push(Part::Header); }
         v.push(Part::Page);
         v
@@ -32,7 +33,8 @@ impl Workspace {
     /// The part the keys are in.
     fn part_at(&self, window: &Window, cx: &App) -> Option<Part> {
         let p = &self.parts;
-        if p.header.contains_focused(window, cx) { Some(Part::Header) }
+        if self.notes.focus.contains_focused(window, cx) { Some(Part::Notes) }
+        else if p.header.contains_focused(window, cx) { Some(Part::Header) }
         // the window's own keys are the sidebar's (its tree, `tree_keys`)
         else if p.sidebar.contains_focused(window, cx) || (self.focus.is_focused(window) && self.parts_shown().contains(&Part::Sidebar)) { Some(Part::Sidebar) }
         else if p.page.contains_focused(window, cx) || self.editor.as_ref().is_some_and(|e| e.read(cx).focus.contains_focused(window, cx)) { Some(Part::Page) }
@@ -46,7 +48,7 @@ impl Workspace {
     }
 
     fn enter_part(&mut self, to: Part, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = match to { Part::Sidebar => self.parts.sidebar.clone(), Part::Header => self.parts.header.clone(), Part::Page => self.parts.page.clone() };
+        let handle = match to { Part::Notes => { window.focus(&self.notes.focus, cx); return }, Part::Sidebar => self.parts.sidebar.clone(), Part::Header => self.parts.header.clone(), Part::Page => self.parts.page.clone() };
         // a document's part is its caret, where it was
         if to == Part::Page && self.view == View::Doc && let Some(ed) = &self.editor {
             let f = ed.read(cx).focus.clone();
@@ -75,7 +77,7 @@ impl Workspace {
     pub(crate) fn escape_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.view != View::Doc || self.editor.is_none() { return false }
         let at = self.part_at(window, cx);
-        if !matches!(at, Some(Part::Sidebar | Part::Header)) { return false }
+        if !matches!(at, Some(Part::Sidebar | Part::Notes | Part::Header)) { return false }
         self.enter_part(Part::Page, window, cx);
         true
     }

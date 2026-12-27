@@ -38,7 +38,15 @@ mod render;
 mod window_control;
 mod bidi;
 mod board;
-#[cfg(unix)]
+/// The app's allocator. On the desktop it also counts what a PDF's reader, this binary started as one
+/// (`quiet_pdf::worker`), has in use, and stops that process past its cap; in the app it only counts.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[global_allocator]
+static ALLOC: quiet_pdf::worker::Capped<big_alloc::Alloc> = quiet_pdf::worker::Capped(big_alloc::Alloc);
+#[cfg(windows)]
+#[global_allocator]
+static ALLOC: quiet_pdf::worker::Capped = quiet_pdf::worker::Capped(std::alloc::System);
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
 #[global_allocator]
 static ALLOC: big_alloc::Alloc = big_alloc::Alloc;
 mod shared_store;
@@ -156,6 +164,7 @@ mod sidebar_drag;
 mod sidebar_tree;
 mod sidebar_drop;
 mod folder_card;
+mod card_wall;
 mod folders;
 mod folder_tops;
 mod file_history;
@@ -416,6 +425,9 @@ fn cli_args() -> Option<Vec<String>> {
 
 #[cfg(not(target_family = "wasm"))]
 fn main() {
+    // A PDF's reader (src/editor/pdf), started by the app: nothing of the app is set up in it.
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    if std::env::args_os().nth(1).is_some_and(|a| a == quiet_pdf::worker::ARG) { return quiet_pdf::worker::main(Default::default()) }
     fdl_core::perf::mark("main");
     settings::install();
     // The restart into an update's helper (Windows), started by the copy that quits.

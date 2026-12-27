@@ -53,7 +53,10 @@ try {
     if (!$env:VCToolsRedistDir) { throw 'Run from a Visual Studio developer shell to locate the C++ runtime' }
     $runtime = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64/Microsoft.VC*.CRT/vcruntime140.dll') | Select-Object -First 1
     if (!$runtime) { throw 'The redistributable x64 vcruntime140.dll was not found' }
-    Copy-Item $runtime.FullName $stage -Force
+    $runtimeNames = @('vcruntime140.dll', 'vcruntime140_1.dll')
+    foreach ($name in $runtimeNames) {
+        Copy-Item (Join-Path $runtime.DirectoryName $name) $stage -Force
+    }
     $compilerArgs = @("/DAppVersion=$version", "/DAppSource=$stage", "/O$stage")
     if ($signed) {
         $signScript = Join-Path $PSScriptRoot 'sign-windows-file.ps1'
@@ -85,12 +88,18 @@ try {
     $zipName = "quiet-md-$version-windows-x64-portable.zip"
     $zipStage = Join-Path $stage 'portable'
     New-Item -ItemType Directory -Force $zipStage | Out-Null
-    Copy-Item "$stage/quiet_md.exe", "$stage/quiet.exe", "$stage/vcruntime140.dll", LICENSE, THIRD_PARTY.md $zipStage -Force
+    Copy-Item "$stage/quiet_md.exe", "$stage/quiet.exe", "$stage/vcruntime140.dll", "$stage/vcruntime140_1.dll", LICENSE, THIRD_PARTY.md $zipStage -Force
     $marker = "Quiet keeps its settings, folder list, logs and caches in the data folder beside this file,`r`nnot in AppData. Delete this file to use AppData instead.`r`n"
     [System.IO.File]::WriteAllText((Join-Path $zipStage 'portable.txt'), $marker, [System.Text.Encoding]::ASCII)
     $zip = Join-Path $output $zipName
     Remove-Item $zip -Force -ErrorAction SilentlyContinue
     Compress-Archive -Path (Join-Path $zipStage '*') -DestinationPath $zip
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        foreach ($name in $runtimeNames) {
+            if (!$archive.GetEntry($name)) { throw "Portable ZIP missing $name" }
+        }
+    } finally { $archive.Dispose() }
     $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
     [System.IO.File]::WriteAllText("$zip.sha256", "$zipHash  $zipName`n", [System.Text.Encoding]::ASCII)
     # Debug symbols for the logged panic addresses; kept, not published.

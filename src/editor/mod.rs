@@ -30,16 +30,19 @@ pub mod menus;
 pub(crate) mod overlays;
 mod numbering;
 mod painter;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+mod pdf;
 mod place;
 #[cfg(not(any(mobile, target_family = "wasm")))]
 pub(crate) mod picgo;
 mod proof;
 pub(crate) mod props;
 mod reading;
+pub(crate) mod card;
 mod scrollbar;
 pub mod reminder;
 mod html_preview;
-mod render;
+pub(crate) mod render;
 pub(crate) use render::equation_numbers;
 mod subpages;
 pub mod vim;

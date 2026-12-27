@@ -3,7 +3,7 @@
 //! bottom of the app, beside `l10n` and `prefs`: the features use these, `app` acts on them.
 use gpui::{actions, Anchor, AnyWindowHandle, App, Pixels, Point};
 
-actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, RevealInSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
+actions!(workspace, [NewDoc, OpenFile, OpenFolder, ImportDoc, ImportFolder, ImportFromApps, ToggleSidebar, ToggleLayout, RevealInSidebar, FocusSearch, FindInDoc, ReplaceInDoc, OpenSettings, OpenAbout, CheckForUpdates, CloseWindow, Quit,
     HideApp, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen, ToggleDarkMode]);
 // 前往 › 后退 / 前进 / 上层文件夹 (`nav_history`), 放大 / 缩小 / 实际大小 (`zoom`), 编辑 / 阅读 and the
 // 快捷键 drawer (`modes`): pages and boards bind them in their own key contexts too.

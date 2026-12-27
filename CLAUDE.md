@@ -46,8 +46,8 @@ Create commits only when the user explicitly requests one.
 
 ## CI
 
-- A push to main runs only the quick job: clippy for Linux, for the Windows cfg and for the website's wasm32 build (`clippy.toml` denies std calls that panic in a browser there). It takes a few minutes and builds no packages.
-- The full jobs (macOS tests, packages and self-test; Windows installer; Linux build and checks) run every night at 07:00 UTC, skipped when main has not moved. Pull requests still run them in full.
+- A push to main starts no Actions run: `scripts/check.sh` before the push is the check (the layering, clippy and tests on this machine, and, on a Mac with the targets installed, clippy for Windows, iOS and wasm32). Linux and Android are first built by the next nightly; after a change to their code, run the full jobs by hand.
+- The full jobs (macOS tests, packages and self-test; Windows installer; Linux build and checks) run every night at 07:00 UTC, skipped when main has not moved. Pull requests run them too, except those that change only documentation or the site.
 - Before a release, or whenever you need it, run the full jobs by hand: `gh workflow run ci.yml --ref main` (workflow_dispatch).
 - An agent loop on the maintainer's side follows up the nightly result and prepares fixes on `fix/nightly-<date>` branches.
 

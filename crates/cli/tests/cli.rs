@@ -1351,3 +1351,17 @@ fn table_cell_todos_are_listed_and_survive_read_and_replace() {
     ok(&dir, &["replace", "Demo#2", "--md", &md]);
     assert_eq!(cells(), before);
 }
+
+#[test]
+fn replace_preserves_table_pictures_and_attachments() {
+    let lib = library(&[]);
+    let xml = r#"<title>Demo</title><table><tr><td>Kind</td><td>Content</td></tr><tr><td>picture</td><td><p>before</p><img href="plain.png"/><img href="p.png" width="240" align="left"/><p>after</p></td></tr><tr><td>file</td><td><p>attached</p><source path="f.pdf" name="f.pdf"/></td></tr></table>"#;
+    let file = lib.parent().unwrap().join("Demo.xml");
+    std::fs::write(&file, xml).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let md = ok(&lib, &["read", "Demo#1"]);
+    assert!(md.contains("before<br>![") && md.contains("<img ") && md.contains("p.png") && md.contains("[f.pdf]("), "{md}");
+    ok(&lib, &["replace", "Demo#1", "--md", &md.replace("after", "afterwards")]);
+    let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
+    assert!(saved.contains("plain.png") && saved.contains("p.png") && saved.contains(r#"width="240""#) && saved.contains("<source ") && saved.contains("f.pdf") && saved.contains("afterwards"), "{saved}");
+}

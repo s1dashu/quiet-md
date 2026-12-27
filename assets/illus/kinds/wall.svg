@@ -1,0 +1,2 @@
+<!-- 本项目绘制：新建菜单里的「卡片墙」，实心彩色类型图标（高矮错开的四张卡片）。MIT。 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18"><rect x="1.5" y="1.5" width="15" height="15" rx="4" fill="#f59e0b"/><rect x="4.25" y="4.25" width="4.25" height="5.75" rx="1.25" fill="#fff"/><rect x="4.25" y="11.25" width="4.25" height="2.5" rx="1.1" fill="#fff"/><rect x="9.75" y="4.25" width="4.25" height="2.5" rx="1.1" fill="#fff"/><rect x="9.75" y="8" width="4.25" height="5.75" rx="1.25" fill="#fff"/></svg>

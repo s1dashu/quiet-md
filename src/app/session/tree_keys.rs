@@ -27,7 +27,10 @@ impl Workspace {
     }
 
     /// The row the cursor is on, among `rows`: where it was, else the open page's or folder's, else none.
-    fn tree_at(&self, rows: &[(String, usize)], cx: &App) -> Option<usize> { self.sidebar.read(cx).cursor_at(rows, &self.current, &self.folder_current) }
+    fn tree_at(&self, rows: &[(String, usize)], cx: &App) -> Option<usize> {
+        let current = if self.notes.width > 0. { &self.notes.folder } else { &self.current };
+        self.sidebar.read(cx).cursor_at(rows, current, &self.folder_current)
+    }
 
     /// F6 into the sidebar: the keys here, the cursor on the open page's row (or where it was).
     pub(crate) fn enter_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

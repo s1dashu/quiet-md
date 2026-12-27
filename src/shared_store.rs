@@ -154,11 +154,10 @@ impl SharedStore {
     /// Each top-level folder against the disk: one whose folder is gone (no `.quiet/format.json`
     /// any more) closes and leaves the window; one gone before that is back opens again.
     /// The keys lost and found.
-    pub fn check_presence(&self) -> (Vec<String>, Vec<String>) {
+    pub fn check_presence(&self, presence: &std::collections::HashMap<PathBuf, bool>) -> (Vec<String>, Vec<String>) {
         let mut sh = self.0.borrow_mut();
-        let here = |p: &Path| p.join(fdl_core::library_paths::INTERNAL).join("format.json").fs_exists();
-        let lost: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_some() && !here(&r.path)).map(|r| r.key.clone()).collect();
-        let back: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_none() && here(&r.path)).map(|r| r.key.clone()).collect();
+        let lost: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_some() && presence.get(&r.path) == Some(&false)).map(|r| r.key.clone()).collect();
+        let back: Vec<String> = sh.tops.folders.iter().filter(|r| r.store.is_none() && presence.get(&r.path) == Some(&true)).map(|r| r.key.clone()).collect();
         for k in &lost { sh.tops.lose(k, crate::l10n::tr("文件夹不在原来的位置了", "The folder is no longer where it was").to_string()); sh.entries.retain(|(e, _)| e != k); sh.entries_gen += 1; }
         for k in &back { sh.tops.retry(k); }
         let back: Vec<String> = back.into_iter().filter(|k| sh.tops.store(k).is_some()).collect();

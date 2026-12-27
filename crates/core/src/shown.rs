@@ -13,9 +13,9 @@ use crate::vfs::PathExt as _;
 use std::path::Path;
 
 
-/// Attachments a document shows in place: pictures, and a PDF's first page in 预览视图
-/// (src/editor/image.rs, src/editor/file.rs). A folder does not list them, but sync takes
-/// them wherever they are (`is_attachment`), so there is one list for both.
+/// Attachments a document shows in place: pictures, and a PDF in 预览视图
+/// (src/editor/image.rs, src/editor/file.rs). A folder does not list the pictures, but sync takes
+/// them all wherever they are (`is_attachment`), so there is one list for both.
 pub const ATTACHMENTS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"];
 
 /// An attachment by its file name (`ATTACHMENTS`, in any case): synced wherever it is in a

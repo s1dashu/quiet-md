@@ -294,11 +294,16 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> crate:
     spec.caption_math = true;
     spec.color = color;
     spec.weight = if strong { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+    crate::rich_text::text::RichTextElement { fit_content: true, ..still_text(id, text, spec, Align::Left) }
+}
+
+/// Text as the editor sets it, drawn only: no caret, nothing to hover or press.
+pub(crate) fn still_text(id: BlockId, text: &RichText, spec: crate::rich_text::text::TextSpec, align: Align) -> crate::rich_text::text::RichTextElement {
     crate::rich_text::text::RichTextElement {
         id,
         text: text.clone(),
         spec,
-        align: Align::Left,
+        align,
         placeholder: None,
         placeholder_color: None,
         placeholder_dx: 0.,
@@ -320,7 +325,7 @@ fn rich_label(id: BlockId, text: &RichText, color: Hsla, strong: bool) -> crate:
         eq_counter: 0,
         button_edit: None,
         scroll: None,
-        fit_content: true,
+        fit_content: false,
         inert: true,
         glide: None,
     }
@@ -476,11 +481,13 @@ impl Editor {
         let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
         let p = crate::prefs::prefs();
-        let shown = !p.hide_outline && !self.focus_mode && !self.embedded && !self.cat_entries.is_empty();
+        let shown = !p.hide_outline && !self.focus_mode && !self.embedded && self.card.is_none() && !self.cat_entries.is_empty();
         let pinned = if crate::theme::compact(o) { self.cat_float } else { self.cat_pinned };
         self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), pinned, p.outline_right && column == 0.);
         self.layout.mr += column;
         self.layout.column = column;
+        // a card's text keeps the card's own margins
+        if let Some(c) = &self.card { let m = c.pad_x; self.layout = PageLayout { ml: m, mr: m + column, content: (o - 2. * m).max(0.), ..self.layout }; return }
         // a 嵌入's preview: the text near the frame's sides, as a card's
         if self.embedded { let m = EMBED_PAD + column; self.layout = PageLayout { ml: EMBED_PAD, mr: m, content: (o + column - EMBED_PAD - m).max(0.), ..self.layout } }
     }

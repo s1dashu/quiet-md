@@ -226,7 +226,7 @@ impl Render for Gallery {
         if window.focused(cx).is_none() { window.focus(&self.focus, cx); }
         // the inputs' colours follow the theme
         for e in self.inputs.all() { e.update(cx, |t, _| { t.color = color::foreground(); t.placeholder_color = color::placeholder(); }); }
-        self.inputs.kit.update(cx, |t, _| { t.color = color::foreground(); t.placeholder_color = color::placeholder(); });
+        self.inputs.kit.update(cx, |t, _| { t.color = Some(color::foreground()); t.placeholder_color = color::placeholder(); });
         let dark = crate::theme::dark();
         fn refresh(window: &mut Window, cx: &mut App) { crate::themes::touch(); window.refresh(); cx.refresh_windows(); }
         let look = if self.pair { 2 } else if dark { 1 } else { 0 };

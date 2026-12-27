@@ -2071,13 +2071,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width, share, side)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None, None) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body).map(|(a, s, w)| (a, s, w, None, None))) {
-            let caption = (off.alt && !alt.is_empty()).then_some(alt);
-            let mut b = Block::new(
-                BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None, share },
-                RichText::default(),
-            );
-            b.align = side.unwrap_or(crate::model::Align::Center);
+        if off.file && let Some(b) = standalone_image(body, off.alt) {
             out.push(b);
             i += 1;
             continue;
@@ -2420,7 +2414,8 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
             (0..ncols)
                 .map(|c| {
                     let mut blocks = cell_blocks(r.get(c).map_or("", String::as_str));
-                    for b in &mut blocks { b.align = aligns[c]; }
+                    // Images carry their own alignment, independent of the text column.
+                    for b in &mut blocks { if !matches!(b.kind, BlockKind::Image { .. }) { b.align = aligns[c]; } }
                     TableCell { blocks, ..TableCell::empty() }
                 })
                 .collect()
@@ -2432,8 +2427,19 @@ pub(crate) fn pipe_table(lines: &[&str]) -> Option<(Block, usize)> {
     Some((Block::new(BlockKind::Table(t), RichText::default()), n))
 }
 
+fn standalone_image(body: &str, caption_alt: bool) -> Option<Block> {
+    let (alt, src, width, share, side) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w, None, None) }).or_else(|| html_image_line(body)).or_else(|| ref_image_line(body).map(|(a, s, w)| (a, s, w, None, None)))?;
+    let caption = (caption_alt && !alt.is_empty()).then_some(alt);
+    let mut b = Block::new(
+        BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None, share },
+        RichText::default(),
+    );
+    b.align = side.unwrap_or(crate::model::Align::Center);
+    Some(b)
+}
+
 /// A pipe table's cell as blocks: one paragraph, its `<br>`s line breaks; but with a line that
-/// starts `[ ]` / `[x]`, a block a line, those to-dos (as the Markdown writer puts a cell's to-dos).
+/// holds an image or starts `[ ]` / `[x]`, a block a line, those to-dos (as the Markdown writer puts a cell's to-dos).
 fn cell_blocks(raw: &str) -> Vec<Block> {
     // Its lines: split at the `<br>`s md_inline reads as line breaks (not escaped, not in code).
     let mut lines = vec![];
@@ -2459,10 +2465,10 @@ fn cell_blocks(raw: &str) -> Vec<Block> {
         let (done, rest) = match l.get(..3)? { "[ ]" => (false, &l[3..]), "[x]" | "[X]" => (true, &l[3..]), _ => return None };
         (rest.is_empty() || rest.starts_with(' ')).then(|| (done, rest.strip_prefix(' ').unwrap_or(rest)))
     }
-    if !lines.iter().any(|l| todo(l).is_some()) { return vec![Block::new(BlockKind::Text, md_inline(raw))] }
+    if !lines.iter().any(|l| todo(l).is_some() || standalone_image(l, true).is_some()) { return vec![Block::new(BlockKind::Text, md_inline(raw))] }
     lines.into_iter().map(|l| match todo(l) {
         Some((done, rest)) => Block::new(BlockKind::Todo { done }, md_inline(rest)),
-        None => Block::new(BlockKind::Text, md_inline(l)),
+        None => standalone_image(l, true).unwrap_or_else(|| Block::new(BlockKind::Text, md_inline(l))),
     }).collect()
 }
 

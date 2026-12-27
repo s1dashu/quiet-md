@@ -36,12 +36,12 @@ const TOOL_FOLDS: [Tool; 10] = [Tool::Brush, Tool::Equation, Tool::Code, Tool::L
 /// The selection toolbar's items (design::toolbar) with their widths, and those folded into 更多 so it
 /// is at most `room` wide: T▾, |, ≡▾, |, six marks and 转为公式, A▾, 格式刷, |, 评论, 更多; Markdown documents drop ≡▾
 /// and A▾ (and the rule after ≡▾).
-fn toolbar_items(md: bool, room: f32) -> (Vec<(Tool, f32)>, Vec<Tool>) {
+fn toolbar_items(md: bool, comment: bool, room: f32) -> (Vec<(Tool, f32)>, Vec<Tool>) {
     use crate::design::toolbar::w;
     use Tool::*;
     let all = [(Turn, w::DROPDOWN), (Rule, w::SEPARATOR), (Align, w::DROPDOWN), (Rule, w::SEPARATOR), (Bold, w::TOGGLE), (Strike, w::TOGGLE), (Italic, w::TOGGLE),
         (Underline, w::TOGGLE), (Link, w::TOGGLE), (Code, w::TOGGLE), (Equation, w::TOGGLE), (Color, w::SPLIT), (Brush, w::TOGGLE), (Rule, w::SEPARATOR), (Comment, w::TOGGLE), (More, w::BUTTON)];
-    let has = |t: Tool| !md || !matches!(t, Align | Color);
+    let has = |t: Tool| (!md || !matches!(t, Align | Color)) && (comment || t != Comment);
     let mut folded: Vec<Tool> = vec![];
     loop {
         let mut v: Vec<(Tool, f32)> = all.iter().copied().filter(|(t, _)| has(*t) && !folded.contains(t)).collect();
@@ -462,6 +462,8 @@ impl Editor {
 
     /// The block that shows the handle this frame.
     pub(super) fn handle_block(&self) -> Option<BlockId> {
+        // a card's text runs to its edges: a handle would lie over the card beside it
+        if self.card.is_some() { return None }
         if self.read_only || self.dragging || self.slash.is_some() || self.block_drag.as_ref().is_some_and(|d| d.started) {
             return None;
         }
@@ -984,7 +986,7 @@ impl Editor {
             .child(separator_h().on_mouse_move(set_sub(None)))
             .child(row("bm-cut", "scissors", crate::l10n::text("剪切"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Cut)))
             .child(row("bm-copy", "copy", crate::l10n::text("复制"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Copy)))
-            .child(row("bm-comment", "comment", crate::l10n::text("评论"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Comment)))
+            .when(!self.no_comments, |m| m.child(row("bm-comment", "comment", crate::l10n::text("评论"), false, false).on_mouse_move(set_sub(None)).on_mouse_down(MouseButton::Left, act(BlockAct::Comment))))
             .when(menu_json(&kind), |m| {
                 use fdl_core::editor::json::JsonFormat;
                 m.child(row("bm-json", "indent-increase", crate::l10n::tr("格式化 JSON", "Format JSON"), false, false)
@@ -1068,7 +1070,7 @@ impl Editor {
         let Some(b) = self.core.block(block) else { return 0. };
         // 剪切 / 复制 / 评论 / 删除 (and an attachment's 下载 on the web, a JSON or plain code block's
         // 格式化 JSON / 压缩 JSON) sit between two separators.
-        let rows = 4. + if menu_downloads(&b.kind) { 1. } else { 0. } + if menu_json(&b.kind) { 2. } else { 0. };
+        let rows = 4. - if self.no_comments { 1. } else { 0. } + if menu_downloads(&b.kind) { 1. } else { 0. } + if menu_json(&b.kind) { 2. } else { 0. };
         #[cfg(not(any(mobile, target_family = "wasm")))]
         let rows = rows + if super::picgo::local_source(&b.kind).is_some() { 1. } else { 0. };
         let tail = SEP_H + ROW_H * rows + SEP_H;
@@ -1630,7 +1632,7 @@ impl Editor {
         let anchor = selection_anchor(self.point_of(s), self.point_of(e), sel.head == s, viewport)?;
         // Keep the bar inside the pane on both sides: a selection near the right
         // edge used to push it, and its dropdowns, past the window (#95).
-        let (items, folded) = toolbar_items(self.markdown, f32::from(viewport.size.width) - 16.);
+        let (items, folded) = toolbar_items(self.markdown, !self.no_comments, f32::from(viewport.size.width) - 16.);
         let (at_x, tw) = toolbar_layout(&items.iter().map(|i| i.1).collect::<Vec<_>>());
         let on = |t: Tool| items.iter().any(|i| i.0 == t);
         let x_of = |t: Tool| items.iter().position(|i| i.0 == t).map_or(0., |i| at_x[i]);
@@ -2087,25 +2089,29 @@ impl Editor {
         if whole {
             let label = if s.kind == CellSelKind::Cols { crate::l10n::text("删除列") } else { crate::l10n::text("删除行") };
             bar = bar.child(sep()).child(
-                Button::ghost("ttb-del")
-                    .sized(ButtonSize::Sm)
-                    .tip_above(label, None)
-                    .child(icon("bin", 16., if self.tables.danger { color::destructive() } else { color::foreground() }))
+                // the hover on an element around it: the button's own listener is its tooltip's
+                div().id("ttb-del-hover")
                     .on_hover(cx.listener(|e, hovered: &bool, _, cx| {
                         if e.tables.danger != *hovered {
                             e.tables.danger = *hovered;
                             cx.notify();
                         }
                     }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|e, _, window, cx| {
-                            cx.stop_propagation();
-                            e.menu = None;
-                            e.tables.danger = false;
-                            e.core.table_delete_selected();
-                            e.changed(window, cx);
-                        }),
+                    .child(
+                        Button::ghost("ttb-del")
+                            .sized(ButtonSize::Sm)
+                            .tip_above(label, None)
+                            .child(icon("bin", 16., if self.tables.danger { color::destructive() } else { color::foreground() }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|e, _, window, cx| {
+                                    cx.stop_propagation();
+                                    e.menu = None;
+                                    e.tables.danger = false;
+                                    e.core.table_delete_selected();
+                                    e.changed(window, cx);
+                                }),
+                            ),
                     ),
             );
         }
@@ -2342,7 +2348,7 @@ mod tests {
     #[test]
     fn a_narrow_pane_folds_the_toolbar_into_more() {
         let at = |md, room: f32| {
-            let (v, folded) = toolbar_items(md, room);
+            let (v, folded) = toolbar_items(md, true, room);
             let w = toolbar_layout(&v.iter().map(|i| i.1).collect::<Vec<_>>()).1;
             (v.into_iter().map(|i| i.0).collect::<Vec<Tool>>(), folded, w)
         };
@@ -2372,20 +2378,29 @@ mod tests {
         }
     }
 
+    /// A card of a 卡片笔记夹 has no 评论 (the maintainer, 2026-12-27), on the bar or folded.
+    #[test]
+    fn a_cards_toolbar_has_no_comment() {
+        for room in [2000., 0.] {
+            let (v, folded) = toolbar_items(true, false, room);
+            assert!(v.iter().all(|i| i.0 != Comment) && !folded.contains(&Comment));
+        }
+    }
+
     /// What never leaves the bar, the order things leave it in, and widths no pane has.
     #[test]
     fn the_narrow_toolbar_keeps_its_anchors() {
         for md in [false, true] {
-            let (v, folded) = toolbar_items(md, 0.);
+            let (v, folded) = toolbar_items(md, true, 0.);
             let stay: Vec<Tool> = v.iter().map(|i| i.0).filter(|t| *t != Rule).collect();
             let want: Vec<Tool> = [Turn, Color, More].into_iter().filter(|t| !(md && *t == Color)).collect();
             assert_eq!(stay, want);
             assert!(!md || !folded.contains(&Align), "a Markdown page never had it");
-            for room in [-50., f32::NEG_INFINITY] { assert_eq!(toolbar_items(md, room).1, folded, "{room}"); }
+            for room in [-50., f32::NEG_INFINITY] { assert_eq!(toolbar_items(md, true, room).1, folded, "{room}"); }
             // narrower never brings one back
             let mut gone: Vec<Tool> = vec![];
             for room in (0..900).rev() {
-                let now = toolbar_items(md, room as f32).1;
+                let now = toolbar_items(md, true, room as f32).1;
                 assert!(gone.iter().all(|t| now.contains(t)), "{room}: {gone:?} then {now:?}");
                 gone = now;
             }
