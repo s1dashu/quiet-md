@@ -162,10 +162,13 @@ impl Store {
         }
         let mut doc = self.load(id)?;
         if let Some(t) = title { doc.title = crate::model::RichText::plain(t); }
-        if let Some((now, zh)) = template && m.kind != DocKind::Board { crate::template::fill_doc(&mut doc, now, zh); }
+        if let Some((now, zh)) = template && !matches!(m.kind, DocKind::Board | DocKind::MindMap) { crate::template::fill_doc(&mut doc, now, zh); }
         let new = if m.kind == DocKind::Board {
             let board = doc.blocks.iter().find_map(|b| match &b.kind { crate::model::BlockKind::Board(bd) => Some(bd.clone()), _ => None }).unwrap_or_default();
             self.create_board_in(&doc.title.text, &board, parent)?
+        } else if m.kind == DocKind::MindMap {
+            let map = doc.blocks.iter().find_map(|b| match &b.kind { crate::model::BlockKind::MindMap(mm) => Some(mm.clone()), _ => None }).unwrap_or_default();
+            self.create_mindmap_in(&doc.title.text, &map, parent)?
         } else if m.markdown {
             // A Markdown file copies as Markdown, into the library even from a 本机文件.
             let front = self.front_matter_of(id);

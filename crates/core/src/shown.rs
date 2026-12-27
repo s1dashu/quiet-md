@@ -201,7 +201,7 @@ fn glob(p: &[char], s: &[char]) -> bool {
 /// tables; the rest by name. A file still only in iCloud is taken by its name (reading
 /// it would download it).
 pub fn ours(path: &Path, kind: DocKind, markdown: bool) -> bool {
-    if markdown || kind == DocKind::Board || crate::vfs::is_dataless(path) { return true }
+    if markdown || matches!(kind, DocKind::Board | DocKind::MindMap) || crate::vfs::is_dataless(path) { return true }
     if kind == DocKind::Doc && path.file_name().is_some_and(|n| crate::doc_kind::read_only_name(&n.to_string_lossy())) { return true }
     match kind {
         DocKind::Doc => {

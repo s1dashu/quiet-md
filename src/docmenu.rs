@@ -122,6 +122,7 @@ pub(crate) fn loss_label(l: crate::markdown::Loss) -> &'static str {
         Embeds => tr("嵌入文档的卡片视图和高度", "embedded pages' card view and height"),
         Objects => tr("提及、日期提醒和按钮", "mentions, date reminders and buttons"),
         Board => tr("画板", "whiteboards"),
+        MindMap => tr("思维导图", "mind maps"),
         DataTable => tr("数据表", "data tables"),
         Countdown => tr("倒计时", "countdowns"),
         SubPages => tr("子页面列表", "subpage lists"),

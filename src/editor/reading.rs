@@ -79,6 +79,7 @@ impl Editor {
             self.core.clear_block_sel();
             self.core.cell_sel = None;
         }
+        self.sync_mindmap_read_only(cx);
         cx.notify();
     }
 

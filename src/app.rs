@@ -1381,6 +1381,7 @@ impl Workspace {
             e.markdown = meta.as_ref().is_some_and(|m| m.markdown);
             e.core.markdown = e.markdown;
             e.board_file = meta.as_ref().is_some_and(|m| m.kind == crate::doc_kind::DocKind::Board);
+            e.mindmap_file = meta.as_ref().is_some_and(|m| m.kind == crate::doc_kind::DocKind::MindMap);
             e.doc_id = id.to_string();
             e.no_comments = meta.as_ref().and_then(|m| m.parent.as_ref()).is_some_and(|p| self.entries.iter().any(|e| &e.id == p && e.meta.wall));
             // an Obsidian `.base` is a table of its folder's pages, over the pane as a 数据表 file is
@@ -1393,7 +1394,7 @@ impl Workspace {
                 e.created = m.created;
                 e.info = m.info;
                 if locked { e.set_locked(true, m.reading || m.only_read(), cx); }
-                else if !e.board_file && !e.table_file { e.set_read_only(m.reading || m.only_read(), cx); }
+                else if !e.board_file && !e.mindmap_file && !e.table_file { e.set_read_only(m.reading || m.only_read(), cx); }
                 // a build without 数据库 shows a table file's page as a placeholder, not to be edited
             }
             e
@@ -1479,7 +1480,7 @@ impl Workspace {
             { let f = editor.read(cx).focus.clone(); window.focus(&f, cx); }
         }
         // A 画板 opens straight into its board, over the whole window.
-        editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_table_file(window, cx); });
+        editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_mindmap_file(window, cx); e.open_table_file(window, cx); });
         self.hold_visit(id, cx);
         if let Some(m) = self.store.touch(id) && self.entries.iter().any(|e| e.id == id) {
             self.edit_rows_everywhere(cx, |rows| if let Some(e) = rows.iter_mut().find(|e| e.id == id) { e.meta.opened = m.opened; });
@@ -2169,7 +2170,7 @@ impl Workspace {
     /// the top bar shows the error.
     pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
         // 数据库 write their own files; a cell still being edited goes in first (leaving the page drops its view)
-        if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); }
+        if let Some(ed) = self.editor.clone() && ed.update(cx, |e, cx| { e.commit_tables(cx); e.flush_mindmap_pending(cx) }) { self.unsaved = true; }
         // the cards being written go on their wall, named
         let cards = self.card_wall.update(cx, |w, cx| w.leave(cx));
         self.flush_in_use(cx) && cards
@@ -2551,7 +2552,7 @@ impl Workspace {
         // crumb back to it, and the board is the page
         let board_block = self.editor.as_ref().is_some_and(|e| e.read(cx).board_block_open());
         let table_block = self.editor.as_ref().is_some_and(|e| e.read(cx).table_block_open());
-        let table_file = self.editor.as_ref().is_some_and(|e| e.read(cx).table_file);
+        let table_file = self.editor.as_ref().is_some_and(|e| { let e = e.read(cx); e.table_file || e.mindmap_file });
         let save_error = match &self.status {
             SaveStatus::Failed(error) => Some(error.clone()),
             _ => None,
@@ -2654,7 +2655,12 @@ impl Workspace {
             let e = ed.read(cx);
             (!e.preview).then(|| e.html_file.clone().map(|p| (p, e.html_source.is_some(), e.html_code.is_some()))).flatten()
         });
-        let extra = if html.is_some() { 2. * (HEADER_ACTIONS_H + HEADER_ACTIONS_GAP) } else { 0. };
+        let mindmap_hdr = self.editor.as_ref().and_then(|ed| {
+            let e = ed.read(cx);
+            (!e.preview).then(|| e.mindmap_header_state()).flatten()
+        });
+        let extra = if html.is_some() { 2. * (HEADER_ACTIONS_H + HEADER_ACTIONS_GAP) } else { 0. }
+            + if mindmap_hdr.is_some() { 2. * (HEADER_ACTIONS_H + HEADER_ACTIONS_GAP) } else { 0. };
         let room = pane_w - left - crate::ui::header_right_inset() - 4. * HEADER_ACTIONS_H - 8. - 16. - extra;
         if room < 360. && !crumbs.is_empty() {
             let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
@@ -2769,6 +2775,43 @@ impl Workspace {
                         seg("doc-outline", "catalogue-tree").selected(open)
                             .on_click(cx.listener(|w, _, window, cx| if let Some(e) = w.editor.clone() { e.update(cx, |e, cx| e.toggle_outline(window, cx)); })),
                     ))
+                    .when_some(mindmap_hdr, |d, (in_outline, embedded, floating_count)| d
+                        .when(in_outline && floating_count > 0 && !compact, |d| d.child(
+                            div()
+                                .id("mm-hdr-flt-hint")
+                                .no_drag()
+                                .px(px(6.))
+                                .text_size(px(11.5))
+                                .text_color(crate::design::color::muted_foreground())
+                                .tip(crate::l10n::tr("自由主题已无损保留，切回思维导图可见", "Floating topics are preserved in Mind Map view"), None)
+                                .child(format!("{} {floating_count} {}", crate::l10n::tr("含", "Includes"), crate::l10n::tr("个自由主题", "floating"))),
+                        ))
+                        .child(
+                            seg("mm-seg-map", "mindmap")
+                                .selected(!in_outline)
+                                .tip(crate::l10n::tr("思维导图", "Mind Map"), Some("⇧⌘M"))
+                                .on_click(cx.listener(|w, _, window, cx| {
+                                    if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| e.set_mindmap_outline_mode(false, window, cx)); }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            seg("mm-seg-outline", "outline")
+                                .selected(in_outline)
+                                .tip(crate::l10n::tr("大纲模式", "Outline"), Some("⇧⌘M"))
+                                .on_click(cx.listener(|w, _, window, cx| {
+                                    if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| e.set_mindmap_outline_mode(true, window, cx)); }
+                                    cx.notify();
+                                })),
+                        )
+                        .when(embedded, |d| d.child(
+                            seg("mm-embed-close", "x")
+                                .tip(crate::l10n::tr("返回笔记", "Return to note"), None)
+                                .on_click(cx.listener(|w, _, window, cx| {
+                                    if let Some(ed) = w.editor.clone() { ed.update(cx, |e, cx| e.close_mindmap_embedded(window, cx)); }
+                                    cx.notify();
+                                })),
+                        )))
                     // a phone makes documents from its pages' 新建
                     .when(!compact, |d| { let open = self.create.read(cx).open_from("doc-new"); d.child(
                         // the 新建 menu a folder's "+" opens (and 新标签页 first), hung from this button's right edge
@@ -3266,7 +3309,10 @@ impl Workspace {
             // group, clicked after the Explorer).
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
                 if w.view == View::Folder { w.batch.update(cx, |b, _| b.tree_focus = false); }
-                if w.view == View::Doc && w.sidebar_keys(window, cx) && let Some(ed) = &w.editor { let f = ed.read(cx).focus.clone(); window.focus(&f, cx); }
+                if w.view == View::Doc && w.sidebar_keys(window, cx) && let Some(ed) = &w.editor {
+                    let f = ed.read(cx).mindmap_view().map(|m| m.read(cx).focus.clone()).unwrap_or_else(|| ed.read(cx).focus.clone());
+                    window.focus(&f, cx);
+                }
             }))
             // Files from the Finder dropped on a folder's page are imported there.
             .when(matches!(self.view, View::Default | View::Folder), |d| d
@@ -3292,7 +3338,7 @@ impl Workspace {
             // the click that brings the window back (#59). Runs before the
             // root takes focus; anything inside that takes focus did so first.
             .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| {
-                if w.view == View::Doc && w.editor.as_ref().is_some_and(|e| e.read(cx).focus.is_focused(window)) { window.prevent_default(); }
+                if w.view == View::Doc && w.editor.as_ref().is_some_and(|e| e.read(cx).holds_focus(window, cx)) { window.prevent_default(); }
             }))
             .relative()
             .size_full()
@@ -3356,9 +3402,13 @@ impl Workspace {
             .on_action(cx.listener(|w, _: &RevealInSidebar, window, cx| w.reveal_current(window, cx)))
             .on_action(cx.listener(|w, _: &crate::shell::CopyPath, window, cx| if let Some(id) = w.page_in_front() { crate::copy_path::copy(&id, false, window, cx) }))
             .on_action(cx.listener(|w, _: &crate::shell::CopyRelativePath, window, cx| if let Some(id) = w.page_in_front() { crate::copy_path::copy(&id, true, window, cx) }))
-            .on_action(cx.listener(|w, _: &FindInDoc, window, cx| w.find_in_doc(false, window, cx)))
+            .on_action(cx.listener(|w, _: &FindInDoc, window, cx| {
+                if w.editor.as_ref().is_some_and(|e| e.update(cx, |e, cx| e.open_mindmap_find(false, window, cx))) { return; }
+                w.find_in_doc(false, window, cx);
+            }))
             .on_action(cx.listener(|w, _: &ReplaceInDoc, window, cx| {
                 let replace = !w.reading();
+                if w.editor.as_ref().is_some_and(|e| e.update(cx, |e, cx| e.open_mindmap_find(replace, window, cx))) { return; }
                 w.find_in_doc(replace, window, cx)
             }))
             .on_action(cx.listener(|w, _: &crate::shell::EditMode, window, cx| w.set_mode(false, window, cx)))

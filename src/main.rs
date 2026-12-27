@@ -38,6 +38,7 @@ mod render;
 mod window_control;
 mod bidi;
 mod board;
+mod mindmap;
 /// The app's allocator. On the desktop it also counts what a PDF's reader, this binary started as one
 /// (`quiet_pdf::worker`), has in use, and stops that process past its cap; in the app it only counts.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -401,6 +402,7 @@ pub(crate) fn init_app(cx: &mut App) {
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     design::code::bind_late_keys(cx);
     regions::bind_keys(cx);
+    mindmap::bind_keys(cx);
     drop(keys);
     perf::timed("prefs", crate::prefs::load);
     settings::apply_appearance(&crate::prefs::prefs().appearance);

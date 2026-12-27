@@ -422,6 +422,7 @@ pub struct Editor {
     pub(super) img: super::image::ImageUi,
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
+    pub(super) mindmaps: super::mindmap::MindMapUi,
     pub(super) datatables: super::datatable::DataTablesUi,
     pub(super) embeds: super::embed::EmbedUi,
     /// A 嵌入's preview (embed.rs): a page shown inside another, whose own previews are cards.
@@ -476,6 +477,8 @@ pub struct Editor {
     /// A standalone 画板 (`.excalidraw`): its one board is open over the
     /// window, and leaving it leaves the file.
     pub board_file: bool,
+    /// A standalone 思维导图 (`.mindmap`): opens straight into `MindMapView`.
+    pub mindmap_file: bool,
     /// The library id of the document shown (set by `Workspace::try_open`; empty for a scratch editor).
     pub doc_id: String,
     #[cfg(not(any(mobile, target_family = "wasm")))]
@@ -859,6 +862,7 @@ impl Editor {
             read_only: false,
             markdown: false,
             board_file: false,
+            mindmap_file: false,
             doc_id: String::new(),
             #[cfg(not(any(mobile, target_family = "wasm")))]
             uploading: Default::default(),
@@ -877,6 +881,7 @@ impl Editor {
             rest: None,
             cd,
             boards: Default::default(),
+            mindmaps: Default::default(),
             datatables: Default::default(),
             embeds: Default::default(),
             embedded: false,
@@ -941,7 +946,7 @@ impl Editor {
     /// Where the caret is, to be written down (src/restore.rs): the anchor's and the head's
     /// selectable stop and offset in it. `None` in a 画板 or a 数据表 file, which have none.
     pub fn caret_place(&self) -> Option<[u32; 4]> {
-        if self.board_file || self.table_file || self.pdf_file.is_some() || self.code_file.is_some() { return None }
+        if self.board_file || self.mindmap_file || self.table_file || self.pdf_file.is_some() || self.code_file.is_some() { return None }
         let units = self.core.units();
         let ix = |b| units.iter().position(|u| u.id == b).map(|i| i as u32);
         let s = self.core.sel;
@@ -952,7 +957,7 @@ impl Editor {
     /// changed so that it no longer fits (fewer stops, or the two ends now in different tables).
     /// The page isn't scrolled to it: the 阅读位置 says where the page is.
     pub fn put_caret(&mut self, at: [u32; 4]) {
-        if self.board_file || self.table_file || self.pdf_file.is_some() || self.code_file.is_some() { return }
+        if self.board_file || self.mindmap_file || self.table_file || self.pdf_file.is_some() || self.code_file.is_some() { return }
         let units = self.core.units();
         let pos = |u: u32, off: u32| -> Option<(Pos, Option<BlockId>)> {
             let u = units.get(u as usize)?;

@@ -1,5 +1,6 @@
 mod agent_note;
 mod board;
+mod mindmap;
 mod datatable;
 mod button;
 mod caption;

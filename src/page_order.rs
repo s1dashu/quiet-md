@@ -128,7 +128,8 @@ pub(crate) fn kind_class(e: &Entry) -> u8 {
         _ if e.meta.folder.is_some() => 0,
         DocKind::Doc => if e.meta.markdown { 2 } else { 1 },
         DocKind::Board => 3,
-        DocKind::Table => 4,
+        DocKind::MindMap => 4,
+        DocKind::Table => 5,
     }
 }
 

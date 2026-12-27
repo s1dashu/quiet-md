@@ -308,7 +308,7 @@ pub(crate) fn is_block_tag(name: &str) -> bool {
         name,
         "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h7" | "h8" | "h9" | "ul" | "ol" | "li"
             | "checkbox" | "blockquote" | "hr" | "pre" | "img" | "table" | "grid" | "column"
-            | "callout" | "whiteboard" | "source" | "figure" | "sheet" | "task" | "chat_card"
+            | "callout" | "whiteboard" | "mindmap" | "source" | "figure" | "sheet" | "task" | "chat_card"
             | "bookmark" | "html" | "html5-block" | "okr" | "sub-page-list" | "countdown" | "datatable"
     )
 }
@@ -412,6 +412,15 @@ fn parse_block_inner(e: &Element, out: &mut Vec<Block>) {
         let height = e.attr("height").and_then(|v| v.parse::<f32>().ok()).filter(|h| h.is_finite() && *h > 0.).unwrap_or(crate::board_model::DEFAULT_HEIGHT);
         if let Some(bd) = crate::board_model::Board::from_scene(&json, height) {
             let mut b = Block::new(BlockKind::Board(std::sync::Arc::new(bd)), RichText::default());
+            b.comments = ids_attr(e);
+            out.push(b);
+            return;
+        }
+    }
+    if name == "mindmap" {
+        let json: String = e.children.iter().filter_map(|n| if let Node::Text(t) = n { Some(t.as_str()) } else { None }).collect();
+        if let Ok(mm) = crate::mindmap_model::MindMap::from_file(&json) {
+            let mut b = Block::new(BlockKind::MindMap(std::sync::Arc::new(mm)), RichText::default());
             b.comments = ids_attr(e);
             out.push(b);
             return;
@@ -1325,6 +1334,11 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             s.push_str(&format!("<whiteboard type=\"excalidraw\" height=\"{}\"{}>", fmt_num(bd.height), cm_attr(b)));
             s.push_str(&esc(&bd.scene_json()));
             s.push_str("</whiteboard>\n");
+        }
+        BlockKind::MindMap(mm) => {
+            s.push_str(&format!("<mindmap{}>", cm_attr(b)));
+            s.push_str(&esc(&mm.file_json()));
+            s.push_str("</mindmap>\n");
         }
         BlockKind::DataTable(t) => {
             s.push_str("<datatable");

@@ -92,7 +92,7 @@ pub fn parse_iso(s: &str) -> Option<u64> {
 /// Blocks a comment anchors as a whole (`Block::comments`): those without
 /// text a mark could go on. A code block's text takes no marks.
 pub fn whole_block(kind: &BlockKind) -> bool {
-    matches!(kind, BlockKind::Code { .. } | BlockKind::Image { .. } | BlockKind::File(_) | BlockKind::Board(_)
+    matches!(kind, BlockKind::Code { .. } | BlockKind::Image { .. } | BlockKind::File(_) | BlockKind::Board(_) | BlockKind::MindMap(_)
         | BlockKind::DataTable(_) | BlockKind::Table(_) | BlockKind::Divider | BlockKind::Html(_) | BlockKind::Countdown(_))
 }
 
@@ -210,6 +210,7 @@ pub fn block_label(b: &Block) -> String {
         BlockKind::Image { caption, src, .. } => caption.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| file_name(src)),
         BlockKind::File(f) => f.name.clone(),
         BlockKind::Board(_) => "画板".into(),
+        BlockKind::MindMap(_) => "思维导图".into(),
         BlockKind::DataTable(_) => "数据表".into(),
         BlockKind::Table(_) => "表格".into(),
         BlockKind::Divider => "分割线".into(),
@@ -331,6 +332,7 @@ fn fingerprint(b: &Block) -> String {
         BlockKind::Image { .. } => "image",
         BlockKind::File(_) => "file",
         BlockKind::Board(_) => "board",
+        BlockKind::MindMap(_) => "mindmap",
         BlockKind::DataTable(_) => "datatable",
         BlockKind::Table(_) => "table",
         BlockKind::Divider => "divider",

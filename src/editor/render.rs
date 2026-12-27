@@ -298,6 +298,7 @@ pub(super) fn hash_block(b: &Block, orders: &rustc_hash::FxHashMap<BlockId, Stri
         BlockKind::Embed { view, height } => (view, height.map(f32::to_bits)).hash(h),
         BlockKind::Html(s) => (s.source.len(), &s.name, s.view).hash(h),
         BlockKind::Board(bd) => bd.height.to_bits().hash(h),
+        BlockKind::MindMap(mm) => mm.fingerprint().hash(h),
         BlockKind::DataTable(t) => (&t.src, t.height.to_bits()).hash(h),
         BlockKind::Table(t) => {
             t.col_widths.iter().for_each(|w| w.to_bits().hash(h));
@@ -699,6 +700,7 @@ impl R<'_> {
             BlockKind::Html(source) => self.html_widget(b, source, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
+            BlockKind::MindMap(mm) => self.mindmap_block(b, mm, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
             BlockKind::Embed { view, height } => self.embed_block(b, *view, *height, env, cx),
@@ -2617,6 +2619,10 @@ impl Editor {
             if self.focus.is_focused(window) && let Some(b) = self.board_view() { b.update(cx, |b, cx| b.focus(window, cx)); }
             return div().size_full().children(self.board_el()).into_any_element();
         }
+        if self.mindmap_open() {
+            if self.focus.is_focused(window) && let Some(m) = self.mindmap_view() { m.update(cx, |m, cx| m.focus(window, cx)); }
+            return div().size_full().min_w_0().min_h_0().children(self.mindmap_el(cx)).into_any_element();
+        }
         // The 自定义 picker goes with the colour panel it opened in.
         if self.custom_pick.is_some() && !matches!(self.menu, Some(Menu::Color | Menu::Block { sub: Some(super::view::BlockSub::Color), .. })) {
             self.custom_pick = None;
@@ -2832,6 +2838,7 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
             BlockKind::Html(source) => self.html_widget(b, source, cx),
             BlockKind::Countdown(c) => self.countdown(b, c, cx),
             BlockKind::Board(bd) => self.board_block(b, bd, cx),
+            BlockKind::MindMap(mm) => self.mindmap_block(b, mm, cx),
             BlockKind::DataTable(t) => self.datatable_block(b, t, cx),
             BlockKind::File(f) => self.file(b, f, env, cx),
             BlockKind::Embed { view, height } => self.embed_block(b, *view, *height, env, cx),

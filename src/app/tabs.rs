@@ -94,7 +94,7 @@ impl Workspace {
         }
         match to {
             Landing::Front => {
-                crate::crash::crumb("open", match self.store.kind(&id) { crate::doc_kind::DocKind::Board => "board", crate::doc_kind::DocKind::Table => "table", crate::doc_kind::DocKind::Doc => "doc" });
+                crate::crash::crumb("open", match self.store.kind(&id) { crate::doc_kind::DocKind::Board => "board", crate::doc_kind::DocKind::MindMap => "mindmap", crate::doc_kind::DocKind::Table => "table", crate::doc_kind::DocKind::Doc => "doc" });
                 self.try_open(&id, window, cx)
             }
             Landing::Showing(t) => self.activate_tab(t, window, cx),
