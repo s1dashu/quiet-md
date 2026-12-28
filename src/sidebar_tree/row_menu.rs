@@ -43,6 +43,7 @@ pub(crate) struct DocMenu {
     pub pos: Point<Pixels>,
     pub corner: Anchor,
     pub pointer: bool,
+    pub sidebar_button: bool,
     /// 下载's submenu is open.
     pub sub: bool,
     /// 新建子文档 offered.
@@ -112,6 +113,11 @@ pub(crate) fn doc_menu(m: DocMenu, copy: Vec<MenuItem>, lock: MenuItem, sub_boun
     let shown = sub_bounds.clone();
     // The row menu leaves out the cloud entries 在新标签页打开, 分享,
     // 复制链接, 添加快捷方式到, 转移所有权, 设置密级.
+    let reveal = crate::local_files::can_reveal();
+    let window_row = !cfg!(any(target_family = "wasm", mobile));
+    let optional = [m.child, window_row, m.template, reveal, m.in_folder, m.download, m.convertible];
+    let items = 8 + copy.len() + optional.into_iter().filter(|&show| show).count();
+    let height = crate::sidebar::row_menu_height(items, crate::sidebar::ROW_DIVIDERS);
     let menu = Popover::new("row-menu")
         .menu()
         .w(px(crate::sidebar::ROW_MENU_W))
@@ -130,7 +136,7 @@ pub(crate) fn doc_menu(m: DocMenu, copy: Vec<MenuItem>, lock: MenuItem, sub_boun
         .child(item("rm-side", "page-width", crate::l10n::tr("在右侧打开", "Open to the Side")).on_hover(set_sub(false))
             .on_click(ask(to, DocAct::Open(crate::shell::OpenIn::Side))))
         // the web and a phone have one window and no file manager: neither of these
-        .when(!cfg!(any(target_family = "wasm", mobile)), |d| d.child(
+        .when(window_row, |d| d.child(
             item("rm-window", "copy", crate::l10n::text("在新窗口中打开"))
                 .on_hover(set_sub(false))
                 .on_click(ask(to, DocAct::Open(crate::shell::OpenIn::Window))),
@@ -150,7 +156,7 @@ pub(crate) fn doc_menu(m: DocMenu, copy: Vec<MenuItem>, lock: MenuItem, sub_boun
                 .on_hover(set_sub(false))
                 .on_click(ask(to, DocAct::Move)),
         )
-        .when(crate::local_files::can_reveal(), |d| d.child(
+        .when(reveal, |d| d.child(
             // the file (or folder) picked out in Finder, as a 本机文件夹's row offers
             item("rm-reveal", "folder", crate::local_files::show_in_files())
                 .on_hover(set_sub(false))
@@ -198,10 +204,17 @@ pub(crate) fn doc_menu(m: DocMenu, copy: Vec<MenuItem>, lock: MenuItem, sub_boun
         );
     // From the "…" button: where `design::hang` put it (under the button, or above when there's no
     // room below). From a right-click: at the pointer.
-    let (origin, corner) = (m.pos, m.corner);
-    // A pointer menu can slide inside the window if neither side is tall enough.
-    // A button menu must leave the button clickable.
-    let room = if m.pointer { crate::design::menu::window_room() } else { crate::design::room(origin, corner) };
+    let (mut origin, corner) = (m.pos, m.corner);
+    // If neither side fits, let the menu slide vertically next to the sidebar button.
+    // Keep the button uncovered so a second click still closes the menu.
+    let mut room = if m.pointer { crate::design::menu::window_room() } else { crate::design::room(origin, corner) };
+    if m.sidebar_button && height > room {
+        let right = origin.x + px(crate::design::ButtonSize::Xs.h() + crate::design::menu::SIDE_OFFSET);
+        if f32::from(right) + crate::sidebar::ROW_MENU_W + crate::design::menu::EDGE <= crate::design::menu::width() {
+            origin.x = right;
+            room = crate::design::menu::window_room();
+        }
+    }
     let mut out = vec![
         deferred(anchored().anchor(corner).position(origin).snap_to_window_with_margin(crate::design::menu::margin()).child(menu.fit(room).scroll(scroll)))
             .with_priority(crate::design::layer::MENU)

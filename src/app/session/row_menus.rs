@@ -30,7 +30,9 @@ impl Workspace {
             let to: OnDoc = Rc::new(move |a, window, cx| { let _ = ws.update(cx, |w, cx| w.doc_row_act(&id, &id, a, window, cx)); });
             return vec![card_menu(m.pos, m.corner, &to)]
         }
+        let sidebar_button = m.from.as_deref().is_some_and(|s| s.starts_with("sidebar:")) && !cfg!(mobile);
         let info = DocMenu {
+            sidebar_button,
             pos: m.pos, corner: m.corner, pointer: m.from.is_none(), sub: m.sub, child, pinned, in_folder, folder_pinned,
             template: crate::templates::can_save_as(&self.entries, &doc),
             // 转换为 Markdown / 转换为 Quiet 文档: documents only, not a 画板, a 数据表, a folder's 正文, an HTML page, a PDF or code.
