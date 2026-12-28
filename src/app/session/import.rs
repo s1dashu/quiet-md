@@ -111,7 +111,7 @@ impl Workspace {
         cx.notify();
         let picked = crate::devtools::take_pick();
         let (folders, extensions): (bool, &[&str]) = match kind {
-            ImportKind::Markdown => (false, &["md", "markdown", "mdown", "mdx"]),
+            ImportKind::Markdown => (false, &["md", "markdown", "mdown", "mdx", "excalidraw"]),
             ImportKind::Folder => (true, &[]),
             // A workspace or notebook folder, or a `.sy.zip`.
             ImportKind::SiYuan => (true, &["zip"]),

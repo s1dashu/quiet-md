@@ -87,7 +87,7 @@ pub(crate) fn import_all(store: &mut crate::store::Store, paths: &[PathBuf], par
 /// `cloud`: the documents and folders under it left out as only in iCloud.
 pub(crate) struct Scanned { pub(crate) name: String, dir: PathBuf, dirs: Vec<Scanned>, docs: Vec<PathBuf>, pub(crate) files: usize, pub(crate) cloud: usize }
 
-/// Markdown and DocxXML files under `dir`, by name; hidden folders,
+/// Markdown, Excalidraw and DocxXML files under `dir`, by name; hidden folders,
 /// dependency folders and symlinks are skipped, and so is what is only in
 /// iCloud (`cloud_only`), without starting its download.
 pub(crate) fn scan_folder(dir: &Path, depth: usize) -> Option<Scanned> {
@@ -114,6 +114,8 @@ pub(crate) fn scan_folder(dir: &Path, depth: usize) -> Option<Scanned> {
             }
         } else if importable(&p) {
             if cloud_only(&p) { t.cloud += 1; continue; }
+            // A `.excalidraw` export beside its `.excalidraw.md` note: the note is the source.
+            if is_excalidraw_path(&p) && native_has_source(&p) { continue; }
             t.docs.push(p);
             t.files += 1;
         }
@@ -122,7 +124,38 @@ pub(crate) fn scan_folder(dir: &Path, depth: usize) -> Option<Scanned> {
     Some(t)
 }
 
-fn importable(p: &Path) -> bool { crate::local_files::is_markdown_path(p) || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml")) }
+fn importable(p: &Path) -> bool { crate::local_files::is_markdown_path(p) || is_excalidraw_path(p) || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xml")) }
+
+fn is_excalidraw_path(p: &Path) -> bool { p.extension().is_some_and(|x| x.eq_ignore_ascii_case("excalidraw")) }
+
+/// A file name's title for a 画板: remove `.md` first, then a trailing
+/// `.excalidraw` when it is the final remaining extension.
+fn excalidraw_title(name: &str) -> &str {
+    let mut title = name;
+    if title.len() > 3 && title.as_bytes()[title.len() - 3..].eq_ignore_ascii_case(b".md") { title = &title[..title.len() - 3]; }
+    if title.len() > 11 && title.as_bytes()[title.len() - 11..].eq_ignore_ascii_case(b".excalidraw") { title = &title[..title.len() - 11]; }
+    title.trim()
+}
+
+fn has_sibling_named(dir: &Path, name: &str) -> bool {
+    let want = name.to_lowercase();
+    std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.file_name().to_string_lossy().to_lowercase() == want))
+}
+
+/// A native `.excalidraw` file beside the note it came from: `<name>.excalidraw.md`,
+/// or `<stem>.md` when that note is itself a drawing.
+fn native_has_source(p: &Path) -> bool {
+    let (Some(name), Some(dir)) = (p.file_name().and_then(|n| n.to_str()), p.parent()) else { return false };
+    if has_sibling_named(dir, &format!("{name}.md")) { return true }
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let md = format!("{stem}.md");
+    if !has_sibling_named(dir, &md) { return false }
+    let want = md.to_lowercase();
+    std::fs::read_dir(dir).ok().into_iter().flatten().flatten()
+        .find(|e| e.file_name().to_string_lossy().to_lowercase() == want)
+        .and_then(|e| fdl_core::vfs::read_bounded(&e.path(), IMPORT_FILE_LIMIT).ok())
+        .is_some_and(|b| fdl_core::obsidian_excalidraw::scene_json(String::from_utf8_lossy(&b).trim_start_matches('\u{feff}'), dir).is_some())
+}
 
 /// Kept only in iCloud (or another File Provider): 优化存储 took the file or
 /// folder off this Mac (#352) and reading it would start a download, which
@@ -166,15 +199,6 @@ impl Drop for NoCloudDownloads {
     fn drop(&mut self) { if self.was >= 0 { unsafe { setiopolicy_np(DATALESS, THREAD, self.was) }; } }
 }
 
-/// A Markdown file as a new Markdown document inside `parent`; `root`: the
-/// folder being imported, where `![[picture.png]]` embeds are also looked up.
-pub(crate) fn import_markdown(store: &mut crate::store::Store, path: &Path, root: Option<&Path>, parent: Option<&str>) -> anyhow::Result<String> {
-    let (doc, front) = read_markdown(path, root, &fdl_core::library_paths::assets_in(store.top_dir()))?;
-    let id = store.create_markdown_in(&doc, &front, parent)?;
-    settle(store, &id, &doc);
-    Ok(id)
-}
-
 /// The pictures an import copied into the library's `.assets/` for page `id` (`doc`, as made), beside
 /// it when its pictures go there (`Store::settle_files`; `localize_images_in` names each copy anew).
 fn settle(store: &mut crate::store::Store, id: &str, doc: &Document) {
@@ -183,12 +207,18 @@ fn settle(store: &mut crate::store::Store, id: &str, doc: &Document) {
     if let Err(e) = store.settle_files(id, &copied).map(drop) { store.warnings.push(format!("未能把图片放到文档旁：{e}")); }
 }
 
-/// `import_markdown`'s document and front matter, its pictures copied into
+/// A Markdown file's document and front matter, its pictures copied into
 /// `assets` (the importing library's: not whichever is in front meanwhile).
+#[cfg(test)]
 fn read_markdown(path: &Path, root: Option<&Path>, assets: &Path) -> anyhow::Result<(Document, String)> {
     let bytes = fdl_core::vfs::read_bounded(path, IMPORT_FILE_LIMIT)?;
     let text = String::from_utf8_lossy(&bytes);
     let text = text.trim_start_matches('\u{feff}');
+    Ok(markdown_text_document(path, text, root, assets))
+}
+
+/// `read_markdown` for text already read.
+fn markdown_text_document(path: &Path, text: &str, root: Option<&Path>, assets: &Path) -> (Document, String) {
     // Markdown 思源 exported: its attribute lists, references, tags and embeds become plain Markdown.
     let siyuan = fdl_core::siyuan::markdown_text(text);
     let text = siyuan.as_deref().unwrap_or(text);
@@ -197,7 +227,41 @@ fn read_markdown(path: &Path, root: Option<&Path>, assets: &Path) -> anyhow::Res
     if let Some(dir) = path.parent() { crate::markdown::wiki_images(&mut doc.blocks, dir, root); assets_above(&mut doc.blocks, dir, root); }
     crate::editor::image::localize_images_in(assets, &mut doc.blocks);
     if doc.blocks.is_empty() { doc.blocks.push(Block::text("")); }
-    Ok((doc, crate::markdown::front_matter(text).0.to_string()))
+    (doc, crate::markdown::front_matter(text).0.to_string())
+}
+
+/// A Markdown file in `parent`: an Obsidian Excalidraw note is a 画板, any other
+/// (or one whose drawing cannot be read) the text page it would be. Read once.
+fn import_note(store: &mut crate::store::Store, p: &Path, root: Option<&Path>, parent: Option<&str>) -> anyhow::Result<String> {
+    let bytes = fdl_core::vfs::read_bounded(p, IMPORT_FILE_LIMIT)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}');
+    if fdl_core::obsidian_excalidraw::is_drawing(text) {
+        let dir = p.parent().unwrap_or_else(|| Path::new("."));
+        if let Some(scene) = fdl_core::obsidian_excalidraw::scene_json(text, dir)
+            && let Ok(board) = fdl_core::board_model::Board::from_file(&scene)
+            && let Ok(id) = store.create_board_in(excalidraw_title(&p.file_name().unwrap_or_default().to_string_lossy()), &board, parent) {
+            return Ok(id)
+        }
+    }
+    let (doc, front) = markdown_text_document(p, text, root, &fdl_core::library_paths::assets_in(store.top_dir()));
+    let id = store.create_markdown_in(&doc, &front, parent)?;
+    settle(store, &id, &doc);
+    Ok(id)
+}
+
+/// A native `.excalidraw` file in `parent` as a 画板. `None` when a sibling note
+/// is its source; `Some(Err)` when the file is not a valid scene.
+fn native_excalidraw(store: &mut crate::store::Store, p: &Path, parent: Option<&str>) -> Option<anyhow::Result<String>> {
+    if native_has_source(p) { return None }
+    let bytes = match fdl_core::vfs::read_bounded(p, IMPORT_FILE_LIMIT) { Ok(b) => b, Err(e) => return Some(Err(e)) };
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}');
+    if !fdl_core::obsidian_excalidraw::is_scene_file(text) { return Some(Err(anyhow::anyhow!("文件格式不支持"))) }
+    let board = match fdl_core::board_model::Board::from_file(text) { Ok(b) => b, Err(e) => return Some(Err(anyhow::anyhow!(e))) };
+    let name = p.file_name()?.to_string_lossy();
+    let title = excalidraw_title(&name);
+    Some(store.create_board_in(title, &board, parent))
 }
 
 /// Pictures at `assets/…` that are not beside the file: 思源 exports a
@@ -237,8 +301,13 @@ pub(crate) fn tree(store: &mut crate::store::Store, t: &Scanned, root: &Path, pa
     for sub in &t.dirs { tree(store, sub, root, Some(&id), failed); }
     for p in &t.docs {
         let made = if crate::local_files::is_markdown_path(p) {
-            let read = { let _local = NoCloudDownloads::new(); read_markdown(p, Some(root), &fdl_core::library_paths::assets_in(store.top_dir())) };
-            read.and_then(|(doc, front)| { let made = store.create_markdown_in(&doc, &front, Some(&id))?; settle(store, &made, &doc); Ok(made) })
+            let _local = NoCloudDownloads::new();
+            import_note(store, p, Some(root), Some(&id))
+        } else if is_excalidraw_path(p) {
+            match native_excalidraw(store, p, Some(&id)) {
+                Some(r) => r,
+                None => continue,
+            }
         } else { store.import_into(p, Some(&id)) };
         match made { Ok(doc) => keep_times(store, &doc, p), Err(_) => *failed += 1 }
     }
@@ -249,7 +318,11 @@ pub(crate) fn tree(store: &mut crate::store::Store, t: &Scanned, root: &Path, pa
 pub(crate) fn import_file(store: &mut crate::store::Store, p: &Path, parent: Option<&str>) -> anyhow::Result<String> {
     let ext = p.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
     let id = match ext.as_str() {
-        _ if crate::local_files::is_markdown_path(p) => import_markdown(store, p, None, parent),
+        _ if crate::local_files::is_markdown_path(p) => import_note(store, p, None, parent),
+        "excalidraw" => match native_excalidraw(store, p, parent) {
+            Some(r) => r,
+            None => Err(anyhow::anyhow!("文件格式不支持")),
+        },
         e if MARKDOWN_EXTS.contains(&e) => markdown_document(p, &fdl_core::library_paths::assets_in(store.top_dir())).map_err(anyhow::Error::from).and_then(|doc| { let made = store.create_from_in(&doc, parent)?; settle(store, &made, &doc); Ok(made) }),
         "xml" => store.import_into(p, parent),
         "csv" | "tsv" => import_csv(store, p, parent),
@@ -327,7 +400,7 @@ pub(crate) fn save_path(name: &str, cx: &mut App) -> impl std::future::Future<Ou
 /// scripted answer.
 pub(crate) fn open_paths(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + use<> {
     let picked = crate::devtools::take_pick();
-    let extensions = Some(MARKDOWN_EXTS.iter().chain(&["xml", "csv", "tsv"]).map(|e| SharedString::from(*e)).collect());
+    let extensions = Some(MARKDOWN_EXTS.iter().chain(&["xml", "csv", "tsv", "excalidraw"]).map(|e| SharedString::from(*e)).collect());
     let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(crate::l10n::text("导入").into()), extensions }));
     async move {
         match prompt {
@@ -876,5 +949,112 @@ mod tests {
             let plain = crate::markdown::parse_file(text, &k.to_string(), Some(&from));
             assert_eq!(crate::docxml::serialize(&doc), crate::docxml::serialize(&plain), "{text}");
         }
+    }
+
+    const SCENE: &str = r#"{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}"#;
+    const COMPRESSED: &str = "N4IgLgngDgpiBcIYA8DGBDANgSwCYCd0B3EAGhADcZ8BnbAewDsEAmcm+gV31TkQAswYKDXgB6MSgw4CxAHSp6AWzJJMMJTEZgaCANqhIsBCHwxUYdIwDm61XhP4AjCAC+AXXLooUAMqWwPmBXcgAzbHVdeGDXIA";
+
+    fn drawing_note(fence: &str) -> String {
+        format!("---\nexcalidraw-plugin: parsed\n---\n# Excalidraw Data\n\n## Drawing\n{fence}\n")
+    }
+
+    fn board_kind() -> fdl_core::doc_kind::DocKind { fdl_core::doc_kind::DocKind::Board }
+
+    #[test]
+    fn excalidraw_notes_are_detected_by_content_and_fall_back_to_text() {
+        let (_tmp, from, mut store) = places("excalidraw-notes");
+        let dir = from.join("vault");
+        aged(&dir.join("Json.excalidraw.md"), &drawing_note(&format!("```json\n{SCENE}\n```")), THEN);
+        aged(&dir.join("Compressed.md"), &drawing_note(&format!("```compressed-json\n{COMPRESSED}\n```")), THEN);
+        aged(&dir.join("Plain.md"), "# Plain\n\nbody\n", THEN);
+        let mut far = String::from("---\nexcalidraw-plugin: parsed\n---\n# Excalidraw Data\n\n## Text Elements\n## Drawing\n\n");
+        for i in 0..400 { far.push_str(&format!("line {i}\n")); }
+        far.push_str(&format!("\n## Drawing\n```json\n{SCENE}\n```\n"));
+        aged(&dir.join("Far.md"), &far, THEN);
+        aged(&dir.join("Bad.md"), &drawing_note("```json\n{not json}\n```"), THEN);
+        aged(&dir.join("BadZip.md"), &drawing_note("```compressed-json\nAAAA\n```"), THEN);
+        let t = super::scan_folder(&dir, 0).unwrap();
+        let mut failed = 0;
+        super::import_tree(&mut store, &t, None, &mut failed);
+        assert_eq!(failed, 0);
+        let entries = store.list();
+        for (title, board) in [("Json", true), ("Compressed", true), ("Far", true), ("Plain", false), ("Bad", false), ("BadZip", false)] {
+            let e = entries.iter().find(|e| e.title == title).unwrap_or_else(|| panic!("missing {title}"));
+            assert_eq!(e.meta.kind == board_kind(), board, "{title}");
+            let path = store.file_path(&e.id).unwrap();
+            assert_eq!(path.extension().and_then(|x| x.to_str()) == Some("excalidraw"), board, "{title}");
+        }
+    }
+
+    #[test]
+    fn native_excalidraw_files_import_and_skip_sources() {
+        let (_tmp, from, mut store) = places("excalidraw-native");
+        let dir = from.join("vault");
+        aged(&dir.join("Solo.excalidraw"), SCENE, THEN);
+        aged(&dir.join("Broken.excalidraw"), "{not a scene}", THEN);
+        aged(&dir.join("Pair.excalidraw"), SCENE, THEN);
+        aged(&dir.join("Pair.excalidraw.md"), &drawing_note(&format!("```json\n{SCENE}\n```")), THEN);
+        aged(&dir.join("Note.excalidraw"), SCENE, THEN);
+        aged(&dir.join("Note.md"), &drawing_note(&format!("```json\n{SCENE}\n```")), THEN);
+        aged(&dir.join("Plain.excalidraw"), SCENE, THEN);
+        aged(&dir.join("Plain.md"), "# Plain\n", THEN);
+        let t = super::scan_folder(&dir, 0).unwrap();
+        assert_eq!(t.files, 6);
+        let mut failed = 0;
+        super::import_tree(&mut store, &t, None, &mut failed);
+        assert_eq!(failed, 1, "only Broken.excalidraw fails");
+        let entries = store.list();
+        let mut boards: Vec<&str> = entries.iter().filter(|e| e.meta.kind == board_kind()).map(|e| e.title.as_str()).collect();
+        boards.sort();
+        assert_eq!(boards, ["Note", "Pair", "Plain", "Solo"]);
+        assert_eq!(entries.iter().filter(|e| e.title.starts_with("Plain")).count(), 2);
+        assert!(!entries.iter().any(|e| e.title == "Broken"));
+    }
+
+    #[test]
+    fn single_file_excalidraw_and_note_import() {
+        let (_tmp, from, mut store) = places("excalidraw-one");
+        let solo = from.join("Solo.excalidraw");
+        aged(&solo, SCENE, THEN);
+        let id = super::import_file(&mut store, &solo, None).unwrap();
+        let e = store.list().into_iter().find(|e| e.id == id).unwrap();
+        assert_eq!((e.title.as_str(), e.meta.kind == board_kind()), ("Solo", true));
+        let note = from.join("My drawing.md");
+        aged(&note, &drawing_note(&format!("```json\n{SCENE}\n```")), THEN);
+        let id = super::import_file(&mut store, &note, None).unwrap();
+        let e = store.list().into_iter().find(|e| e.id == id).unwrap();
+        assert_eq!((e.title.as_str(), e.meta.kind == board_kind()), ("My drawing", true));
+        let invalid = from.join("Bad.excalidraw");
+        aged(&invalid, "{}", THEN);
+        assert!(super::import_file(&mut store, &invalid, None).is_err());
+        aged(&from.join("Pair.excalidraw"), SCENE, THEN);
+        aged(&from.join("Pair.excalidraw.md"), &drawing_note(&format!("```json\n{SCENE}\n```")), THEN);
+        assert!(super::import_file(&mut store, &from.join("Pair.excalidraw"), None).is_err());
+    }
+
+    #[test]
+    fn excalidraw_titles_drop_md_then_a_final_excalidraw() {
+        assert_eq!(super::excalidraw_title("Drawing 2026-12-16 20.14.58.excalidraw 1.md"), "Drawing 2026-12-16 20.14.58.excalidraw 1");
+        assert_eq!(super::excalidraw_title("Drawing 2026-12-16 20.14.58.excalidraw.md"), "Drawing 2026-12-16 20.14.58");
+        assert_eq!(super::excalidraw_title("PS.md"), "PS");
+        assert_eq!(super::excalidraw_title("Solo.excalidraw"), "Solo");
+        assert_eq!(super::excalidraw_title("notes.excalidraw.md"), "notes");
+        assert_eq!(super::excalidraw_title("a.excalidraw.md.excalidraw"), "a.excalidraw.md");
+    }
+
+    #[test]
+    fn a_drawing_in_a_flat_library_stays_a_text_page() {
+        let tmp = fdl_core::vfs::TestDir::new("quiet-excalidraw-flat");
+        let lib = tmp.join("library");
+        std::fs::create_dir_all(lib.join("docs")).unwrap();
+        std::fs::write(lib.join("format.json"), r#"{"format":2}"#).unwrap();
+        std::fs::write(lib.join("index.json"), "{}").unwrap();
+        let mut store = crate::store::Store::open_at(lib).unwrap();
+        let src = tmp.join("from/Flat.md");
+        aged(&src, &drawing_note(&format!("```json\n{SCENE}\n```")), THEN);
+        let id = super::import_file(&mut store, &src, None).unwrap();
+        let e = store.list().into_iter().find(|e| e.id == id).unwrap();
+        assert_ne!(e.meta.kind, board_kind());
+        assert_eq!(e.title, "Flat");
     }
 }
