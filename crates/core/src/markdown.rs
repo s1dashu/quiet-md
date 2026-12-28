@@ -2361,7 +2361,7 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             continue;
         }
         // Emphasis markers must hug the text: keep outer spaces outside (code's are its own).
-        let own = m.code && !s.trim().is_empty();
+        let own = m.code;
         let body = if own { s.as_str() } else { s.trim() };
         let mut lead = if own { "" } else { &s[..s.len() - s.trim_start().len()] };
         let trail = if own { "" } else { &s[s.trim_end().len()..] };
@@ -2389,8 +2389,8 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             // Longer than any run of backticks inside, set off by spaces where one is at an end.
             let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
             let tick = "`".repeat(longest + 1);
-            // (a reader takes one space off each end where both have one)
-            let pad = if body.starts_with('`') || body.ends_with('`') || body.starts_with(' ') && body.ends_with(' ') { " " } else { "" };
+            // (a reader takes one space off each end where both have one, except for all spaces)
+            let pad = if body.starts_with('`') || body.ends_with('`') || body.starts_with(' ') && body.ends_with(' ') && !body.trim_matches(' ').is_empty() { " " } else { "" };
             format!("{tick}{pad}{body}{pad}{tick}")
         } else {
             // Embeds, and footnotes (`[^1]`, a definition's `[^1]:`), stay as written: escaped they would be text.
@@ -2579,6 +2579,14 @@ mod tests {
         let once = write_file(&doc, "", None);
         assert!(once.contains(r#"align="right""#), "{once}");
         assert_eq!(write_file(&parse_file(&once, "t", None), "", None), once);
+    }
+
+    #[test]
+    fn code_spans_of_spaces_keep_their_marks_and_width() {
+        for line in ["a` `b", "a`  `b", "a`   `b", "a`  x  `b"] {
+            let doc = parse_file(line, "t", None);
+            assert_eq!(write_file(&doc, "", None).trim_end(), line);
+        }
     }
 
     #[test]

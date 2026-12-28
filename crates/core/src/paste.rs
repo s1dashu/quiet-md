@@ -2704,7 +2704,7 @@ pub fn md_inline(s: &str) -> RichText {
             let delim = &rest[..n];
             if let Some(end) = find_run(&rest[n..], delim, b'`') {
                 let inner = &rest[n..n + end];
-                let inner = if inner.len() > 2 && inner.starts_with(' ') && inner.ends_with(' ') { &inner[1..inner.len() - 1] } else { inner };
+                let inner = if inner.starts_with(' ') && inner.ends_with(' ') && !inner.trim_matches(' ').is_empty() { &inner[1..inner.len() - 1] } else { inner };
                 if !inner.is_empty() {
                     flush(&mut plain, &mut out);
                     out.push(inner, Marks { code: true, ..Marks::default() });
