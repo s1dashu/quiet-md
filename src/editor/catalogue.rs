@@ -478,7 +478,7 @@ impl Editor {
             self.cat_width = (Some(key), self.measure_catalogue(window));
         }
         // 评论's column takes its room from the right of the page first.
-        let column = if self.comment_column() { super::comments::COLUMN } else { 0. };
+        let column = if self.comment_column() { self.comment_column_width(cx) } else { 0. };
         let o = f32::from(self.pane_size().width) - column;
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
         let p = crate::prefs::prefs();
