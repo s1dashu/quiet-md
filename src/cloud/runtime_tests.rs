@@ -318,3 +318,168 @@ fn overdue_scan_waits_while_blocked_or_paused() {
     assert_eq!(sync_wait(false, true, true, Duration::ZERO), Duration::ZERO);
     assert_eq!(sync_wait(false, false, false, QUIET), QUIET);
 }
+
+/// Cloudflare's Worker upload endpoints, in memory: holds uploads on a gate when asked, counts them,
+/// and can fail on command.
+struct FakeUpgradeCf {
+    uploads: std::sync::atomic::AtomicU32,
+    in_flight: std::sync::atomic::AtomicU32,
+    fail: AtomicBool,
+    hold: Mutex<bool>,
+    gate: std::sync::Condvar,
+}
+
+impl FakeUpgradeCf {
+    fn new(held: bool) -> Self { Self { uploads: Default::default(), in_flight: Default::default(), fail: AtomicBool::new(false), hold: Mutex::new(held), gate: std::sync::Condvar::new() } }
+    fn release(&self) { *self.hold.lock().unwrap() = false; self.gate.notify_all() }
+}
+
+impl Http for FakeUpgradeCf {
+    fn send(&self, req: fdl_core::remote::Request) -> fdl_core::remote::Result<fdl_core::remote::Response> {
+        let path = req.url.strip_prefix(fdl_core::remote::cloud::deploy::API).unwrap_or(&req.url);
+        let ok = |v: serde_json::Value| Ok(fdl_core::remote::Response { status: 200, headers: vec![], body: serde_json::json!({ "success": true, "errors": [], "result": v }).to_string().into_bytes() });
+        match (req.method.as_str(), path) {
+            ("GET", p) if p.starts_with("/accounts?") => ok(serde_json::json!([{ "id": "acc1", "name": "me" }])),
+            ("GET", "/accounts/acc1/workers/scripts") => ok(serde_json::json!([{ "id": "quiet-sync", "migration_tag": "v1" }])),
+            ("GET", "/accounts/acc1/workers/scripts/quiet-sync/settings") => ok(serde_json::json!({ "bindings": [{ "type": "plain_text", "name": "MODE", "text": "selfhost" }] })),
+            ("PUT", "/accounts/acc1/workers/scripts/quiet-sync") => {
+                self.uploads.fetch_add(1, Ordering::SeqCst);
+                self.in_flight.fetch_add(1, Ordering::SeqCst);
+                let hold = self.hold.lock().unwrap();
+                drop(self.gate.wait_timeout_while(hold, Duration::from_secs(10), |h| *h).unwrap());
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                if self.fail.load(Ordering::SeqCst) { return Err(Error::Other("cloudflare upload failed".into())) }
+                ok(serde_json::json!({}))
+            }
+            _ => Err(Error::Other(format!("unexpected {} {path}", req.method))),
+        }
+    }
+}
+
+/// Self-hosted `/v1/status` answering with whatever version the test sets, or stalling until cancelled.
+struct FakeOwnStatus { version: Mutex<String>, stall: AtomicBool }
+
+impl FakeOwnStatus {
+    fn new(version: &str) -> Self { Self { version: Mutex::new(version.into()), stall: AtomicBool::new(false) } }
+}
+
+impl Http for FakeOwnStatus {
+    fn send(&self, req: fdl_core::remote::Request) -> fdl_core::remote::Result<fdl_core::remote::Response> {
+        if req.method == "GET" && req.url.ends_with("/v1/status") {
+            let v = self.version.lock().unwrap().clone();
+            let body = serde_json::json!({ "ok": true, "protocol": 1, "min_protocol": 1, "mode": "selfhost", "server": { "version": v, "storage": "do", "region": "apac", "key": "set", "quota": 4u64 << 30 } });
+            return Ok(fdl_core::remote::Response { status: 200, headers: vec![], body: body.to_string().into_bytes() });
+        }
+        Err(Error::Offline("unused".into()))
+    }
+
+    fn send_until(&self, req: fdl_core::remote::Request, sent: &dyn Fn(u64), stop: &Arc<AtomicBool>) -> fdl_core::remote::Result<fdl_core::remote::Response> {
+        if self.stall.load(Ordering::SeqCst) {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !stop.load(Ordering::SeqCst) && Instant::now() < until { std::thread::sleep(Duration::from_millis(10)) }
+            return Err(Error::Offline(fdl_core::remote::PAUSED.into()));
+        }
+        self.send_counted(req, sent)
+    }
+}
+
+fn recv_upgraded(rx: &Receiver<Event>) -> (u64, String, UpgradeResult) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while let Ok(e) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+        if let Event::Upgraded { run, base, result } = e { return (run, base, result) }
+    }
+    panic!("upgrade never finished")
+}
+
+/// Upgrading a self-hosted server marks itself busy at once, drops repeated clicks (including after
+/// switching away and back while the upload is still in flight), enforces the wall-clock status
+/// polling deadline even when `/v1/status` stalls, updates the server info on success, clears busy
+/// on slow propagation or failure, and drops stale `Server`/`Upgraded` events after switching servers.
+#[test]
+fn upgrade_server_tracks_progress_prevents_duplicates_and_reports_outcomes() {
+    let home_dir = temp("upgrade");
+    let base = "https://quiet-sync.example.workers.dev";
+    let other = "https://other.example.workers.dev";
+    let home = Home::at(&home_dir, base);
+    let own = Arc::new(FakeOwnStatus::new("0.2.12"));
+    let (mut rt, rx) = Runtime::with(home, own.clone());
+    assert!(!rt.upgrading());
+
+    // 1. Busy while uploading, repeated clicks ignored, Done updates ServerInfo and clears busy.
+    let cf = Arc::new(FakeUpgradeCf::new(true));
+    assert!(rt.upgrade_server("tok".into(), "quiet-sync".into(), "0.2.19", cf.clone(), Duration::from_secs(2), Duration::from_millis(10)));
+    assert!(rt.upgrading());
+    let wait = Instant::now() + Duration::from_secs(5);
+    while cf.in_flight.load(Ordering::SeqCst) == 0 { assert!(Instant::now() < wait, "upload started"); std::thread::sleep(Duration::from_millis(5)) }
+    for _ in 0..5 { assert!(!rt.upgrade_server("tok".into(), "quiet-sync".into(), "0.2.19", cf.clone(), Duration::from_secs(2), Duration::from_millis(10))); }
+    *own.version.lock().unwrap() = "0.2.19".into();
+    cf.release();
+    let (run, got_base, result) = recv_upgraded(&rx);
+    assert_eq!(cf.uploads.load(Ordering::SeqCst), 1, "uploaded only once");
+    assert_eq!(got_base, base);
+    assert!(matches!(result, UpgradeResult::Done(ref info) if info.version == "0.2.19"));
+    assert!(matches!(rt.took_upgrade(run, &got_base, result), Some(UpgradeResult::Done(_))));
+    assert!(!rt.upgrading());
+    assert_eq!(rt.server.as_ref().map(|s| s.version.as_str()), Some("0.2.19"));
+
+    // 2. Uploaded, but /v1/status stalls past the wall-clock deadline: bounded by timeout and clears busy.
+    *own.version.lock().unwrap() = "0.2.12".into();
+    own.stall.store(true, Ordering::SeqCst);
+    let cf2 = Arc::new(FakeUpgradeCf::new(false));
+    let started = Instant::now();
+    assert!(rt.upgrade_server("tok".into(), "quiet-sync".into(), "0.2.19", cf2, Duration::from_millis(120), Duration::from_millis(50)));
+    let (run, got_base, result) = recv_upgraded(&rx);
+    assert!(started.elapsed() < Duration::from_secs(2), "poll deadline bounded stalled status ({:?})", started.elapsed());
+    assert_eq!(result, UpgradeResult::Uploaded("0.2.19".into()));
+    assert_eq!(rt.took_upgrade(run, &got_base, result), Some(UpgradeResult::Uploaded("0.2.19".into())));
+    assert!(!rt.upgrading());
+    own.stall.store(false, Ordering::SeqCst);
+
+    // 3. Failure clears busy with Failed and lets the user try again.
+    let cf3 = Arc::new(FakeUpgradeCf::new(false));
+    cf3.fail.store(true, Ordering::SeqCst);
+    assert!(rt.upgrade_server("tok".into(), "quiet-sync".into(), "0.2.19", cf3, Duration::from_secs(1), Duration::from_millis(10)));
+    let (run, got_base, result) = recv_upgraded(&rx);
+    assert!(matches!(result, UpgradeResult::Failed(_)));
+    assert!(matches!(rt.took_upgrade(run, &got_base, result), Some(UpgradeResult::Failed(_))));
+    assert!(!rt.upgrading());
+
+    // 4. Switching away to another server and switching back while the upload is still in flight
+    //    keeps A locked against concurrent uploads; when A finishes back on A, it completes once.
+    let cf4 = Arc::new(FakeUpgradeCf::new(true));
+    assert!(rt.upgrade_server("tok".into(), "quiet-sync".into(), "0.2.19", cf4.clone(), Duration::from_secs(2), Duration::from_millis(10)));
+    assert!(rt.upgrading());
+    let wait = Instant::now() + Duration::from_secs(5);
+    while cf4.in_flight.load(Ordering::SeqCst) == 0 { assert!(Instant::now() < wait, "upload started"); std::thread::sleep(Duration::from_millis(5)) }
+    let epoch_before_switch = rt.switch_gen;
+    rt.switch(other);
+    rt.http = own.clone();
+    assert!(!rt.upgrading(), "another server is not shown as upgrading");
+    rt.switch(base);
+    rt.http = own.clone();
+    assert!(rt.upgrading(), "returning to A still shows A as upgrading");
+    assert!(!rt.upgrade_server("tok".into(), "quiet-sync".into(), "0.2.19", cf4.clone(), Duration::from_secs(2), Duration::from_millis(10)), "still blocked against concurrent upload");
+    *own.version.lock().unwrap() = "0.2.19".into();
+    cf4.release();
+    let (run, got_base, result) = recv_upgraded(&rx);
+    assert_eq!(cf4.uploads.load(Ordering::SeqCst), 1, "still uploaded only once across switch-back");
+    assert!(matches!(rt.took_upgrade(run, &got_base, result), Some(UpgradeResult::Done(_))));
+    assert!(!rt.upgrading());
+
+    // 5. Completing while viewing another server cleans up A's lock without corrupting B, and a stale
+    //    Event::Server from a previous switch epoch is ignored on both B and A.
+    let cf5 = Arc::new(FakeUpgradeCf::new(true));
+    assert!(rt.upgrade_server("tok".into(), "quiet-sync".into(), "0.2.19", cf5.clone(), Duration::from_secs(2), Duration::from_millis(10)));
+    rt.switch(other);
+    rt.http = own.clone();
+    assert!(!rt.upgrading());
+    cf5.release();
+    let (run, got_base, result) = recv_upgraded(&rx);
+    assert_eq!(rt.took_upgrade(run, &got_base, result), None);
+    let stale_info = api::ServerInfo { version: "0.2.12".into(), storage: "do".into(), region: "apac".into(), key: "set".into(), quota: 4 << 30 };
+    rt.took_server(base, epoch_before_switch, stale_info.clone());
+    rt.took_server(other, epoch_before_switch, stale_info);
+    assert!(rt.server.is_none());
+    rt.switch(base);
+    assert!(!rt.upgrading(), "A's lock was released when its background run finished while on B");
+}

@@ -20,7 +20,7 @@ use fdl_core::remote::engine;
 use fdl_core::remote::{Error, Http};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,6 +43,11 @@ const WARM: Duration = Duration::from_secs(30);
 static NAMES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (String, String)>>> = std::sync::LazyLock::new(Default::default);
 /// What quitting waits for an upload under way.
 pub const QUIT_WAIT: Duration = Duration::from_secs(5);
+
+/// How 升级服务器 ended: the new version answered, the script uploaded before the server
+/// answered with it, or it failed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UpgradeResult { Done(api::ServerInfo), Uploaded(String), Failed(String) }
 
 /// What the threads tell the main thread.
 pub enum Event {
@@ -77,7 +82,9 @@ pub enum Event {
     /// Save what the windows hold, then answer.
     Flush(Sender<()>),
     /// What the person's own server says of itself (its version, storage, key), asked with the account.
-    Server(api::ServerInfo),
+    Server { base: String, epoch: u64, info: api::ServerInfo },
+    /// Bringing the server at `base` to this version of Quiet finished (升级服务器).
+    Upgraded { run: u64, base: String, result: UpgradeResult },
     /// Setting up a server of one's own: a deploy's step under way ([`Setup`]), a link to show, or what went wrong.
     Setup(Option<fdl_core::remote::cloud::status::Setup>),
     /// Connected to (or deployed and connected to) the server at this address: sync with it from now on.
@@ -165,6 +172,11 @@ pub struct Runtime {
     pub known: Vec<String>,
     /// A Cloudflare token for this server of one's own is kept here (read at boot).
     pub cloudflare: bool,
+    /// Bumped on every [`Runtime::switch`] so in-flight status answers from a previous server are dropped.
+    switch_gen: u64,
+    /// Self-hosted servers with an upgrade currently in flight (`base -> run id`), kept across
+    /// [`Runtime::switch`] so switching away and back still prevents concurrent uploads to the same Worker.
+    upgrading: HashMap<String, u64>,
     /// 输入恢复码 for a folder still end-to-end encrypted (cloud-e2ee-removal.md).
     pub e2ee: super::e2ee::State,
     /// 设置 › 同步's 云同步 switch off while signed in ([`local::switched_off`]): no folder syncs, nothing is asked.
@@ -190,7 +202,7 @@ impl Runtime {
         let rt = Runtime {
             http, home, events: tx, token: None, device: None, workers: HashMap::new(), states: HashMap::new(),
             usage: None, libraries: vec![], sessions: vec![], deleted: vec![], export: None, space: None, signing_in: None, sign_ins: vec![], adding: None, sign_in_error: None, joining: vec![], linking: Default::default(), last_account: None, account_retry: None, account_busy: Default::default(), last_focus_pull: None, e2ee: Default::default(), off: false, wanting: false,
-            server: None, setup: None, known: vec![], cloudflare: false,
+            server: None, setup: None, known: vec![], cloudflare: false, switch_gen: 0, upgrading: HashMap::new(),
         };
         (rt, rx)
     }
@@ -208,6 +220,7 @@ impl Runtime {
         self.e2ee = Default::default();
         self.known = local::known_servers(&self.home.data);
         self.cloudflare = false;
+        self.switch_gen += 1;
         self.states.clear(); self.libraries.clear(); self.sessions.clear(); self.deleted.clear(); self.sign_ins.clear(); self.joining.clear(); self.linking.clear();
         boot(self.home.clone(), self.events.clone());
     }
@@ -279,7 +292,7 @@ impl Runtime {
         if self.off { return }
         let Some(token) = self.token.clone() else { return };
         self.last_account = Some(Instant::now());
-        let (home, http, tx) = (self.home.clone(), self.http.clone(), self.events.clone());
+        let (home, http, tx, epoch) = (self.home.clone(), self.http.clone(), self.events.clone(), self.switch_gen);
         background_once(&self.account_busy, "cloud-account", move || {
             let mut api = home.api(http, local::platform());
             api.token = Some(token.clone());
@@ -294,7 +307,7 @@ impl Runtime {
             net_ok();
             if let Some(url) = home.load().user.and_then(|u| u.picture) { fetch_avatar(&home, &*api.http, &url) }
             let (usage, sign_ins) = me.ok().map(|m| (m.usage, m.sign_ins)).unzip();
-            if home.self_hosted() && let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server(info)); }
+            if home.self_hosted() && let Some(info) = api.status().ok().and_then(|s| s.server) { let _ = tx.send(Event::Server { base: home.base.clone(), epoch, info }); }
             let mut libraries = api.libraries().map_err(|e| log(&format!("cloud: the account's folders: {e}"))).ok();
             // an encrypted folder's name is sealed: opened here, or left empty (locked: no keys here yet);
             // none encrypted for 35 days, the old keys go (cloud-e2ee-removal.md)
@@ -375,6 +388,80 @@ impl Runtime {
     }
 
     pub fn is_paused(&self, key: &str) -> bool { self.workers.get(key).is_some_and(|w| w.paused.load(Ordering::SeqCst)) }
+
+    /// Whether bringing this server of one's own to this version of Quiet is under way.
+    pub fn upgrading(&self) -> bool { self.upgrading.contains_key(&self.home.base) }
+
+    /// What a server of one's own said of itself ([`Event::Server`]). Dropped if the user switched
+    /// servers since it was asked.
+    pub fn took_server(&mut self, base: &str, epoch: u64, info: api::ServerInfo) {
+        if self.home.base != base || self.switch_gen != epoch { return }
+        self.server = Some(info);
+        self.remember_seen();
+    }
+
+    /// Brings this server of one's own to `version` with `token` (升级服务器): ignored while an
+    /// upgrade for this server is already under way (even after switching away and back), so repeated
+    /// clicks never upload the Worker twice. Sends [`Event::Upgraded`] when the new version answers,
+    /// once `timeout` elapses without it, or on failure.
+    pub fn upgrade_server(&mut self, token: String, name: String, version: &'static str, cf: Arc<dyn Http + Send + Sync>, timeout: Duration, wait: Duration) -> bool {
+        if self.upgrading.contains_key(&self.home.base) { return false }
+        static NEXT_UPGRADE: AtomicU64 = AtomicU64::new(1);
+        let run = NEXT_UPGRADE.fetch_add(1, Ordering::Relaxed);
+        let base = self.home.base.clone();
+        self.upgrading.insert(base.clone(), run);
+        let (home, own, tx) = (self.home.clone(), self.http.clone(), self.events.clone());
+        background("cloud-upgrade", move || {
+            let result = match fdl_core::remote::cloud::deploy::upgrade(&*cf, &token, None, &name, version) {
+                Ok(()) => match wait_for_version(home, own, version, timeout, wait) {
+                    Some(info) => UpgradeResult::Done(info),
+                    None => UpgradeResult::Uploaded(version.into()),
+                },
+                Err(e) => { log(&format!("cloud: upgrade {name}: {e}")); UpgradeResult::Failed(e.to_string()) }
+            };
+            let _ = tx.send(Event::Upgraded { run, base, result });
+        });
+        true
+    }
+
+    /// What [`Runtime::upgrade_server`] came back with ([`Event::Upgraded`]). Always clears the
+    /// server's in-flight lock; drops UI state updates and toasts if the user is on another server.
+    pub fn took_upgrade(&mut self, run: u64, base: &str, result: UpgradeResult) -> Option<UpgradeResult> {
+        if self.upgrading.get(base).copied() != Some(run) { return None }
+        self.upgrading.remove(base);
+        if self.home.base != base { return None }
+        match &result {
+            UpgradeResult::Done(info) => { self.server = Some(info.clone()); self.remember_seen(); }
+            UpgradeResult::Uploaded(_) => self.refresh_account(true),
+            UpgradeResult::Failed(_) => {}
+        }
+        Some(result)
+    }
+}
+
+/// Polls `home`'s `/v1/status` until it reports `version` (or newer) or `timeout` elapses. Runs on
+/// a helper thread with a stop flag so a stalled status request cannot stretch past `timeout`.
+fn wait_for_version(home: Home, own: Arc<dyn Http + Send + Sync>, version: &'static str, timeout: Duration, wait: Duration) -> Option<api::ServerInfo> {
+    if timeout.is_zero() { return None }
+    let deadline = Instant::now() + timeout;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = channel();
+    let flag = stop.clone();
+    if std::thread::Builder::new().name("cloud-upgrade-poll".into()).spawn(move || {
+        let api = home.api(own, local::platform());
+        while !flag.load(Ordering::SeqCst) {
+            if let Ok(s) = api.status_until(&flag)
+                && let Some(info) = s.server
+                && (info.version == version || !fdl_core::remote::cloud::deploy::older(&info.version, version))
+            { let _ = tx.send(info); return }
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() || flag.load(Ordering::SeqCst) { return }
+            std::thread::sleep(wait.min(rem));
+        }
+    }).is_err() { return None }
+    let got = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
+    stop.store(true, Ordering::SeqCst);
+    got
 }
 
 /// Reads `home`'s session and this device off the main thread, then says so ([`Event::Boot`]).

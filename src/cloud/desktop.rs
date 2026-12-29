@@ -193,7 +193,15 @@ fn apply(e: Event, cx: &mut App) {
             }
         }
         Event::Flush(ack) => { flush_windows(true, cx); let _ = ack.send(()); }
-        Event::Server(info) => { rt.server = Some(info); rt.remember_seen() }
+        Event::Server { base, epoch, info } => rt.took_server(&base, epoch, info),
+        Event::Upgraded { run, base, result } => if let Some(result) = rt.took_upgrade(run, &base, result) {
+            let (tone, msg) = match result {
+                runtime::UpgradeResult::Done(info) => (crate::design::ToastTone::Success, crate::localized_format!("服务器已升级到 {}", "Server upgraded to {}", info.version)),
+                runtime::UpgradeResult::Uploaded(version) => (crate::design::ToastTone::Info, crate::localized_format!("新版本 {} 已上传，可能需要片刻才能生效。", "Version {} uploaded; it may take a moment to go live.", version)),
+                runtime::UpgradeResult::Failed(m) => (crate::design::ToastTone::Error, crate::localized_format!("没能升级服务器：{}", "Couldn’t upgrade the server: {}", m)),
+            };
+            super::ask(super::Ask::Toast(crate::design::Toast::new(tone, msg)), cx);
+        }
         // The country found once the token page was left (or the deploy begun) changes nothing.
         Event::Setup(Some(Setup::Token { china, .. })) => if let Some(Setup::Token { china: c, .. }) = &mut rt.setup { *c = china },
         Event::Setup(s) => rt.setup = s,
@@ -299,7 +307,7 @@ pub fn rebuild(cx: &mut App) {
     let devices = if signed_in { rt.sessions.clone() } else { vec![] };
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
-    let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone(), cloudflare: rt.cloudflare, upgrading: false });
+    let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone(), cloudflare: rt.cloudflare, upgrading: rt.upgrading() });
     let space = if signed_in { rt.space.clone() } else { None };
     let pending = conflicts.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.clone())).collect();
     let e2ee = if signed_in { rt.e2ee.status() } else { Default::default() };
@@ -1205,22 +1213,13 @@ pub fn rotate_key(cx: &mut App) {
 pub fn upgrade_server(cx: &mut App) {
     use fdl_core::remote::cloud::deploy;
     let Some(rt) = the(cx) else { return };
+    if rt.upgrading() { return }
     let home = rt.home.clone();
-    let Some(token) = home.cloudflare_token() else { return toast(cx, crate::design::ToastTone::Error, crate::l10n::tr("这台电脑没有保存 Cloudflare 令牌。在部署它的电脑上升级，或者用命令行 quiet sync upgrade-server。", "This computer has no Cloudflare token saved. Upgrade from the computer that deployed it, or with quiet sync upgrade-server.").into()) };
-    let Some(name) = deploy::worker_name(&home.base).or_else(|| home.load().worker.clone()) else { return };
-    let (http, own, tx) = (rt.http_to(deploy::API), rt.http.clone(), rt.events.clone());
-    runtime::background("cloud-upgrade", move || {
-        match deploy::upgrade(&*http, &token, None, &name, env!("CARGO_PKG_VERSION")) {
-            Ok(()) => {
-                // The new version answers within a few seconds.
-                for _ in 0..20 {
-                    if let Ok(s) = home.api(own.clone(), local::platform()).status() && let Some(info) = s.server && info.version == env!("CARGO_PKG_VERSION") { let _ = tx.send(Event::Server(info)); return }
-                    std::thread::sleep(std::time::Duration::from_secs(1));
-                }
-            }
-            Err(e) => { let _ = tx.send(Event::Failed(e.to_string())); }
-        }
-    });
+    let err = |m: &str, cx: &mut App| { super::ask(super::Ask::Toast(crate::design::Toast::new(crate::design::ToastTone::Error, m.to_string())), cx); };
+    let Some(token) = home.cloudflare_token() else { return err(crate::l10n::tr("这台电脑没有保存 Cloudflare 令牌。在部署它的电脑上升级，或者用命令行 quiet sync upgrade-server。", "This computer has no Cloudflare token saved. Upgrade from the computer that deployed it, or with quiet sync upgrade-server."), cx) };
+    let Some(name) = deploy::worker_name(&home.base).or_else(|| home.load().worker.clone()) else { return err(crate::l10n::tr("没找到这台服务器对应的 Worker 名称。请用命令行 quiet sync upgrade-server --name <Worker 名称> 升级。", "Couldn’t find this server’s Worker name. Upgrade with quiet sync upgrade-server --name <worker>."), cx) };
+    let cf = rt.http_to(deploy::API);
+    if rt.upgrade_server(token, name, env!("CARGO_PKG_VERSION"), cf, std::time::Duration::from_secs(20), std::time::Duration::from_secs(1)) { changed(cx) }
 }
 
 /// Goes back to Quiet's service (None) or to a server of one's own connected before; each keeps its folders.
