@@ -848,7 +848,7 @@ pub fn status(home: &Home) -> CloudStatus {
         FolderSync { key: e.key.clone(), name: name_of(&e.path), library: link.map(|l| l.library.clone()), state, conflicts: home.conflicts(&e.key) }
     }).collect();
     let elsewhere = libs.into_iter().filter(|l| !c.folders.iter().any(|x| x.library == l.id)).collect();
-    let server = home.self_hosted().then(|| OwnServer { base: home.base.clone(), info: api.status().ok().and_then(|s| s.server), cloudflare: false });
+    let server = home.self_hosted().then(|| OwnServer { base: home.base.clone(), info: api.status().ok().and_then(|s| s.server), cloudflare: false, upgrading: false });
     CloudStatus { account, usage, folders, elsewhere, server, sync_off: local::switched_off(&home.data), ..Default::default() }
 }
 

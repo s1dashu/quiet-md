@@ -310,7 +310,7 @@ fn handle(msg: &JsValue) {
                 let mut p = p.borrow_mut();
                 // Said once, at start (connecting starts the page over).
                 if t == "ready" && let Some(v) = json::<serde_json::Value>(&get(msg, "server")) && let Some(base) = v.get("base").and_then(|b| b.as_str()) {
-                    p.server = Some(OwnServer { base: base.into(), info: None, cloudflare: false });
+                    p.server = Some(OwnServer { base: base.into(), info: None, cloudflare: false, upgrading: false });
                     p.token = v.get("token").and_then(|t| t.as_str()).filter(|t| !t.is_empty()).map(String::from);
                 }
                 if let Some(u) = json(&get(msg, "user")) { p.user = Some(u) }

@@ -529,7 +529,7 @@ fn status_and_records_round_trip() {
         export: Some(api::Export { id: "x".into(), status: "ready".into(), history: true, created: 1, ready: Some(2), expires: Some(3), bytes: 4, files: 5, url: None }),
         sign_ins: vec![api::SignInMethod { provider: "google".into(), email: "a@example.com".into() }, api::SignInMethod { provider: "apple".into(), email: "a@privaterelay.appleid.com".into() }],
         adding: None,
-        server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None, cloudflare: false }),
+        server: Some(OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None, cloudflare: false, upgrading: false }),
         setup: Some(Setup::Link { link: "https://quiet-sync.example.workers.dev/pair#qp_x".into(), app_link: "quietmd://open?view=sync".into(), expires: Some(9), key: false }),
         known: vec!["https://sync.example.com".into()],
         sync_off: true,
@@ -541,6 +541,9 @@ fn status_and_records_round_trip() {
     // off, it isn't written at all (quiet sync status --json as before)
     assert!(!serde_json::to_string(&CloudStatus::default()).unwrap().contains("e2ee"));
     assert!(!j.contains("adding"), "{j}");
+    assert!(!j.contains("upgrading"), "{j}");
+    let up = OwnServer { base: "https://quiet-sync.example.workers.dev".into(), info: None, cloudflare: true, upgrading: true };
+    assert_eq!(serde_json::from_str::<OwnServer>(&serde_json::to_string(&up).unwrap()).unwrap(), up);
     // A way to sign in added, as the service asks for it.
     assert_eq!(serde_json::to_value(api::LinkSignIn::Apple { identity_token: "t".into(), authorization_code: String::new(), nonce: "n".into(), name: None }).unwrap(), serde_json::json!({ "provider": "apple", "identity_token": "t", "nonce": "n" }));
     assert_eq!(serde_json::to_value(api::LinkSignIn::Google { id_token: "g".into(), code: None }).unwrap(), serde_json::json!({ "provider": "google", "id_token": "g" }));

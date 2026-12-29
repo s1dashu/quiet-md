@@ -767,15 +767,18 @@ pub struct Api { pub http: Arc<dyn Http + Send + Sync>, pub base: String, pub to
 
 
 impl Api {
-    fn call<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> Result<T> {
+    fn call_with<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<serde_json::Value>, stop: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Result<T> {
         let mut headers = vec![(api::H_PROTOCOL.into(), api::PROTOCOL.to_string()), (api::H_APP.into(), self.app.clone())];
         if let Some(t) = &self.token && !t.is_empty() { headers.push(("Authorization".into(), format!("Bearer {t}"))) }
         if body.is_some() { headers.push(("Content-Type".into(), "application/json".into())) }
-        let r = self.http.send(Request { method: method.into(), url: format!("{}{path}", self.base), headers, body: body.map(|b| b.to_string().into_bytes()) })?;
+        let req = Request { method: method.into(), url: format!("{}{path}", self.base), headers, body: body.map(|b| b.to_string().into_bytes()) };
+        let r = match stop { Some(s) => self.http.send_until(req, &|_| {}, s)?, None => self.http.send(req)? };
         if !(200..300).contains(&r.status) { return Err(api::error_from(r.status, &r.body, now() / 1000)) }
         let body = if r.body.is_empty() { b"null".to_vec() } else { r.body };
         serde_json::from_slice(&body).map_err(|e| Error::Other(format!("{path}: {e}")))
     }
+
+    fn call<T: serde::de::DeserializeOwned>(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> Result<T> { self.call_with(method, path, body, None) }
 
     /// Google's id token (or a test one: `test:<secret>:<email>` on staging, `fake:<email>` with [`super::FakeCloud`]) for a session.
     pub fn sign_in(&self, id_token: &str, device: &Device, platform: &str) -> Result<SignedIn> {
@@ -802,6 +805,8 @@ impl Api {
     /// A new server key; the old one stops working (self-hosted).
     pub fn rotate_key(&self) -> Result<api::NewKey> { self.call("POST", "/v1/selfhost/key", None) }
     pub fn status(&self) -> Result<api::Status> { self.call("GET", "/v1/status", None) }
+    /// [`Self::status`], cancelled when `stop` is set.
+    pub fn status_until(&self, stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<api::Status> { self.call_with("GET", "/v1/status", None, Some(stop)) }
     /// Sends a sign-in code to `email` (`fake:` addresses with [`super::FakeCloud`] get `123456`).
     pub fn email_start(&self, email: &str) -> Result<api::EmailSent> {
         self.call("POST", "/v1/auth/email/start", Some(serde_json::to_value(api::EmailStart { email: email.into() }).expect("encodes")))

@@ -299,7 +299,7 @@ pub fn rebuild(cx: &mut App) {
     let devices = if signed_in { rt.sessions.clone() } else { vec![] };
     let (deleted, export) = if signed_in { (rt.deleted.clone(), rt.export.clone()) } else { (vec![], None) };
     let (sign_ins, adding) = if signed_in { (rt.sign_ins.clone(), rt.adding.as_ref().map(|(p, _)| p.clone())) } else { (vec![], None) };
-    let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone(), cloudflare: rt.cloudflare });
+    let server = rt.home.self_hosted().then(|| OwnServer { base: rt.home.base.clone(), info: rt.server.clone(), cloudflare: rt.cloudflare, upgrading: false });
     let space = if signed_in { rt.space.clone() } else { None };
     let pending = conflicts.iter().filter(|(_, l)| !l.is_empty()).map(|(k, l)| (k.clone(), l.clone())).collect();
     let e2ee = if signed_in { rt.e2ee.status() } else { Default::default() };

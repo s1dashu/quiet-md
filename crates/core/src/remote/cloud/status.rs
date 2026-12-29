@@ -138,6 +138,9 @@ pub struct OwnServer {
     /// This device kept the Cloudflare token the server was deployed with (desktop): 找回 needs no new one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cloudflare: bool,
+    /// Bringing the server to this version of Quiet is under way (desktop).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upgrading: bool,
 }
 
 /// A step of connecting to or setting up a server of one's own that the Sync page shows.
