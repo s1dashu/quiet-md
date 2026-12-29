@@ -274,7 +274,7 @@ impl Workspace {
     /// alone was undone 2026-12-12, most people expect the name to unfold it); its chevron only
     /// folds and unfolds it, and ⌥ on the chevron does the same to every folder inside. Enter and Space click the row's name; ← and → fold (`tree_keys`).
     pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (batch_press, icon, alt, tab) = self.sidebar.update(cx, |s, _| s.take_press());
+        let (batch_press, icon, alt, tab, double) = self.sidebar.update(cx, |s, _| s.take_press());
         if batch_press && self.batch.read(cx).on() {
             // the ⌘ of a press that checked or unchecked the row waits for the next click, as it always has
             self.sidebar.update(cx, |s, _| s.drag.tab_press = tab);
@@ -283,6 +283,7 @@ impl Workspace {
         let (icon, alt) = if batch_press { (false, false) } else { (icon, alt) };
         let on_icon = icon && self.sidebar.read(cx).drag.has_children(id);
         if tab && !on_icon { self.open_in(id, crate::shell::OpenIn::Behind, window, cx); return }
+        let how = if double { crate::shell::OpenIn::Pin } else { crate::shell::OpenIn::Here };
         if self.notes.width > 0. && !on_icon && self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some() && !e.meta.wall && !e.meta.is_gallery()) {
             self.browse_folder(id, window, cx);
             return;
@@ -292,13 +293,13 @@ impl Workspace {
             if on_icon {
                 self.sidebar.update(cx, |s, _| if !s.expanded.remove(id) { s.expanded.insert(id.to_string()); });
                 cx.notify();
-            } else { self.open(&note, window, cx); }
+            } else { self.open_in(&note, how, window, cx); }
             return;
         }
         if self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some()) {
             let shown = self.view == crate::shell::View::Folder && self.folder_current.as_deref() == Some(id);
             let (open_page, fold) = folder_click(on_icon, shown, self.sidebar.read(cx).expanded.contains(id), crate::prefs::prefs().folder_name_unfolds);
-            if open_page && !self.open_in(id, crate::shell::OpenIn::Here, window, cx) { return; }
+            if open_page && !self.open_in(id, how, window, cx) { return; }
             let Some(opening) = fold else { cx.notify(); return };
             let folders: Vec<String> = if on_icon && alt {
                 crate::tree::Tree::new(&self.entries).subtree(id).into_iter()
@@ -310,7 +311,7 @@ impl Workspace {
                 s.drag.kick(id, 3.5);
             });
             cx.notify();
-        } else { self.open(id, window, cx); }
+        } else { self.open_in(id, how, window, cx); }
     }
 
     pub(crate) fn track_sidebar_press(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {

@@ -23,7 +23,7 @@ impl Workspace {
     fn create_ask(&mut self, _: &Entity<CreateMenu>, ask: &CreateAsk, window: &mut Window, cx: &mut Context<Self>) {
         match ask {
             CreateAsk::Make(make, parent) => self.make(*make, parent.clone(), window, cx),
-            CreateAsk::NewTab => { self.new_tab(None, true, window, cx); }
+            CreateAsk::NewTab => { self.new_tab(None, true, false, window, cx); }
             CreateAsk::Import(i, parent) => self.run_import(crate::transfer::import_list()[*i].4, parent.clone(), window, cx),
             CreateAsk::Picked => self.row_menu = None,
         }
@@ -41,8 +41,43 @@ impl Workspace {
 
     /// 新建文档/Markdown under `parent` (None = top level), opened and focused.
     /// `markdown` picks the on-disk format; the choice is remembered for ⌘N.
+    /// #906: a new page is untitled in memory until the user saves it.
     pub(crate) fn create_doc(&mut self, markdown: bool, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.create_titled(markdown, parent, String::new(), window, cx);
+        self.create_untitled(markdown, parent, String::new(), window, cx);
+    }
+
+    /// Make a new document in a tab of its own, with no UUID, library index entry or file on disk
+    /// until the first save (VS Code's untitled file, #906).
+    pub(crate) fn create_untitled(&mut self, markdown: bool, parent: Option<String>, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.shut_create_menu(cx);
+        if !self.quick_note && self.still_loading(cx) { return }
+        if crate::lock_ui::refuse_folder(&self.store, parent.as_deref(), self.window, cx) { return cx.notify() }
+        let (m, p, t) = (markdown, parent.clone(), title.clone());
+        if !self.save_before(cx, move |w, window, cx| w.create_untitled(m, p.clone(), t.clone(), window, cx)) { return }
+        // Its own normal tab: a plain click on a sidebar row must not replace unsaved writing.
+        self.new_tab(None, true, false, window, cx);
+        let id = crate::tabs::untitled_id();
+        let doc = fdl_core::model::Document { title: fdl_core::model::RichText::plain(title), ..Default::default() };
+        let editor = cx.new(|cx| {
+            let mut e = crate::editor::view::Editor::new(doc, crate::time::now(), None, window, cx);
+            e.markdown = markdown;
+            e.core.markdown = markdown;
+            e.doc_id = id.clone();
+            e
+        });
+        self.watch_editor(&editor, window, cx);
+        if !self.search_open && !cfg!(mobile) { let f = editor.read(cx).focus.clone(); window.focus(&f, cx); }
+        self.editor = Some(editor);
+        self.current = Some(id.clone());
+        self.untitled = Some(crate::tabs::Untitled { id, parent, markdown });
+        self.view = crate::shell::View::Doc;
+        self.status = crate::shell::SaveStatus::Idle;
+        self.unsaved = false;
+        self.dirty_since = None;
+        self.save_task = None;
+        self.row_menu = None; self.doc_menu = false; self.doc_sub = None; self.mode_menu = false;
+        self.set_pref(|p| p.last_new = if markdown { "markdown" } else { "doc" }.into(), cx);
+        cx.notify();
     }
 
     /// `create_doc` with `title` already written in (a 快速笔记's 名称格式).

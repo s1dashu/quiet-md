@@ -119,6 +119,9 @@ pub enum OpenIn {
     /// (Obsidian's way).
     #[default]
     Here,
+    /// 双击侧栏笔记: bring the preview tab forward as a normal tab, or open a normal tab.
+    /// Later plain clicks do not replace it.
+    Pin,
     /// 在新标签页中打开: a new tab, brought forward.
     Tab,
     /// ⌘-click (Ctrl-click on Windows and Linux) or a middle click: a new tab left behind, as a

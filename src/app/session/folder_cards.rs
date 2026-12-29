@@ -31,8 +31,13 @@ impl Workspace {
             CardAct::Previews => self.pump_thumbs(cx),
             CardAct::Arm(id, at) => self.arm_card_drag(&id, at, cx),
             CardAct::Lifted => { self.row_menu = None; cx.notify(); }
-            CardAct::Click { id, modifiers, folder: true } => if batch { self.card_click(&id, window, cx) } else { self.open_in(&id, crate::shell::OpenIn::click(&modifiers, cx), window, cx); },
-            CardAct::Click { id, modifiers, folder: false } => if modifiers.secondary(cx) && !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { self.card_click(&id, window, cx) },
+            CardAct::Click { id, modifiers, folder: true, double } => if batch { self.card_click(&id, window, cx) } else {
+                let how = if double { crate::shell::OpenIn::Pin } else { crate::shell::OpenIn::click(&modifiers, cx) };
+                self.open_in(&id, how, window, cx);
+            },
+            CardAct::Click { id, modifiers, folder: false, double } => if modifiers.secondary(cx) && !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); }
+                else if double && !batch { self.open_in(&id, crate::shell::OpenIn::Pin, window, cx); }
+                else { self.card_click(&id, window, cx) },
             CardAct::Behind(id) => if !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); },
             CardAct::Menu(id, at) => {
                 self.row_menu = Some(self.row_menu_at(id, at, false, window));

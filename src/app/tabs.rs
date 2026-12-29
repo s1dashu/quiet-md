@@ -26,6 +26,8 @@ impl Workspace {
         self.folder_page.update(cx, |p, _| s(p, &mut t.folder_page));
         s(&mut self.page_nav, &mut t.page_nav);
         s(&mut self.settings_from, &mut t.settings_from);
+        s(&mut self.settings_from_tab, &mut t.settings_from_tab);
+        s(&mut self.untitled, &mut t.untitled);
     }
 
     fn swap_anchors(&mut self, pi: usize) {
@@ -51,10 +53,15 @@ impl Workspace {
     #[cfg(feature = "devtools")]
     pub(crate) fn tabbar_probe(&self) -> String {
         let front = self.tabs.front();
-        let title = |t: Option<String>| t.and_then(|id| self.entries.iter().find(|e| e.id == id).map(|e| e.title.trim().to_string())).unwrap_or_else(|| "-".into());
+        let title = |t: Option<String>| t.and_then(|id| {
+            if id == SETTINGS { return Some(crate::l10n::tr("设置", "Settings").to_string()) }
+            if id == TRASH { return Some(crate::l10n::tr("回收站", "Trash").to_string()) }
+            if self.untitled.as_ref().is_some_and(|u| u.id == id) { return Some(crate::l10n::display_title("")) }
+            self.entries.iter().find(|e| e.id == id).map(|e| e.title.trim().to_string())
+        }).unwrap_or_else(|| "-".into());
         self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).map(|t| {
             let target = if t.id == front { self.target_now() } else { t.state.as_ref().and_then(|s| s.target()) };
-            format!("{}{}{}", if t.pinned { "^" } else { "" }, if t.id == front { "*" } else { "" }, title(target))
+            format!("{}{}{}{}", if t.pinned { "^" } else { "" }, if t.id == front { "*" } else { "" }, if t.preview { "~" } else { "" }, title(target))
         }).collect::<Vec<_>>().join(" ")
     }
 
@@ -62,7 +69,7 @@ impl Workspace {
     pub(crate) fn tabs_on(&self) -> bool { !self.tabs.compact.get() }
 
     /// The one way a page asked for is shown (`OpenIn`): every link, row, card, result and menu
-    /// item that opens a page comes here, so a pinned tab is never replaced. True when that page
+    /// item that opens a page comes here, so a locked tab is never replaced. True when that page
     /// is in front now (what follows, a heading or a block to reach, acts on it).
     pub(crate) fn open_in(&mut self, id: &str, how: OpenIn, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.route_open(id, how, false, window, cx)
@@ -77,16 +84,26 @@ impl Workspace {
     fn route_open(&mut self, id: &str, how: OpenIn, resuming: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let id = self.note_or(id);
         let now = self.target_now();
+        let pi = self.tabs.focused();
+        let active = self.tabs.panes[pi].active;
+        let preview = self.tabs.panes[pi].tabs[active].preview;
+        // A double click on the page the preview tab already shows locks it in place (VS Code's).
+        if how == OpenIn::Pin && preview && now.as_deref() == Some(id.as_str()) {
+            self.tabs.panes[pi].tabs[active].preview = false;
+            self.tabs_changed(cx);
+            return true;
+        }
         // History belongs to this tab, even when another tab shows its destination.
         let stay = resuming || (how == OpenIn::Here && self.nav.going.as_ref().is_some_and(|(_, to)| to == &id));
         let is = |id: &str, folder: bool| self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some() == folder);
-        // 总是在新标签页打开文档: a document comes up in one of its own and is not replaced by a folder;
-        // going from folder to folder stays in the one tab
-        let keeps = self.tabs.front_pinned() || (!stay && crate::prefs::prefs().new_tab
-            && (is(&id, false) || now.as_deref().is_some_and(|n| is(n, false))));
+        // A preview tab (or an empty one) is replaced by the next plain click; a normal or pinned
+        // tab keeps its page, and the next plain click opens a preview tab beside it. 总是在新标签页
+        // 打开文档 turns plain clicks into normal tabs of their own, with no preview.
+        let locked = !stay && !preview && (self.tabs.front_pinned() || crate::prefs::prefs().new_tab
+            || now.is_some() || self.tab_pending.is_some());
         // a page just deleted leaves its tab to what comes next
         let gone = now.as_deref().is_some_and(|n| ![crate::tabs::SETTINGS, crate::tabs::TRASH].contains(&n) && !is(n, true) && !is(n, false));
-        let to = landing(how, self.tabs_on(), keeps, !stay && !gone, now.as_deref(), self.tab_showing(&id), &id);
+        let to = landing(how, self.tabs_on(), locked, !stay && !gone, now.as_deref(), self.tab_showing(&id), &id);
         if resuming && to != Landing::Front {
             // Don't park this request on the pinned tab when we switch away.
             self.opening = None;
@@ -94,11 +111,28 @@ impl Workspace {
         }
         match to {
             Landing::Front => {
+                if how == OpenIn::Pin && !self.tabs.front_pinned() {
+                    self.tabs.panes[pi].tabs[active].preview = false;
+                    self.tabs_changed(cx);
+                } else if how == OpenIn::Here && !self.tabs.front_pinned() {
+                    self.tabs.panes[pi].tabs[active].preview = true;
+                    self.tabs_changed(cx);
+                }
                 crate::crash::crumb("open", match self.store.kind(&id) { crate::doc_kind::DocKind::Board => "board", crate::doc_kind::DocKind::Table => "table", crate::doc_kind::DocKind::Doc => "doc" });
                 self.try_open(&id, window, cx)
             }
-            Landing::Showing(t) => self.activate_tab(t, window, cx),
-            Landing::NewTab { front } => { self.new_tab(Some(id.clone()), front, window, cx); front && self.target_now().as_deref() == Some(id.as_str()) }
+            Landing::Showing(t) => {
+                if how == OpenIn::Pin && let Some((pi, ti)) = self.tabs.find(t) && !self.tabs.panes[pi].tabs[ti].pinned {
+                    self.tabs.panes[pi].tabs[ti].preview = false;
+                    self.tabs_changed(cx);
+                }
+                self.activate_tab(t, window, cx)
+            }
+            Landing::NewTab { front, preview } => {
+                let preview = preview && !crate::prefs::prefs().new_tab;
+                self.new_tab(Some(id.clone()), front, preview, window, cx);
+                front && self.target_now().as_deref() == Some(id.as_str())
+            }
             Landing::Side => { self.open_to_side(&id, window, cx); false }
             Landing::Window => { self.open_in_new_window(id, window, cx); false }
         }
@@ -121,12 +155,12 @@ impl Workspace {
 
     /// A new tab after the one in front (after the pinned ones), showing `target` (the default
     /// page when none) once it comes forward.
-    pub(crate) fn new_tab(&mut self, target: Option<String>, front: bool, window: &mut Window, cx: &mut Context<Self>) -> u64 {
+    pub(crate) fn new_tab(&mut self, target: Option<String>, front: bool, preview: bool, window: &mut Window, cx: &mut Context<Self>) -> u64 {
         let id = self.tabs.id();
         let pi = self.tabs.focused();
         let at = (self.tabs.panes[pi].active + 1).max(self.tabs.panes[pi].pinned());
         let st = TabState::new(target, cx);
-        self.tabs.panes[pi].tabs.insert(at, Tab { id, pinned: false, state: Some(Box::new(st)) });
+        self.tabs.panes[pi].tabs.insert(at, Tab { id, pinned: false, preview, state: Some(Box::new(st)) });
         if front { self.activate_tab(id, window, cx); }
         self.tabs_changed(cx);
         id
@@ -176,7 +210,7 @@ impl Workspace {
         // a folder page's view and order are the window's preferences, changed meanwhile maybe in another tab
         self.load_page_view(cx);
         // its page went away while it waited behind
-        if self.view == View::Doc && self.current.as_ref().is_some_and(|c| !self.entries.iter().any(|e| &e.id == c)) {
+        if self.view == View::Doc && self.current.as_ref().is_some_and(|c| !self.entries.iter().any(|e| &e.id == c)) && !self.is_untitled() {
             self.current = None; self.editor = None; self.editor_sub = None; self.view = View::Default;
         }
         if let Some(t) = self.tab_pending.take() { self.open_target(&t, window, cx); }
@@ -212,7 +246,7 @@ impl Workspace {
         if self.tabs.front_pinned() {
             let pi = self.tabs.focused();
             let next = self.tabs.panes[pi].tabs.iter().find(|t| !t.pinned).map(|t| t.id);
-            match next { Some(t) => { self.activate_tab(t, window, cx); } None => { self.new_tab(None, true, window, cx); } }
+            match next { Some(t) => { self.activate_tab(t, window, cx); } None => { self.new_tab(None, true, false, window, cx); } }
             return;
         }
         let tab = self.tabs.front();
@@ -276,7 +310,7 @@ impl Workspace {
         let pane = &mut self.tabs.panes[pi];
         let pinned = pane.pinned();
         let at = if c.pinned { c.index.min(pinned) } else { c.index.clamp(pinned, pane.tabs.len()) };
-        pane.tabs.insert(at, Tab { id, pinned: c.pinned, state: Some(Box::new(TabState::new(c.target, cx))) });
+        pane.tabs.insert(at, Tab { id, pinned: c.pinned, preview: false, state: Some(Box::new(TabState::new(c.target, cx))) });
         if pane.active >= at { pane.active += 1; }
         self.activate_tab(id, window, cx);
     }
@@ -306,6 +340,7 @@ impl Workspace {
         let active = pane.tabs[pane.active].id;
         let mut t = pane.tabs.remove(ti);
         t.pinned = !t.pinned;
+        if t.pinned { t.preview = false; }
         let at = pane.pinned();
         pane.tabs.insert(at, t);
         pane.active = pane.tabs.iter().position(|t| t.id == active).unwrap_or(0);
@@ -370,7 +405,7 @@ impl Workspace {
             Some(t) => {
                 // an empty pane holds its place until the tab is moved in
                 let id = self.tabs.id();
-                self.tabs.panes.push(Pane { id: new, tabs: vec![Tab { id, pinned: false, state: Some(Box::new(TabState::new(None, cx))) }], active: 0, anchors: Anchors::default() });
+                self.tabs.panes.push(Pane { id: new, tabs: vec![Tab { id, pinned: false, preview: false, state: Some(Box::new(TabState::new(None, cx))) }], active: 0, anchors: Anchors::default() });
                 self.move_tab(t, new, None, window, cx);
                 if let Some(pi) = self.tabs.pane_ix(new) { self.tabs.panes[pi].tabs.retain(|t| t.id != id); self.tabs.panes[pi].active = 0; }
                 self.activate_tab(t, window, cx);
@@ -378,7 +413,7 @@ impl Workspace {
             None => {
                 let target = self.target_now();
                 let id = self.tabs.id();
-                self.tabs.panes.push(Pane { id: new, tabs: vec![Tab { id, pinned: false, state: Some(Box::new(TabState::new(target, cx))) }], active: 0, anchors: Anchors::default() });
+                self.tabs.panes.push(Pane { id: new, tabs: vec![Tab { id, pinned: false, preview: false, state: Some(Box::new(TabState::new(target, cx))) }], active: 0, anchors: Anchors::default() });
                 self.activate_tab(id, window, cx);
             }
         }
@@ -388,7 +423,7 @@ impl Workspace {
 
     /// 在右侧打开: `id` in a pane to the right of the one in front.
     fn open_to_side(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = self.new_tab(Some(id.to_string()), false, window, cx);
+        let tab = self.new_tab(Some(id.to_string()), false, false, window, cx);
         let pane = self.tabs.focus;
         self.split_pane(pane, Zone::Right, Some(tab), window, cx);
     }
@@ -424,6 +459,7 @@ impl Workspace {
     }
 
     fn saved_target_now(&self) -> Option<String> {
+        if self.is_untitled() { return None }
         if self.view == View::Doc && let Some(id) = self.opening.as_ref().or(self.downloading.as_ref()) { return Some(id.clone()) }
         saved_target_of(self.view, self.settings_from, &self.current, &self.folder_current).or_else(|| non_settings(self.tab_pending.clone()))
     }
@@ -467,7 +503,7 @@ impl Workspace {
                 if tabs.is_empty() { return None }
                 let base = panes.iter().flat_map(|p| p.tabs.iter().map(|t| t.id).chain([p.id])).max().unwrap_or(10) + 1;
                 let id = base;
-                let tabs = tabs.into_iter().enumerate().map(|(i, t)| Tab { id: base + 1 + i as u64, pinned: t.pinned, state: Some(Box::new(TabState::new(t.target, cx))) }).collect();
+                let tabs = tabs.into_iter().enumerate().map(|(i, t)| Tab { id: base + 1 + i as u64, pinned: t.pinned, preview: false, state: Some(Box::new(TabState::new(t.target, cx))) }).collect();
                 if f { *focus = Some(id) }
                 panes.push(Pane { id, tabs, active, anchors: Anchors::default() });
                 Some(Node::Leaf(id))
@@ -513,6 +549,9 @@ impl Workspace {
         use crate::l10n::tr;
         let entry = |id: &str| self.entries.iter().find(|e| e.id == id);
         let page = |id: &str| -> (SharedString, Glyph) {
+            if self.untitled.as_ref().is_some_and(|u| u.id == id) {
+                return (crate::l10n::display_title("").into(), Glyph::Icon("doc"));
+            }
             match entry(id) {
                 Some(e) if e.meta.folder.is_some() || crate::shared_store::top_of_row(id).is_some() => (crate::l10n::display_title(&e.title).into(), Glyph::Icon(crate::search::folder_glyph(&e.meta))),
                 Some(e) => {
@@ -605,7 +644,7 @@ impl Workspace {
                     .when(active && !focused, |d| d.opacity(0.85))
                     .child(glyph.el())
                     .when(titled, |d| d
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title.clone()))))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(t.preview, |d| d.italic()).child(ui_text(title.clone()))))
                     .when(!titled, |d| d.justify_between())
                     // a pinned tab's close button is a pin, always shown, that unpins it
                     .when(pinned, |d| d
@@ -714,7 +753,7 @@ impl Workspace {
                     .tip(crate::l10n::tr("新建标签页", "New Tab"), Some(crate::shortcuts::hint("tabs::NewTab", "⌘ + T")))
                     .on_click(cx.listener(move |w, _, window, cx| {
                         if w.tabs.focus != pane { let p = &w.tabs.panes[w.tabs.pane_ix(pane).unwrap_or(0)]; let t = p.tabs[p.active].id; if !w.activate_tab(t, window, cx) { return } }
-                        w.new_tab(None, true, window, cx);
+                        w.new_tab(None, true, false, window, cx);
                     }))))
             .when(cx.has_active_drag() && DRAGGING.with(|g| g.get().is_some()), |d| {
                 let view = cx.entity().downgrade();
@@ -799,7 +838,7 @@ impl Workspace {
         if self.tabs.pane_ix(pane).is_none() { return }
         let fp = self.tabs.panes[self.tabs.pane_ix(pane).unwrap_or(0)].clone_front();
         if self.tabs.focus != pane && !self.activate_tab(fp, window, cx) { return }
-        let tab = self.new_tab(Some(target), zone == Zone::Center, window, cx);
+        let tab = self.new_tab(Some(target), zone == Zone::Center, false, window, cx);
         if zone != Zone::Center { self.split_pane(pane, zone, Some(tab), window, cx); }
         window.activate_window();
     }
@@ -865,7 +904,7 @@ impl Workspace {
         for id in ids {
             match (d.at, placed) {
                 (DocAt::Zone(z), None) if z != Zone::Center => {
-                    let t = self.new_tab(Some(id), false, window, cx);
+                    let t = self.new_tab(Some(id), false, false, window, cx);
                     self.split_pane(d.pane, z, Some(t), window, cx);
                     placed = Some(t);
                 }
@@ -873,13 +912,13 @@ impl Workspace {
                 // goes right after the one in front)
                 // one a tab already shows: that tab, moved there
                 (DocAt::Strip(before), None) => {
-                    let t = match self.tab_showing(&id) { Some(t) => { self.activate_tab(t, window, cx); t } None => self.new_tab(Some(id), true, window, cx) };
+                    let t = match self.tab_showing(&id) { Some(t) => { self.activate_tab(t, window, cx); t } None => self.new_tab(Some(id), true, false, window, cx) };
                     self.move_tab(t, d.pane, before, window, cx);
                     placed = Some(t);
                 }
                 _ => match self.tab_showing(&id) {
                     Some(t) => { self.activate_tab(t, window, cx); placed = Some(t); }
-                    None => placed = Some(self.new_tab(Some(id), true, window, cx)),
+                    None => placed = Some(self.new_tab(Some(id), true, false, window, cx)),
                 },
             }
         }

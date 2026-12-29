@@ -55,7 +55,7 @@ impl Workspace {
         if self.folder_page.read(cx).sort_sheet.is_some() { return self.close_list_menus(window, cx) }
         if self.layer_open(window) { return true }
         if self.sidebar_open { self.slide_drawer(false, window, cx); return true }
-        if matches!(self.view, View::Settings | View::Trash) { self.close_settings(cx); return true }
+        if matches!(self.view, View::Settings | View::Trash) { self.close_settings(window, cx); return true }
         if self.back_target().is_some() { self.go_back(window, cx); return true }
         false
     }

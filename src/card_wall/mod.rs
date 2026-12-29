@@ -492,7 +492,7 @@ impl CardWall {
         let page = is_card(e);
         if !page || modifiers.platform || modifiers.control || env.batch.read(cx).on() {
             let (id, folder) = (id.to_string(), e.meta.folder.is_some());
-            return window.defer(cx, move |window, cx| (env.to)(CardAct::Click { id, modifiers, folder }, window, cx));
+            return window.defer(cx, move |window, cx| (env.to)(CardAct::Click { id, modifiers, folder, double: false }, window, cx));
         }
         self.open_at(id, at, window, cx);
     }

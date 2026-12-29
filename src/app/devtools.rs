@@ -70,7 +70,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
             // middle, looked up in a fresh frame. Not there: stop rather than click into nothing.
             let resolved;
             let (cmd, rest) = match cmd {
-                "row" | "rrow" | "hoverrow" | "anchor" => {
+                "row" | "drow" | "rrow" | "hoverrow" | "anchor" => {
                     let name = rest.trim();
                     let at = handle.update(cx, |root, window, cx| {
                         // This frame's rows only: a sidebar row or menu not drawn since stays out.
@@ -86,7 +86,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         Ok((x, y)) => {
                             eprintln!("devtools: {cmd} {name:?} at {x} {y}");
                             resolved = format!("{x} {y}");
-                            (match cmd { "rrow" => "rclick", "hoverrow" => "move", _ => "click" }, resolved.as_str())
+                            (match cmd { "rrow" => "rclick", "drow" => "dclick", "hoverrow" => "move", _ => "click" }, resolved.as_str())
                         }
                         Err(e) => {
                             eprintln!("devtools: {cmd}: {e}");
@@ -94,7 +94,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                         }
                     }
                 }
-                "clicktext" | "rclicktext" | "mclicktext" => {
+                "clicktext" | "dclicktext" | "rclicktext" | "mclicktext" => {
                     let needle = rest.trim().to_string();
                     let at = handle.update(cx, |root, window, cx| {
                         window.refresh();
@@ -107,7 +107,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                             let (x, y) = (f32::from(b.center().x).round(), f32::from(b.center().y).round());
                             eprintln!("devtools: {cmd} {needle:?} at {x} {y}");
                             resolved = format!("{x} {y}");
-                            (match cmd { "rclicktext" => "rclick", "mclicktext" => "mclick", _ => "click" }, resolved.as_str())
+                            (match cmd { "rclicktext" => "rclick", "mclicktext" => "mclick", "dclicktext" => "dclick", _ => "click" }, resolved.as_str())
                         }
                         None => { eprintln!("devtools: {cmd}: no {needle:?} in the open page"); std::process::exit(3); }
                     }
@@ -747,7 +747,7 @@ pub fn start(window: &mut Window, cx: &mut App) {
                 continue;
             }
             if cmd == "mods" {
-                let flag = |w: &str| match w { "shift" => 1u64 << 17, "ctrl" => 1 << 18, "alt" => 1 << 19, "cmd" => 1 << 20, _ => 0 };
+                let flag = |w: &str| match w { "shift" => 1u64 << 17, "ctrl" => 1 << 18, "alt" => 1 << 19, "cmd" => if crate::shortcuts::mac() { 1 << 20 } else { 1 << 18 }, _ => 0 };
                 MODS.store(rest.split_whitespace().map(flag).fold(0, |a, b| a | b), std::sync::atomic::Ordering::Relaxed);
                 continue;
             }
@@ -905,19 +905,21 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
         }
         // dispatched as GPUI events where there is no native pointer to drive (a phone: a tap)
         #[cfg(any(windows, target_os = "ios", target_os = "android"))]
-        "click" | "down" | "up" => {
+        "click" | "dclick" | "down" | "up" => {
             let n = nums(rest);
             if n.len() >= 2 {
                 let position = point(px(n[0]), px(n[1]));
                 let modifiers = held();
                 let button = MouseButton::Left;
-                if cmd != "up" {
-                    *DRAG_AT.lock().unwrap() = (n[0], n[1]);
-                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
-                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }), cx);
-                }
-                if cmd != "down" {
-                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+                for clicks in if cmd == "dclick" { vec![1, 2] } else { vec![1] } {
+                    if cmd != "up" {
+                        *DRAG_AT.lock().unwrap() = (n[0], n[1]);
+                        window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+                        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: clicks, first_mouse: false }), cx);
+                    }
+                    if cmd != "down" {
+                        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: clicks }), cx);
+                    }
                 }
             }
         }
@@ -975,7 +977,9 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
         }
         "key" => {
             for k in rest.split_whitespace() {
-                match crate::shortcuts::parse_key(k) {
+                // `cmd-` in scripts means the platform's secondary modifier, as in key bindings.
+                let k = k.strip_prefix("cmd-").map(|t| format!("secondary-{t}")).unwrap_or_else(|| k.to_string());
+                match crate::shortcuts::parse_key(&k) {
                     Ok(ks) => {
                         let handled = window.dispatch_keystroke(ks.clone(), cx);
                         // and let it go, as a keyboard does: a focused button clicks on the key's release (GPUI's)

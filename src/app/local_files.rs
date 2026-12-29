@@ -138,13 +138,13 @@ impl Workspace {
                 };
                 self.open_in(&id, how, window, cx);
             }
-            Ok(Target::Trash) => self.show_view(crate::shell::View::Trash, cx),
+            Ok(Target::Trash) => self.open_trash(window, cx),
             // A connection link (a QR code scanned): Settings › Sync asks before connecting.
             Ok(Target::Sync { connect }) => {
                 if let Some(link) = connect { crate::cloud::Cloud::offer(&link, cx) }
                 // A phone signed out asks on its sign-in screen; signed in (or on a computer), on 设置 › 同步.
                 let signed_in = matches!(crate::cloud::Cloud::status(cx).account, fdl_core::remote::cloud::status::AccountState::SignedIn { .. });
-                if !crate::cloud::sync_first() || signed_in { self.open_settings(crate::settings::Page::Sync, cx) }
+                if !crate::cloud::sync_first() || signed_in { self.open_settings(Some(crate::settings::Page::Sync), window, cx) }
             }
             // The system brought the app forward to hand it over: that was all.
             Ok(Target::App) => {}

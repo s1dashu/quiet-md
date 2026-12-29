@@ -143,10 +143,10 @@ impl Sidebar {
         Some((d.id, index))
     }
 
-    /// The press that clicks a row: on a checked row in 批量操作, on a folder's icon (⌥ down), with ⌘.
-    pub(crate) fn take_press(&mut self) -> (bool, bool, bool, bool) {
+    /// The press that clicks a row: on a checked row in 批量操作, on a folder's icon (⌥ down), with ⌘, or double.
+    pub(crate) fn take_press(&mut self) -> (bool, bool, bool, bool, bool) {
         let d = &mut self.drag;
-        (std::mem::take(&mut d.batch_press), std::mem::take(&mut d.icon_press), std::mem::take(&mut d.icon_alt), std::mem::take(&mut d.tab_press))
+        (std::mem::take(&mut d.batch_press), std::mem::take(&mut d.icon_press), std::mem::take(&mut d.icon_alt), std::mem::take(&mut d.tab_press), std::mem::take(&mut d.double_press))
     }
 
     /// Where the row carried would land now: into the folder under it (opening once it has waited

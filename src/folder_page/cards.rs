@@ -39,8 +39,9 @@ pub(crate) enum CardAct {
     Arm(String, Point<Pixels>),
     /// A carried card just started moving: menus shut.
     Lifted,
-    /// Clicked with these modifiers; `folder`: a folder's card, which opens as a link does.
-    Click { id: String, modifiers: Modifiers, folder: bool },
+    /// Clicked with these modifiers; `folder`: a folder's card, which opens as a link does;
+    /// `double`: the second press of a double click, which locks a normal tab (#906).
+    Click { id: String, modifiers: Modifiers, folder: bool, double: bool },
     /// A middle click: opened behind.
     Behind(String),
     /// A right click at a point: its menu there.
@@ -94,7 +95,7 @@ impl CardEnv {
     /// A click on a card or a row: what it asks.
     fn click(&self, id: &str, folder: bool) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let (to, id) = (self.to.clone(), id.to_string());
-        move |ev, window, cx| to(CardAct::Click { id: id.clone(), modifiers: ev.modifiers(), folder }, window, cx)
+        move |ev, window, cx| to(CardAct::Click { id: id.clone(), modifiers: ev.modifiers(), folder, double: ev.click_count() >= 2 }, window, cx)
     }
     /// A middle click: opened behind.
     fn behind(&self, id: &str) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {

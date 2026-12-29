@@ -147,7 +147,7 @@ impl Workspace {
                     }
                 })).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sidebar.read(cx).list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.sidebar.read(cx).list_scroll, 0.)), cx))
             // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
-            .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
+            .when(!self.drawer(window), |d| d.children(crate::changelog::card(cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, window, cx| w.open_settings(Some(crate::settings::Page::Changelog), window, cx)))))
             .child(foot)
             .into_any_element()
     }
@@ -163,21 +163,21 @@ impl Workspace {
         };
         let f = Foot { batch, nav_user, inset: f32::from(window.insets().safe_area.bottom), who, menu: self.account_menu };
         let ws = cx.entity().downgrade();
-        let to: OnFoot = Rc::new({ let ws = ws.clone(); move |a, _, cx| { let _ = ws.update(cx, |w, cx| w.foot_act(a, cx)); } });
+        let to: OnFoot = Rc::new({ let ws = ws.clone(); move |a, window, cx| { let _ = ws.update(cx, |w, cx| w.foot_act(a, window, cx)); } });
         let batch: OnBatch = Rc::new(move |a, window, cx| { let _ = ws.update(cx, |w, cx| w.batch_act(a, window, cx)); });
         foot(f, &self.more_bounds, &to, &batch)
     }
 
     /// What the sidebar's foot asks.
-    fn foot_act(&mut self, a: FootAct, cx: &mut Context<Self>) {
+    fn foot_act(&mut self, a: FootAct, window: &mut Window, cx: &mut Context<Self>) {
         match a {
-            FootAct::Settings => self.show_view(View::Settings, cx),
+            FootAct::Settings => self.open_settings(None, window, cx),
             FootAct::Account(at) => { self.account_menu = at; cx.notify(); }
             // In a browser, the ways to sign in (设置 › 同步) rather than Google at once: where
             // accounts.google.com doesn't load (mainland China), 用邮箱登录 is right there.
-            FootAct::SignIn => if crate::platform::web_client() { self.open_settings(crate::settings::Page::Sync, cx); cx.notify() } else { crate::cloud::Cloud::sign_in(cx) },
-            FootAct::MenuSettings => { self.account_menu = None; self.show_view(View::Settings, cx); }
-            FootAct::MenuAccount => { self.account_menu = None; self.open_settings(crate::settings::Page::Sync, cx); cx.notify(); }
+            FootAct::SignIn => if crate::platform::web_client() { self.open_settings(Some(crate::settings::Page::Sync), window, cx); cx.notify() } else { crate::cloud::Cloud::sign_in(cx) },
+            FootAct::MenuSettings => { self.account_menu = None; self.open_settings(None, window, cx); }
+            FootAct::MenuAccount => { self.account_menu = None; self.open_settings(Some(crate::settings::Page::Sync), window, cx); cx.notify(); }
             FootAct::SignOut => { self.account_menu = None; crate::cloud::Cloud::sign_out(cx); cx.notify(); }
         }
     }
@@ -240,7 +240,8 @@ impl Workspace {
                         return;
                     }
                     let tab = ev.modifiers.secondary(cx);
-                    w.sidebar.update(cx, |s, _| s.drag.tab_press = tab);
+                    let double = ev.click_count >= 2;
+                    w.sidebar.update(cx, |s, _| { s.drag.tab_press = tab; s.drag.double_press = double; });
                     if in_lib { w.arm_folder_drag(&id, ev.position, cx); }
                     // A 置顶 row opens when let go without moving, else it is dragged (`pin_drag`).
                     else if pinned { w.arm_pin_drag(&id, ev.position, cx); }

@@ -180,6 +180,8 @@ pub(crate) struct SidebarDrag {
     pub icon_alt: bool,
     /// The press held ⌘ (Ctrl elsewhere): the row opens in a tab of its own, behind (tabs.rs).
     pub tab_press: bool,
+    /// The second press of a double click: opens a normal tab instead of a preview one (#906).
+    pub double_press: bool,
     /// The press was on a checked row in 批量操作: a drag carries all the checked rows, a click unchecks it.
     pub batch_press: bool,
     /// The tree's rows, and the folders with something in them (they get a chevron).

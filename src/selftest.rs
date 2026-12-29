@@ -294,17 +294,24 @@ impl Run {
         Ok(())
     }
 
-    /// ⌘N's document: typed into, then saved by the app on its own.
+    /// ⌘N's document: lives in memory until saved (#906), then written to disk.
     async fn new_document(&mut self) -> Step {
         let before = self.ws(|w, _, _| w.entries.len())?;
         self.ws(|w, window, cx| w.create_doc(false, None, window, cx))?;
-        self.until("the new document to open", 10, move |w, _, _| w.entries.len() > before && w.editor.is_some()).await?;
+        self.until("the untitled document to open", 10, |w, _, _| w.editor.is_some() && w.is_untitled()).await?;
         let id = self.ws(|w, _, _| w.current.clone())?.ok_or("nothing open")?;
+        if self.ws(|w, _, _| w.store.file_path(&id).is_some())? { return Err("an untitled document already has a file".into()) }
         self.type_text(TITLE)?;
         self.key("enter")?;
         self.type_text(BODY)?;
         self.until("the editor to have the text", 5, |w, _, cx| w.editor.as_ref().is_some_and(|e| e.read(cx).core.doc.plain_text().contains("selftestneedle"))).await?;
-        self.until("the save", 10, |w, _, _| !w.unsaved).await?;
+        // Past SAVE_DELAY: the autosave must not create a file for an untitled document.
+        self.cx.background_executor().timer(Duration::from_millis(800)).await;
+        self.draw();
+        if self.ws(|w, _, _| w.entries.len() != before || !w.is_untitled())? { return Err("an untitled document was written before saving".into()) }
+        self.key("cmd-s")?;
+        self.until("the save", 10, |w, _, _| w.entries.len() > before && !w.unsaved && !w.is_untitled()).await?;
+        let id = self.ws(|w, _, _| w.current.clone())?.ok_or("nothing open")?;
         let file = self.file_of(&id)?;
         let disk = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         if !disk.contains(TITLE) || !disk.contains(BODY) { return Err(format!("{} lacks the typed text:\n{disk}", file.display())) }

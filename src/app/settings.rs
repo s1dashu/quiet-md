@@ -212,9 +212,9 @@ impl Workspace {
 
     fn settings_ask(&mut self, _: &Entity<SettingsView>, ask: &SettingsAsk, window: &mut Window, cx: &mut Context<Self>) {
         match ask {
-            SettingsAsk::Close => self.close_settings(cx),
-            SettingsAsk::Open(p) => self.open_settings(*p, cx),
-            SettingsAsk::Trash => { self.show_view(View::Trash, cx); self.trash_from_settings = true; }
+            SettingsAsk::Close => self.close_settings(window, cx),
+            SettingsAsk::Open(p) => self.open_settings(Some(*p), window, cx),
+            SettingsAsk::Trash => self.open_trash(window, cx),
             SettingsAsk::HistoryOff => { self.confirm = Some(crate::app::Confirm::HistoryOff); cx.notify() }
             SettingsAsk::ClearHistory(n, bytes) => { self.confirm = Some(crate::app::Confirm::ClearHistory(*n, *bytes)); cx.notify() }
             SettingsAsk::Rollback(v) => { self.confirm = Some(crate::app::Confirm::Rollback(v.clone())); cx.notify() }
@@ -235,11 +235,34 @@ impl Workspace {
         crate::app::quick_note::register(cx);
     }
 
-    pub(crate) fn open_settings(&mut self, page: Page, cx: &mut Context<Self>) {
-        // Coming into 设置 opens a phone's on its list (`show_view`); a page asked for opens on that page.
-        let switching = self.view != View::Settings || self.settings.read(cx).settings_page != page;
-        if self.view != View::Settings { self.show_view(View::Settings, cx); }
-        self.settings.update(cx, |s, cx| s.open(page, switching, cx));
+    /// 设置 in a tab of its own (#906): `None` brings the tab forward as it was left, `Some(page)`
+    /// also switches it to `page`. Replaces the page in front only on a phone's width.
+    pub(crate) fn open_settings(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        let switching = self.view != View::Settings || page.is_some_and(|p| self.settings.read(cx).settings_page != p);
+        let fresh = self.tab_showing(crate::tabs::SETTINGS).is_none();
+        match self.tab_showing(crate::tabs::SETTINGS) {
+            Some(tab) => { self.activate_tab(tab, window, cx); }
+            None => {
+                let from = self.tabs.front();
+                self.new_tab(Some(crate::tabs::SETTINGS.into()), true, false, window, cx);
+                self.settings_from_tab = Some(from);
+            }
+        }
+        if let Some(page) = page { self.settings.update(cx, |s, cx| s.open(page, switching || fresh, cx)); }
+        cx.notify();
+    }
+
+    /// 回收站 in a tab of its own, leaving the page in front alone.
+    pub(crate) fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tab_showing(crate::tabs::TRASH) {
+            Some(tab) => { self.activate_tab(tab, window, cx); }
+            None => {
+                let from = self.tabs.front();
+                self.new_tab(Some(crate::tabs::TRASH.into()), true, false, window, cx);
+                self.settings_from_tab = Some(from);
+            }
+        }
+        if self.view == View::Trash { self.trash = self.store.list_trash(); }
         cx.notify();
     }
 
@@ -258,12 +281,12 @@ impl Workspace {
                 .when(!on, |d| d.text_color(Theme::sidebar_text()).hover(|s| s.bg(Theme::sidebar_hover())))
                 .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().mr(px(9.)).child(ui::icon(icon, sb::ROW_ICON, Theme::icon())))
                 .child(title), sb::ROW_R).picked(on)
-                .on_click(cx.listener(move |w, _, _, cx| match page { Some(p) => w.open_settings(p, cx), None => w.show_view(View::Trash, cx) }))
+                .on_click(cx.listener(move |w, _, window, cx| match page { Some(p) => w.open_settings(Some(p), window, cx), None => w.open_trash(window, cx) }))
         };
         div().w(px(self.sidebar_w(window))).h_full().flex_none().flex().flex_col().text_color(Theme::text()).font_family(theme::ui_family())
             // The document sidebar's header, 返回 where 添加文件夹 is: the toggle doesn't move.
             .child(self.sidebar_header(Some(crate::ui::header_icon("settings-back", "arrow-left").relative().child(self.folder_page.read(cx).track("settings-back")).tip(tr("返回", "Back"), Some("Esc"))
-                .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx)))), cx))
+                .on_click(cx.listener(|w, _, window, cx| w.close_settings(window, cx)))), cx))
             // The document sidebar's rhythm: 设置 sits where the first folder's heading does, a
             // row right under the bar, and the rows follow `ROW_GAP` apart.
             .child(div().px(px(sb::SB_X)).flex().flex_col().gap(px(sb::ROW_GAP))
@@ -280,7 +303,7 @@ impl Workspace {
         if crate::design::touch() && self.view == View::Trash && self.trash_from_settings {
             return div().flex().items_center().ml(px(sb::TOUCH_BUTTON_X - theme::traffic_lights_w()))
                 .child(Button::ghost("trash-back").icon("arrow-left").no_drag().tip(tr("返回", "Back"), None)
-                    .on_click(cx.listener(|w, _, _, cx| w.close_settings(cx))))
+                    .on_click(cx.listener(|w, _, window, cx| w.close_settings(window, cx))))
                 .into_any_element();
         }
         let open = self.sidebar_open;
@@ -296,13 +319,24 @@ impl Workspace {
 
     /// Back to where 设置 was opened from: the document, a folder's page or
     /// the default page (that one too when what it was is gone).
-    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // One of 同步's own pages (Esc, a phone's 返回): back to its home first.
         let (page, index, phone) = { let s = self.settings.read(cx); (s.settings_page, s.settings_index, s.settings_phone.get()) };
         if self.view == View::Settings && page == Page::Sync && crate::cloud::Cloud::view(cx).sub.is_some() {
             crate::cloud::Cloud::set_view(cx, |v| v.sub = None);
             self.settings.update(cx, |s, cx| { s.pref_menu = None; cx.notify() });
             return cx.notify();
+        }
+        // On desktop 设置 / 回收站 are their own tabs: 返回 closes that tab, leaving the page behind
+        // it (and its editor, scroll and unsaved state) untouched.
+        if self.tabs_on() && self.tabs.count() > 1 && matches!(self.view, View::Settings | View::Trash)
+            && self.target_now().as_deref().is_some_and(|t| t == crate::tabs::SETTINGS || t == crate::tabs::TRASH) {
+            let tab = self.tabs.front();
+            let back = self.settings_from_tab.take().filter(|id| self.tabs.find(*id).is_some())
+                .or_else(|| { let pi = self.tabs.focused(); let ti = self.tabs.panes[pi].active; ti.checked_sub(1).map(|i| self.tabs.panes[pi].tabs[i].id) });
+            if let Some(back) = back { self.activate_tab(back, window, cx); }
+            self.close_tab(tab, window, cx);
+            return;
         }
         // 回收站 opened from a phone's 设置 list: back to that list.
         if self.view == View::Trash && self.trash_from_settings { self.trash_from_settings = false; self.settings.update(cx, |s, _| s.settings_index = true); return self.show_view(View::Settings, cx) }

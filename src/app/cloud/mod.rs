@@ -26,7 +26,7 @@ fn answer_in(front: crate::app::Win, all: Vec<crate::app::Win>, ask: Ask, cx: &m
         Ask::AddDownload(into) => { let _ = front.update(cx, |w, window, cx| w.add_download_folder(&into, window, cx)); }
         Ask::RenameTop { key, name } => { let _ = front.update(cx, |w, window, cx| { w.tops_changed(cx); w.rename_folder_top(&key, &name, window, cx) }); }
         Ask::TopRenamed(key) => for h in all { let _ = h.update(cx, |w, _, cx| w.top_renamed(&key, cx)); },
-        Ask::OpenSync => { let _ = front.update(cx, |w, _, cx| w.open_settings(crate::settings::Page::Sync, cx)); }
+        Ask::OpenSync => { let _ = front.update(cx, |w, window, cx| w.open_settings(Some(crate::settings::Page::Sync), window, cx)); }
         Ask::ClearBrowser(shown) => { let _ = front.update(cx, |w, _, cx| { w.confirm = Some(crate::app::Confirm::ClearBrowser(shown)); cx.notify() }); }
         Ask::Loaded(entries) => for h in all { let entries = entries.clone(); let _ = h.update(cx, |w, window, cx| w.loaded(entries, window, cx)); },
         Ask::OpenFolder(key) => { let _ = front.update(cx, |w, window, cx| { w.open_folder(&crate::shared_store::top_row(&key), window, cx); }); }
@@ -45,15 +45,15 @@ fn answer_in(front: crate::app::Win, all: Vec<crate::app::Win>, ask: Ask, cx: &m
             });
             cx.notify()
         }); }
-        Ask::ShowSync { open, sub } => { let _ = front.update(cx, |w, _, cx| {
-            if open { w.open_settings(crate::settings::Page::Sync, cx) } else { w.settings.update(cx, |s, _| s.pref_menu = None) }
+        Ask::ShowSync { open, sub } => { let _ = front.update(cx, |w, window, cx| {
+            if open { w.open_settings(Some(crate::settings::Page::Sync), window, cx) } else { w.settings.update(cx, |s, _| s.pref_menu = None) }
             Cloud::set_view(cx, |v| v.sub = sub);
             // 云端空间 counts the space as it opens, and what this device has unused
             if sub == Some(crate::cloud::ui::page::Sub::Space) { Cloud::load_space(cx); find_unused_for_space(w, cx) }
             w.settings.read(cx).settings_scroll.set_offset(Default::default());
             cx.notify()
         }); }
-        Ask::Update => { let _ = front.update(cx, |w, _, cx| {
+        Ask::Update => { let _ = front.update(cx, |w, window, cx| {
             use crate::update::State;
             match crate::update::state(cx) {
                 State::Ready(..) => crate::update::install(cx),
@@ -61,7 +61,7 @@ fn answer_in(front: crate::app::Win, all: Vec<crate::app::Win>, ask: Ask, cx: &m
                 State::Downloading(_) | State::Installing(_) | State::Checking => {}
                 _ => crate::update::check(true, cx),
             }
-            w.open_settings(crate::settings::Page::About, cx);
+            w.open_settings(Some(crate::settings::Page::About), window, cx);
         }); }
         Ask::Menu { id, at, items, danger } => { let _ = front.update(cx, |w, _, cx| {
             let open = w.settings.read(cx).pref_menu.as_ref().is_some_and(|m| m.id() == &id);

@@ -75,6 +75,18 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(keys);
 }
 
+/// A new document that lives only in this tab's memory until its first save (#906): no UUID,
+/// library index entry or file on disk yet. `id` is a unique temporary key (`untitled:N`).
+#[derive(Clone)]
+pub(crate) struct Untitled { pub(crate) id: String, pub(crate) parent: Option<String>, pub(crate) markdown: bool }
+
+thread_local! {
+    static UNTITLED_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+pub(crate) fn untitled_id() -> String {
+    UNTITLED_SEQ.with(|n| { n.set(n.get() + 1); format!("untitled:{}", n.get()) })
+}
+
 /// What a tab shows while another is in front.
 pub struct TabState {
     pub current: Option<String>,
@@ -92,6 +104,10 @@ pub struct TabState {
     pub folder_page: crate::folder_page::FolderPage,
     pub page_nav: crate::page_keys::PageNav,
     pub settings_from: View,
+    /// The tab 设置 / 回收站 was opened from, so 返回 lands back there (#906).
+    pub settings_from_tab: Option<u64>,
+    /// A new document not yet written to disk, parked with this tab.
+    pub untitled: Option<Untitled>,
     /// What it opens when it next comes forward: restored, opened in the background, or left
     /// while its page was still being read.
     pub pending: Option<String>,
@@ -102,13 +118,16 @@ impl TabState {
         TabState {
             current: None, editor: None, editor_sub: None, view: View::Default, folder_current: None, status: SaveStatus::Idle,
             save_task: None, dirty_since: None, unsaved: false, versions: cx.new(|_| crate::history::Versions::default()), conflicts_for: None,
-            nav: Default::default(), folder_page: Default::default(), page_nav: crate::page_keys::PageNav::new(cx), settings_from: View::Default, pending,
+            nav: Default::default(), folder_page: Default::default(), page_nav: crate::page_keys::PageNav::new(cx), settings_from: View::Default, settings_from_tab: None, untitled: None, pending,
         }
     }
     /// What it shows, as `open_target` takes it back.
     pub(crate) fn target(&self) -> Option<String> { self.pending.clone().or_else(|| target_of(self.view, &self.current, &self.folder_current)) }
     /// What `save_tabs` writes for it: 设置 is never a startup page, so what stood behind it is kept.
-    fn saved_target(&self) -> Option<String> { non_settings(self.pending.clone()).or_else(|| saved_target_of(self.view, self.settings_from, &self.current, &self.folder_current)) }
+    fn saved_target(&self) -> Option<String> {
+        if self.untitled.is_some() { return None }
+        non_settings(self.pending.clone()).or_else(|| saved_target_of(self.view, self.settings_from, &self.current, &self.folder_current))
+    }
 }
 
 pub(crate) fn target_of(view: View, current: &Option<String>, folder: &Option<String>) -> Option<String> {
@@ -132,7 +151,8 @@ pub(crate) const SETTINGS: &str = "view:settings";
 #[serde(rename_all = "lowercase")]
 pub enum Axis { Row, Column }
 
-pub struct Tab { pub id: u64, pub pinned: bool, /// None: the tab in front, its state in the `Workspace`.
+pub struct Tab { pub id: u64, pub pinned: bool, /// A single-click preview tab: the next plain click replaces its page.
+    pub preview: bool, /// None: the tab in front, its state in the `Workspace`.
     pub state: Option<Box<TabState>> }
 
 /// Last-frame bounds of the header buttons menus hang from ("…", 编辑 / 阅读): the pane in front's
@@ -149,6 +169,7 @@ impl Pane {
         let mut at = at.and_then(|a| self.tabs.iter().position(|t| t.id == a)).unwrap_or(self.tabs.len());
         // a tab lands among its own kind: dropped among the pinned ones it pins
         t.pinned = if at < pinned { true } else if at > pinned { false } else { t.pinned };
+        if t.pinned { t.preview = false; }
         if !t.pinned { at = at.max(pinned) }
         self.tabs.insert(at, t);
         self.active = dst_active.and_then(|a| self.tabs.iter().position(|t| t.id == a)).unwrap_or(at);
@@ -287,7 +308,7 @@ pub(crate) struct StripScroll {
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { visits: Default::default(), panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
+        Layout { visits: Default::default(), panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, preview: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
             closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), parked: Default::default(), corner: std::cell::Cell::new(true),
             hovered: None, strips: Default::default(), edge: None, edge_task: None, doc_drop: None, window_closed: false, places: Default::default() }
     }
@@ -434,19 +455,22 @@ pub use crate::shell::OpenIn;
 
 /// What `open_in` does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Landing { Front, Showing(u64), NewTab { front: bool }, Side, Window }
+pub(crate) enum Landing { Front, Showing(u64), NewTab { front: bool, preview: bool }, Side, Window }
 
 /// Where `how` puts page `id`: the tabs drawn or not (a phone's width has one page), the tab in
-/// front keeping its page or not (pinned, or 总是在新标签页打开文档) and what it shows, the tab
-/// already showing `id` if any. `jump`: a plain click goes to that one too, so a page is not open twice.
-pub(crate) fn landing(how: OpenIn, tabs_on: bool, pinned: bool, jump: bool, front: Option<&str>, showing: Option<u64>, id: &str) -> Landing {
+/// front locked (pinned or already a normal tab) or not and what it shows, the tab already showing
+/// `id` if any. `jump`: a plain click goes to that one too, so a page is not open twice. A plain
+/// click on a locked tab opens a preview tab beside it; a double click (`Pin`) opens a normal tab
+/// instead, so later plain clicks do not replace it.
+pub(crate) fn landing(how: OpenIn, tabs_on: bool, locked: bool, jump: bool, front: Option<&str>, showing: Option<u64>, id: &str) -> Landing {
     match how {
         OpenIn::Window => Landing::Window,
         _ if !tabs_on => Landing::Front,
-        OpenIn::Here if pinned && front.is_some_and(|t| t != id) => showing.map_or(Landing::NewTab { front: true }, Landing::Showing),
+        OpenIn::Here if locked && front.is_some_and(|t| t != id) => showing.map_or(Landing::NewTab { front: true, preview: true }, Landing::Showing),
         OpenIn::Here => showing.filter(|_| jump && front != Some(id)).map_or(Landing::Front, Landing::Showing),
+        OpenIn::Pin => showing.map_or(Landing::NewTab { front: true, preview: false }, Landing::Showing),
         // a page a tab already shows brings that tab forward (Chrome's 切换到这个标签页)
-        OpenIn::Tab | OpenIn::Behind => showing.map_or(Landing::NewTab { front: how == OpenIn::Tab }, Landing::Showing),
+        OpenIn::Tab | OpenIn::Behind => showing.map_or(Landing::NewTab { front: how == OpenIn::Tab, preview: false }, Landing::Showing),
         OpenIn::Side => Landing::Side,
     }
 }
@@ -619,7 +643,7 @@ mod tests {
 
     #[test]
     fn dragging_the_live_tab_keeps_its_editor_in_front() {
-        let mut p = Pane { id: 10, tabs: (1..=3).map(|id| Tab { id, pinned: false, state: None }).collect(), active: 0, anchors: Anchors::default() };
+        let mut p = Pane { id: 10, tabs: (1..=3).map(|id| Tab { id, pinned: false, preview: false, state: None }).collect(), active: 0, anchors: Anchors::default() };
         for (before, expected) in [(None, [2, 3, 1]), (Some(2), [1, 2, 3]), (Some(3), [2, 1, 3])] {
             let tab = p.tabs.remove(p.active);
             p.insert_at(tab, before, Some(1));
@@ -633,13 +657,15 @@ mod tests {
     /// else it may still show itself (its own page again, the empty page it started on).
     #[test]
     fn a_pinned_tab_keeps_its_page() {
-        let open = |how, pinned, front: Option<&str>, showing| landing(how, true, pinned, true, front, showing, "b");
-        assert_eq!(open(OpenIn::Here, false, Some("a"), None), Landing::Front);
-        assert_eq!(open(OpenIn::Here, true, Some("a"), None), Landing::NewTab { front: true });
+        let open = |how, locked, front: Option<&str>, showing| landing(how, true, locked, true, front, showing, "b");
+        assert_eq!(open(OpenIn::Here, false, Some("a"), None), Landing::Front, "a preview tab is replaced");
+        assert_eq!(open(OpenIn::Here, true, Some("a"), None), Landing::NewTab { front: true, preview: true });
         assert_eq!(open(OpenIn::Here, true, Some("a"), Some(7)), Landing::Showing(7), "the tab already on it comes forward");
         assert_eq!(open(OpenIn::Here, true, Some("b"), Some(1)), Landing::Front, "its own page");
         assert_eq!(open(OpenIn::Here, true, None, None), Landing::Front, "an empty pinned tab");
-        assert_eq!(open(OpenIn::Here, true, Some(SETTINGS), None), Landing::NewTab { front: true }, "设置 over a pinned page");
+        assert_eq!(open(OpenIn::Here, true, Some(SETTINGS), None), Landing::NewTab { front: true, preview: true }, "设置 over a locked page");
+        assert_eq!(open(OpenIn::Pin, false, Some("a"), None), Landing::NewTab { front: true, preview: false }, "a double click opens a normal tab");
+        assert_eq!(open(OpenIn::Pin, false, Some("a"), Some(7)), Landing::Showing(7), "double clicking a page already open brings its tab forward");
     }
 
     #[test]
@@ -648,7 +674,7 @@ mod tests {
         assert_eq!(finish(false, Some("previous"), Some(7)), Landing::Front);
         assert_eq!(finish(true, None, None), Landing::Front);
         assert_eq!(finish(true, Some("previous"), Some(7)), Landing::Showing(7));
-        assert_eq!(finish(true, Some("previous"), None), Landing::NewTab { front: true });
+        assert_eq!(finish(true, Some("previous"), None), Landing::NewTab { front: true, preview: true });
     }
 
     /// A plain click on a page open in another tab goes there; back and forward stay in their own tab.
@@ -667,13 +693,13 @@ mod tests {
     #[test]
     fn held_keys_and_menu_items_pick_the_tab() {
         let open = |how, showing| landing(how, true, false, true, Some("a"), showing, "b");
-        assert_eq!(open(OpenIn::Behind, None), Landing::NewTab { front: false });
-        assert_eq!(open(OpenIn::Tab, None), Landing::NewTab { front: true });
+        assert_eq!(open(OpenIn::Behind, None), Landing::NewTab { front: false, preview: false });
+        assert_eq!(open(OpenIn::Tab, None), Landing::NewTab { front: true, preview: false });
         assert_eq!(open(OpenIn::Tab, Some(3)), Landing::Showing(3));
         assert_eq!(open(OpenIn::Behind, Some(3)), Landing::Showing(3));
         assert_eq!(open(OpenIn::Side, None), Landing::Side);
         assert_eq!(open(OpenIn::Window, None), Landing::Window);
-        for how in [OpenIn::Here, OpenIn::Tab, OpenIn::Behind, OpenIn::Side] {
+        for how in [OpenIn::Here, OpenIn::Pin, OpenIn::Tab, OpenIn::Behind, OpenIn::Side] {
             assert_eq!(landing(how, false, true, true, Some("a"), Some(3), "b"), Landing::Front, "{how:?} without tabs");
         }
         assert_eq!(landing(OpenIn::Window, false, false, true, None, None, "b"), Landing::Window);
@@ -773,7 +799,7 @@ mod tests {
     #[test]
     fn closing_the_window_freezes_what_was_saved() {
         let mut l = Layout::default();
-        l.panes.push(Pane { id: 4, tabs: vec![Tab { id: 5, pinned: true, state: None }], active: 0, anchors: Anchors::default() });
+        l.panes.push(Pane { id: 4, tabs: vec![Tab { id: 5, pinned: true, preview: false, state: None }], active: 0, anchors: Anchors::default() });
         assert!(l.root.split(1, 4, Axis::Row, false));
         let front = Some("doc-b".to_string());
         assert_eq!(l.saved(&front), Some(SavedNode::Split {

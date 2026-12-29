@@ -63,8 +63,8 @@ pub fn tick(cx: &mut App) {
                     _ => {}
                 }
                 match saved.view.as_str() {
-                    "settings" => w.open_settings(PAGES.iter().copied().find(|p| format!("{p:?}") == saved.page).unwrap_or_default(), cx),
-                    "trash" => w.show_view(View::Trash, cx),
+                    "settings" => w.open_settings(Some(PAGES.iter().copied().find(|p| format!("{p:?}") == saved.page).unwrap_or_default()), window, cx),
+                    "trash" => w.open_trash(window, cx),
                     _ => {}
                 }
                 cx.notify();
