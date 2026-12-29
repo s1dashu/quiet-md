@@ -12,8 +12,8 @@ use fdl_core::remote::cloud::status::*;
 
 type Cx<'a> = Context<'a, Gallery>;
 
-const STATES: [(&str, &str); 23] = [("sync-off", "云同步关"), ("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("locked", "旧加密文件夹打不开"),
-    ("own-setup", "自己的服务器"), ("own-token", "等令牌"), ("own-deploying", "部署中"), ("own-connected", "已连接"), ("own-link", "添加设备"),
+const STATES: [(&str, &str); 24] = [("sync-off", "云同步关"), ("signed-out", "未登录"), ("closed-beta", "不在测试名单"), ("signing-in", "登录中"), ("synced", "已同步"), ("syncing", "同步中"), ("attention", "需要处理"), ("offline", "离线"), ("full", "空间满"), ("expired", "登录过期"), ("locked", "旧加密文件夹打不开"),
+    ("own-setup", "自己的服务器"), ("own-token", "等令牌"), ("own-deploying", "部署中"), ("own-connected", "已连接"), ("own-upgrading", "升级中"), ("own-link", "添加设备"),
     ("own-known", "之前连接过"), ("own-address", "只有地址"), ("own-address-cf", "只有地址·有授权"), ("own-recover", "找回等令牌"), ("own-keep", "部署后存链接"), ("own-gone", "连接断开"), ("own-bad", "认不出链接")];
 
 fn sample(state: &str) -> CloudStatus {
@@ -30,7 +30,7 @@ fn sample(state: &str) -> CloudStatus {
         s.account = AccountState::SignedIn { email: String::new(), name: "Quiet".into(), picture: None };
         s.usage = Some(fdl_core::remote::cloud::api::Usage { current: 312 << 20, history: 41 << 20, quota: 4 << 30, pending: 0 });
         s.sign_ins.clear();
-        s.server = Some(OwnServer { base: "https://quiet-sync.han.workers.dev".into(), info: Some(fdl_core::remote::cloud::api::ServerInfo { version: "0.2.2".into(), storage: "do".into(), region: "apac".into(), key: "set".into(), quota: 4 << 30 }), cloudflare: true, upgrading: false });
+        s.server = Some(OwnServer { base: "https://quiet-sync.han.workers.dev".into(), info: Some(fdl_core::remote::cloud::api::ServerInfo { version: "0.2.2".into(), storage: "do".into(), region: "apac".into(), key: "set".into(), quota: 4 << 30 }), cloudflare: true, upgrading: own == "upgrading" });
         if own == "keep" { s.setup = Some(Setup::Keep { link: "https://quiet-sync.han.workers.dev/pair#qk_5k2m7q3x9w4z6v8t2r5n7p3c4d6f8h2j4k6m8n2p4q6r8s".into(), app_link: "quietmd://open?view=sync&connect=https%3A%2F%2Fquiet-sync.han.workers.dev%2Fpair%23qk_5k2m7q3x9w4z6v8t2r5n7p3c4d6f8h2j4k6m8n2p4q6r8s".into() }) }
         if own == "gone" { s.account = AccountState::Expired { email: String::new() }; for f in s.folders.iter_mut().filter(|f| f.library.is_some()) { f.state = SyncState::Attention(Reason::SignIn) } }
         if own == "link" { s.setup = Some(Setup::Link { link: "https://quiet-sync.han.workers.dev/pair#qp_5k2m7q3x9w4z6v8t2r5n7p3c4d".into(), app_link: "quietmd://open?view=sync&connect=https%3A%2F%2Fquiet-sync.han.workers.dev%2Fpair%23qp_5k2m7q3x9w4z6v8t2r5n7p3c4d".into(), expires: Some(fdl_core::remote::cloud::now() + 600_000), key: false }) }

@@ -333,10 +333,14 @@ pub fn server_card(s: &CloudStatus, srv: &OwnServer, on: &OnAct) -> Card {
             .child(Progress::new(u.current as f32 / q).then(u.history as f32 / q))
             .child(div().text_size(px(g.text_xs)).line_height(px(16.)).text_color(color::muted_foreground()).child(tr("上限按 Cloudflare 免费套餐留足余量；超过免费额度时 Cloudflare 会按你的账号计费或暂停服务。", "The limit stays within Cloudflare’s free plan with room to spare; past the free allowance, Cloudflare bills your account or pauses the service."))));
     }
-    card = card.child(Separator::new()).child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_wrap().gap(px(8.))
+    card = card.child(Separator::new()).child(div().w_full().px(px(g.item_px)).py(px(g.item_py)).flex().flex_wrap().items_center().gap(px(8.))
         .when(crate::cloud::selfhost_entries(), |d| d.child(Button::primary("sync-own-pair").sized(ButtonSize::Sm).icon("plus").label(tr("添加设备", "Add Device")).on_click(send(on, Act::PairDevice))))
         .child(Button::outline("sync-own-rotate").sized(ButtonSize::Sm).label(tr("更换密钥…", "Change Key…")).on_click(send(on, Act::RotateKey)))
-        .when(older && !phone_like(), |d| d.child(Button::outline("sync-own-upgrade").sized(ButtonSize::Sm).label(crate::localized_format!("升级到 {}", "Upgrade to {}", app)).on_click(send(on, Act::UpgradeServer)))));
+        .when((older || srv.upgrading) && !phone_like(), |d| {
+            let label = if srv.upgrading { tr("正在升级…", "Upgrading…").to_string() } else { crate::localized_format!("升级到 {}", "Upgrade to {}", app) };
+            let btn = Button::outline("sync-own-upgrade").sized(ButtonSize::Sm).label(label).disabled(srv.upgrading).on_click(send(on, Act::UpgradeServer));
+            if srv.upgrading { d.child(div().flex().items_center().gap(px(8.)).child(btn).child(Spinner::new(14.).id("sync-own-upgrade-spin"))) } else { d.child(btn) }
+        }));
     if let Some(Setup::Link { link, app_link, expires, key }) = &s.setup { card = card.child(Separator::new()).child(link_row(link, app_link, *expires, *key, on)) }
     card
 }
