@@ -57,3 +57,48 @@ check(script, false, [], "GITHUB_EVENT_NAME" => "schedule", "LAST" => "abc")
 check(script, true, [], "GITHUB_EVENT_NAME" => "schedule", "LAST" => "other")
 check(script, true, [], "GITHUB_EVENT_NAME" => "workflow_dispatch")
 puts "Quiet CI gate OK"
+
+# Package selection never disables the test jobs or changes ordinary PR and nightly checks.
+input = ci[true].fetch("workflow_dispatch").fetch("inputs").fetch("all_platforms")
+raise unless input["type"] == "boolean" && input["default"] == false
+scope = jobs["gate"]["steps"].find { |s| s["id"] == "platforms" }.fetch("run")
+def packages(script, releases, expected, overrides = {})
+  rows = releases.map.with_index do |v, i|
+    next v if v.is_a?(Hash)
+    names = {"full" => %w[q-macos-x86_64.dmg q.AppImage], "intel" => %w[q-macos-x86_64.dmg]}.fetch(v, [])
+    {tag_name: "v0.2.#{18-i}", draft: false, prerelease: false, published_at: 18-i, assets: names.map { |name| {name: name} }}
+  end
+  env = {"GITHUB_EVENT_NAME" => "workflow_dispatch", "GITHUB_REF" => "refs/heads/release/0.2.19",
+         "ALL_PLATFORMS" => "false", "ROWS" => JSON.generate(rows.reverse), "GITHUB_OUTPUT" => "result"}.merge(overrides)
+  Dir.mktmpdir do |dir|
+    log, result = Open3.capture2e(env, "bash", "-c", "gh() { echo \"$ROWS\"; }\n" + script, chdir: dir)
+    raise log unless result.success? && File.read("#{dir}/result").strip == "packages=#{expected}"
+  end
+end
+packages(scope, %w[full full], "desktop")
+packages(scope, %w[desktop full], "desktop")
+packages(scope, %w[desktop desktop full], "full")
+packages(scope, %w[desktop intel full], "full")
+packages(scope, %w[full full], "full", "ALL_PLATFORMS" => "true")
+packages(scope, %w[full full], "full", "GITHUB_REF" => "refs/heads/main")
+%w[pull_request schedule].each { |event| packages(scope, %w[full full], "full", "GITHUB_EVENT_NAME" => event) }
+packages(scope, %w[full desktop desktop], "full", "GITHUB_REF" => "refs/heads/release/0.2.18")
+packages(scope, [{draft: true}, {prerelease: true}, "desktop", "full"], "desktop")
+packages(scope, [], "full")
+steps = jobs.values.flat_map { |job| job["steps"] }.to_h { |s| [s["name"], s] }
+["Cross-compile and package Intel", "Test Intel update validation under Rosetta", "Verify Linux package",
+ "Build and inspect AppImage", "Upload Linux packages", "Upload Linux debug symbols", "Build and install .deb",
+ "Upload .deb", "Rust library", "APK", "Upload APK"].each do |name|
+  raise name unless steps.fetch(name)["if"] == "needs.gate.outputs.packages == 'full'"
+end
+["Package Apple Silicon", "Release self-test of selected packages", "Release self-test of the installer",
+ "Clippy (Android)", "Clippy (iOS simulator)", "Tests, bundled guides and clippy"].each do |name|
+  raise name if steps.fetch(name)["if"]
+end
+{"desktop" => %w[arm64], "full" => %w[arm64 x86_64]}.each do |mode, arches|
+  shell = steps.fetch("Release self-test of selected packages").fetch("run").gsub('${{ needs.gate.outputs.packages }}', mode)
+  stub = "function scripts/self-test-macos.sh { echo \"$2\"; }\n"
+  log, status = Open3.capture2e("bash", "-e", "-c", stub + shell)
+  raise log unless status.success? && log.lines.map(&:strip) == arches.map { |arch| "self-test/macos-#{arch}" }
+end
+puts "Quiet release platforms OK"

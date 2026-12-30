@@ -7,6 +7,10 @@ on:
     - cron: '0 7 * * *'
   workflow_dispatch:
     inputs:
+      all_platforms:
+        description: Build all release packages early (release branches otherwise follow the three-release cycle)
+        type: boolean
+        default: false
       alternate_mac:
         description: Use the macOS 26 ARM pool when macOS 15 runners are unavailable
         type: boolean
@@ -26,10 +30,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      contents: read
       actions: read
       pull-requests: read
     outputs:
       full: ${{ steps.gate.outputs.full }}
+      packages: ${{ steps.platforms.outputs.packages }}
     steps:
       - id: gate
         env:
@@ -62,6 +68,28 @@ jobs:
           fi
           echo "full=$full" >> "$GITHUB_OUTPUT"
 
+      - id: platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALL_PLATFORMS: ${{ inputs.all_platforms }}
+        run: |
+          set -eo pipefail
+          packages=full
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/release/* && "$ALL_PLATFORMS" != true ]]; then
+            # The last two published releases determine whether this is the third.
+            # A single-platform backport cannot reset the cycle. Ignore this tag on retries.
+            tag="v${GITHUB_REF#refs/heads/release/}"
+            packages=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" | jq -er --arg tag "$tag" '
+              [ .[] | select(.draft == false and .prerelease == false and .tag_name != $tag)
+                | select(.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))
+                | {date: .published_at, files: [.assets[].name]} ]
+              | sort_by(.date) | reverse | .[:2]
+              | if any(.[]; (.files | any(endswith("-macos-x86_64.dmg"))) and (.files | any(endswith(".AppImage"))))
+                then "desktop" else "full" end')
+          fi
+          echo "Release packages: $packages"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+
   check:
     name: test + clippy
     needs: gate
@@ -81,7 +109,8 @@ jobs:
       - name: Install toolchain
         run: |
           rustup component add clippy
-          rustup target add x86_64-apple-darwin aarch64-apple-ios-sim
+          rustup target add aarch64-apple-ios-sim
+          if [[ "${{ needs.gate.outputs.packages }}" == full ]]; then rustup target add x86_64-apple-darwin; fi
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -114,12 +143,14 @@ jobs:
         run: scripts/release.sh
 
       - name: Cross-compile and package Intel
+        if: needs.gate.outputs.packages == 'full'
         env:
           SIGNING_IDENTITY: '-'
           MACOS_TARGET: x86_64-apple-darwin
         run: scripts/release.sh
 
       - name: Test Intel update validation under Rosetta
+        if: needs.gate.outputs.packages == 'full'
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license
           cargo test --release --locked --no-fail-fast --target x86_64-apple-darwin --bin quiet_md update::tests
@@ -127,10 +158,12 @@ jobs:
       # The packages as shipped, end to end (src/selftest.rs): unpacked into a
       # path with spaces and CJK, each runs its built-in scenarios on a
       # temporary library; Intel runs under Rosetta.
-      - name: Release self-test of both packages
+      - name: Release self-test of selected packages
         run: |
           status=0
-          for arch in arm64 x86_64; do
+          arches=(arm64)
+          if [[ "${{ needs.gate.outputs.packages }}" == full ]]; then arches+=(x86_64); fi
+          for arch in "${arches[@]}"; do
             scripts/self-test-macos.sh dist-release.*/quiet-md-*-macos-$arch-unsigned.zip "self-test/macos-$arch" || status=1
           done
           exit $status
@@ -263,12 +296,15 @@ jobs:
           cargo check --locked --target wasm32-unknown-unknown -p quiet_web_sync
 
       - name: Verify Linux package
+        if: needs.gate.outputs.packages == 'full'
         run: scripts/package-linux.sh
 
       - name: Build and inspect AppImage
+        if: needs.gate.outputs.packages == 'full'
         run: scripts/package-appimage.sh
 
       - name: Upload Linux packages
+        if: needs.gate.outputs.packages == 'full'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-packages
@@ -279,6 +315,7 @@ jobs:
       # The AppImage's binary with its symbol files, for scripts/upload-symbols.sh <version> linux-x86_64
       # at a release (crash reports' stacks, src/crash.rs); never published.
       - name: Upload Linux debug symbols
+        if: needs.gate.outputs.packages == 'full'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-symbols
@@ -291,9 +328,11 @@ jobs:
       # The .deb (#651): the same build, installed and run once here; after the AppImage's upload, so a
       # failure here never holds a release's AppImage back.
       - name: Build and install .deb
+        if: needs.gate.outputs.packages == 'full'
         run: scripts/package-deb.sh
 
       - name: Upload .deb
+        if: needs.gate.outputs.packages == 'full'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-deb
@@ -374,9 +413,11 @@ jobs:
         run: zsh -c 'source packaging/android/env.sh; cargo clippy --locked --target aarch64-linux-android -p quiet_md -p fdl_core -- -D warnings'
 
       - name: Rust library
+        if: needs.gate.outputs.packages == 'full'
         run: CARGO_BUILD_JOBS=4 packaging/android/build-rust.sh
 
       - name: APK
+        if: needs.gate.outputs.packages == 'full'
         run: |
           cd packaging/android && ./gradlew --no-daemon -q assembleDebug
           f=app/build/outputs/apk/debug/app-debug.apk
@@ -384,6 +425,7 @@ jobs:
           ls -l $f
 
       - name: Upload APK
+        if: needs.gate.outputs.packages == 'full'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-arm64-debug-apk
