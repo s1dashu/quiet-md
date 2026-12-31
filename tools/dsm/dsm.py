@@ -26,9 +26,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # from a later one to an earlier one is counted as a violation only where `SIBLINGS` says so.
 LAYERS = [
     ('核心·基础', r'core/(time|lang|paths|perf|app_dirs|proxy|emoji|palette|highlight|natural|spell|file_ids|vfs|order_key|hash|provenance|xml|drop_later|journal|image_bytes|disk|device|\(root\))$'),
-    ('核心·实体', r'core/(model|props|comments|block_ref|diagram|picture|spacing|table_model|board_model|app_url|changes|library_paths|app_settings|object_model|doc_kind|feishu_link)$'),
+    ('核心·实体', r'core/(model|props|comments|block_ref|diagram|picture|spacing|table_model|board_model|mindmap_model|app_url|changes|library_paths|app_settings|object_model|doc_kind|feishu_link)$'),
     ('核心·画板引擎', r'core/board$'),
-    ('核心·格式读写', r'core/(markdown|docxml|comment_sidecar|diff|merge|paste|html_page|template|guides|proofing|whiteboard|doc_stats|text_file)$'),
+    ('核心·格式读写', r'core/(markdown|docxml|comment_sidecar|diff|merge|paste|html_page|template|guides|proofing|whiteboard|mindmap|mindmap_file|mindmap_svg|doc_stats|text_file)$'),
     ('核心·编辑内核', r'core/editor$'),
     ('核心·数据库引擎', r'core/table$'),
     ('核心·文档库存储', r'core/(store|search|objects|meta|top_folders|shown|pins|lock|workspace|home|asset_users|versions|writers|data_images|object_codec|zip_export|siyuan|clip_html|merge_file|conflict_record|library_files|links)$'),
@@ -39,6 +39,7 @@ LAYERS = [
     ('桌面·设计系统', r'app/(design|ui|editor_ui|rich_text|theme|themes|input|fonts|font_\w+|emoji_style|toast|editor_theme|feishu_theme|thumb_style|regions|focus|highlight)$'),
     ('桌面·数据', r'app/(shared_store|page_order)$'),
     ('桌面·画板视图', r'app/board$'),
+    ('桌面·导图视图', r'app/mindmap$'),
     ('桌面·编辑器视图', r'app/(editor|mermaid|spelling|typewriter|search|comments_page)$'),
     ('桌面·数据库视图', r'app/(table|folder_table)$'),
     ('桌面·存储接入', r'app/(local_folders|disk_poll|transfer|export|import_apps|import_sources|folder_zip|html|loading|onboarding)$'),

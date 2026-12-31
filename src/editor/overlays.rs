@@ -133,6 +133,7 @@ pub fn kind_icon(k: &BlockKind) -> &'static str {
         BlockKind::Html(_) => "code",
         BlockKind::Countdown(_) => "timer",
         BlockKind::Board(_) => "board",
+        BlockKind::MindMap(_) => "mindmap",
         BlockKind::DataTable(_) => "doc-table",
         BlockKind::File(_) => "paperclip",
         BlockKind::Embed { .. } => "file-text",
@@ -150,6 +151,7 @@ pub fn kind_color(k: &BlockKind) -> Hsla {
         BlockKind::Raw { .. } => menus::NEUTRAL,
         BlockKind::Countdown(_) => menus::ORANGE,
         BlockKind::Board(_) => menus::GREEN,
+        BlockKind::MindMap(_) => menus::INDIGO,
         BlockKind::File(_) => menus::WATHET,
         _ => menus::BLUE,
     })

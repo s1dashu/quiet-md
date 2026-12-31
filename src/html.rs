@@ -490,6 +490,9 @@ impl Writer<'_> {
                     let _ = write!(out, "<div class=\"board\">{}</div>", bd.svg_in(&self.pictures.root));
                 }
             }
+            BlockKind::MindMap(mm) => {
+                let _ = write!(out, "<div class=\"mindmap\">{}</div>", fdl_core::mindmap_svg::to_svg(mm));
+            }
             BlockKind::Html(HtmlBlock { source, .. }) => { let _ = write!(out, "<pre><code>{}</code></pre>", esc(source)); }
             BlockKind::Countdown(c) => {
                 // The add-on's face as of the export.

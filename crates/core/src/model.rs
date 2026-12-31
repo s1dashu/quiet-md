@@ -924,6 +924,8 @@ pub enum BlockKind {
     /// 画板 (`<whiteboard type="excalidraw">`): an Excalidraw scene, shared
     /// between undo snapshots until it changes.
     Board(std::sync::Arc<crate::board_model::Board>),
+    /// 思维导图: a `.mindmap` tree, shared between undo snapshots until it changes.
+    MindMap(std::sync::Arc<crate::mindmap_model::MindMap>),
     /// 数据表 (`<datatable src=…/>`): a view onto a `.sqlite` file; the data
     /// lives in the file, the page only says which one.
     DataTable(crate::table_model::TableRef),
@@ -1317,6 +1319,15 @@ impl Document {
                 walk(&b.children, out);
                 if let BlockKind::Board(bd) = &b.kind {
                     let t = bd.plain_text();
+                    if !t.is_empty() {
+                        if !out.is_empty() {
+                            out.push('\n');
+                        }
+                        out.push_str(&t);
+                    }
+                }
+                if let BlockKind::MindMap(mm) = &b.kind {
+                    let t = mm.plain_text();
                     if !t.is_empty() {
                         if !out.is_empty() {
                             out.push('\n');

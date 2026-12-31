@@ -316,6 +316,13 @@ impl Cx<'_> {
                 }
                 return;
             }
+            BlockKind::MindMap(mm) => {
+                self.lose(Loss::Objects);
+                for text in mm.plain_text().lines().filter(|l| !l.trim().is_empty()) {
+                    out.push(Block::text(text));
+                }
+                return;
+            }
             BlockKind::DataTable(t) => {
                 self.lose(Loss::DataTable);
                 match self.env.data_table(t) {

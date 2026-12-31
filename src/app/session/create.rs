@@ -105,6 +105,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// 新建 › 思维导图: a standalone `.mindmap` file in `parent`, opened at once.
+    pub(crate) fn create_mindmap(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.shut_create_menu(cx);
+        let p = parent.clone();
+        if !self.save_before(cx, move |w, window, cx| w.create_mindmap(p.clone(), window, cx)) { return; }
+        let file_before = self.store.track_file_changes();
+        let title = tr("未命名思维导图", "Untitled Mind Map");
+        match self.store.create_mindmap_in(title, &fdl_core::mindmap_model::MindMap::starter(title), parent.as_deref()) {
+            Ok(id) => {
+                self.search_open = false;
+                self.doc_info = None;
+                self.entries.set(self.store.list());
+                self.sort(cx);
+                if crate::prefs::prefs().folder_name_unfolds { self.reveal_in_tree(&id, cx); }
+                self.search.update(cx, |s, cx| s.set_text("", cx));
+                self.open(&id, window, cx);
+            }
+            Err(e) => self.status = crate::shell::SaveStatus::Failed(crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::l10n::diagnostic(&e.to_string()))),
+        }
+        self.remember_files(file_before, tr("新建思维导图", "New mind map"));
+        cx.notify();
+    }
+
     /// 新建 › 数据库: a standalone `.sqlite` file in `parent`, opened at once.
     pub(crate) fn create_table(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.shut_create_menu(cx);
@@ -158,6 +181,7 @@ impl Workspace {
             Make::Gallery => self.create_gallery(parent, window, cx),
             Make::Table => self.create_table(parent, window, cx),
             Make::Board => self.create_board(parent, window, cx),
+            Make::MindMap => self.create_mindmap(parent, window, cx),
             Make::Folder => self.new_folder(parent, window, cx),
         }
     }

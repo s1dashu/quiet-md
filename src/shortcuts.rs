@@ -111,6 +111,18 @@ fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
     // Ctrl+arrows add flowchart nodes, Ctrl+Shift+arrows align, Alt+arrows walk the nodes. The
     // editor's caret mapping below (⌘← as Home, ⌥← as Ctrl+←) left them dead on Windows.
     if binding.action().name().starts_with("board::") { return load(&keys.replace("cmd-", "ctrl-"), &binding); }
+    // Mind map keys on Windows/Linux: avoid AltGr (Ctrl+Alt+<letter>, #290), GoUp (Alt+Up), and CopyMarkdown (Ctrl+Shift+M).
+    if binding.action().name().starts_with("mindmap::") {
+        let keys = match binding.action().name() {
+            "mindmap::SwitchOutline" => "ctrl-shift-u".to_string(),
+            "mindmap::MoveUp" => "ctrl-shift-up".to_string(),
+            "mindmap::MoveDown" => "ctrl-shift-down".to_string(),
+            "mindmap::CopyStyle" => "ctrl-alt-shift-c".to_string(),
+            "mindmap::PasteStyle" => "ctrl-alt-shift-v".to_string(),
+            _ => keys.replace("cmd-", "ctrl-"),
+        };
+        return load(&keys, &binding);
+    }
     // 我的配色's ⌃⌥ with a number: Alt+Shift there (Ctrl+Alt is AltGr, Ctrl+Shift+7 / 8 are lists).
     if binding.action().name().contains("::ApplyColorPreset") && keys.starts_with("ctrl-alt-") { return load(&keys.replacen("ctrl-alt-", "alt-shift-", 1), &binding); }
     // 复制格式 / 粘贴格式 (⌃⌘⇧C / V): Ctrl+Alt+Shift+C / V, as Ctrl+Shift+C / V are 行内代码 and 粘贴为纯文本 there

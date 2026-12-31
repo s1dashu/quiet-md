@@ -156,10 +156,12 @@ pub fn to_markdown(doc: &Document) -> String {
 }
 
 pub fn export(doc: &Document, opts: &Options) -> Export {
-    let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None };
-    let mut out = String::new();
     let title = doc.title.text.trim();
-    if !title.is_empty() && !opts.in_place {
+    let wrote_title = !title.is_empty() && !opts.in_place;
+    let skip_mindmap_root = (wrote_title && doc.blocks.len() == 1 && matches!(doc.blocks[0].kind, BlockKind::MindMap(_))).then_some(title);
+    let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None, skip_mindmap_root };
+    let mut out = String::new();
+    if wrote_title {
         out.push_str(&format!("# {}\n\n", escape(title)));
     }
     out.push_str(&w.blocks(&doc.blocks));
@@ -223,7 +225,7 @@ pub fn keepable(blocks: Vec<Block>) -> Vec<Block> {
                 continue;
             }
             BlockKind::Html(HtmlBlock { source, .. }) => { b.text = RichText::plain(source.as_ref()); b.kind = BlockKind::code("HTML"); }
-            BlockKind::File(_) | BlockKind::Board(_) | BlockKind::DataTable(_) | BlockKind::Countdown(_) | BlockKind::SubPageList | BlockKind::Raw { .. } => continue,
+            BlockKind::File(_) | BlockKind::Board(_) | BlockKind::MindMap(_) | BlockKind::DataTable(_) | BlockKind::Countdown(_) | BlockKind::SubPageList | BlockKind::Raw { .. } => continue,
             BlockKind::Table(t) => for c in t.rows.iter_mut().flatten() { c.blocks = keepable(std::mem::take(&mut c.blocks)); },
             _ => {}
         }
@@ -242,8 +244,10 @@ pub fn keepable(blocks: Vec<Block>) -> Vec<Block> {
 /// linked by their absolute paths, nothing is copied.
 pub fn clipboard(title: Option<&str>, blocks: &[Block], library_dir: &Path, tables: Option<Tables>) -> String {
     let opts = Options { in_place: true, absolute: true, library_dir: Some(library_dir), tables, ..Default::default() };
-    let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
-    let mut out = title.map(str::trim).filter(|t| !t.is_empty()).map(|t| format!("# {}\n\n", escape(t))).unwrap_or_default();
+    let title = title.map(str::trim).filter(|t| !t.is_empty());
+    let skip_mindmap_root = title.filter(|_| blocks.len() == 1 && matches!(blocks[0].kind, BlockKind::MindMap(_)));
+    let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None, skip_mindmap_root };
+    let mut out = title.map(|t| format!("# {}\n\n", escape(t))).unwrap_or_default();
     out.push_str(&w.blocks(blocks));
     let trimmed = out.trim_end().len();
     out.truncate(trimmed);
@@ -275,6 +279,8 @@ struct Writer<'a> {
     generated: Vec<(String, String)>,
     /// What `block` last wrote through `nested`: its line and its children's pieces.
     nest: Option<(String, Vec<Piece>)>,
+    /// Title already emitted for a standalone `.mindmap` page, so its root node is not duplicated.
+    skip_mindmap_root: Option<&'a str>,
 }
 
 impl Writer<'_> {
@@ -316,7 +322,7 @@ impl Writer<'_> {
         if plain(&a.text) && plain(&b.text) { return true }
         let read = |s: String| -> Vec<String> {
             let bs = crate::paste::markdown_to_blocks(&s, crate::paste::Off { file: true, alt: true, ..Default::default() });
-            let mut w = Writer { opts: self.opts, files: vec![], generated: vec![], missing: 0, nest: None };
+            let mut w = Writer { opts: self.opts, files: vec![], generated: vec![], missing: 0, nest: None, skip_mindmap_root: None };
             w.pieces(&bs).into_iter().map(|p| p.text).collect()
         };
         read(format!("{}\n{}\n", a.text, b.text)) == [a.text.clone(), b.text.clone()]
@@ -549,6 +555,7 @@ impl Writer<'_> {
                 }
                 None => bd.plain_text().lines().map(escape).collect::<Vec<_>>().join("<br>"),
             },
+            BlockKind::MindMap(mm) => mm.to_outline_markdown(self.skip_mindmap_root),
             // A 数据表: the shown view as a Markdown table.
             BlockKind::DataTable(t) => self.opts.tables.map(|f| f(&self.opts.library_dir.map(Path::to_path_buf).unwrap_or_else(crate::library_paths::active_or_none), t)).unwrap_or_default(),
             BlockKind::File(f) => self.file_link(f).map(|url| format!("[{}]({url})", escape(&f.name))).unwrap_or_else(|| escape(&f.name)),
@@ -1737,7 +1744,7 @@ fn grouped_lines(body: &str, opts: &Options) -> Option<String> {
 pub fn write_file_with(doc: &Document, front: &str, opts: &Options) -> Export {
     let refs = opts.original.filter(|o| o.contains("]:")).map(|o| crate::paste::link_defs(&o.lines().collect::<Vec<_>>())).filter(|d| !d.is_empty());
     let opts = Options { in_place: true, file: true, relocating: opts.relocating, library_dir: opts.library_dir, base: opts.base, name: opts.name, copied: opts.copied, original: opts.original, wiki: opts.wiki, dir: opts.dir, mentions: opts.mentions, attach: opts.attach, refs: refs.as_ref(), tables: opts.tables, ..Default::default() };
-    let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
+    let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None, skip_mindmap_root: None };
     let _bare = BareHtml::set(opts.original.is_none());
     let mut pieces = w.pieces(&doc.blocks);
     w.lines(&mut pieces);
@@ -1862,7 +1869,7 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
     // The file's blocks as written now, each with the lines it came from.
     let mut old: Vec<(String, (usize, usize), bool)> = vec![];
     {
-        let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None };
+        let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None, skip_mindmap_root: None };
         let mut prev_list = false;
         let mut seq = 0u32;
         // `pieces` drops empty blocks; walk the same way to keep each span.
@@ -1931,7 +1938,7 @@ fn preserve_body(norm: &str, pieces: &[Piece], opts: &Options, strict: bool, lea
                 // Two lists the file set apart (`* a`, blank, `+ b`; `1)` then `1.`) stay apart: Obsidian reads them as two.
                 let lists = pieces[j - 1].list && p.list;
                 // Paragraphs Obsidian's lines hold apart either way keep the file's spacing, edited or not.
-                let soft = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None }.soft(&pieces[j - 1], p);
+                let soft = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None, skip_mindmap_root: None }.soft(&pieces[j - 1], p);
                 // An HTML block keeps the file's spacing to its neighbour too, edited or not (`<div>`
                 // right under a paragraph, `</details>` right under its words, as Obsidian users write them).
                 let html = pieces[j - 1].html || p.html;
@@ -2250,7 +2257,7 @@ fn reads_as(body: &str, canonical: &str, opts: &Options) -> bool {
     if let Some(dir) = opts.base { resolve_images(&mut blocks, dir); }
     if let Some(dir) = opts.dir { resolve_page_images(&mut blocks, dir, opts.library_dir.filter(|_| !opts.relocating)); }
     if let Some((dir, vault)) = opts.wiki { wiki_images(&mut blocks, dir, vault); }
-    let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None };
+    let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0, nest: None, skip_mindmap_root: None };
     let mut pieces = w.pieces(&blocks);
     w.lines(&mut pieces);
     joined(&pieces) == canonical
@@ -2728,7 +2735,7 @@ fn run_on(out: &mut String, from: usize, next: &str) -> Option<usize> {
 /// is not the writer's formatting: fold state, column widths (fitted to the
 /// text on reading), empty paragraphs and whitespace.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Loss { IconCover, Colors, LineBreaks, Align, Indent, HeadingNumbers, DeepHeadings, CodeOptions, Callout, Grid, Table, ImageSize, Files, Embeds, Objects, Board, DataTable, Countdown, SubPages, Unknown,
+pub enum Loss { IconCover, Colors, LineBreaks, Align, Indent, HeadingNumbers, DeepHeadings, CodeOptions, Callout, Grid, Table, ImageSize, Files, Embeds, Objects, Board, MindMap, DataTable, Countdown, SubPages, Unknown,
     /// The other way: a Markdown file's front matter, which a document has no place for.
     FrontMatter }
 
@@ -2784,6 +2791,7 @@ fn lost_in(bs: &[Block], cell: bool, out: &mut std::collections::BTreeSet<Loss>)
             BlockKind::File(_) => add(Loss::Files),
             BlockKind::Embed { view: FileView::Card, .. } | BlockKind::Embed { height: Some(_), .. } => add(Loss::Embeds),
             BlockKind::Board(_) => add(Loss::Board),
+            BlockKind::MindMap(_) => add(Loss::MindMap),
             BlockKind::DataTable(_) => add(Loss::DataTable),
             BlockKind::Countdown(_) => add(Loss::Countdown),
             BlockKind::SubPageList => add(Loss::SubPages),
@@ -4914,7 +4922,7 @@ mod tests {
         let cell = |s: &str| TableCell { blocks: vec![Block::text(s)], ..TableCell::empty() };
         let t = Table { markdown_widths: None, col_widths: vec![], header_rows: 1, header_col: false, caption: None, rows: vec![vec![cell("a"), cell("b|c")], vec![cell("1")]], nowrap: vec![] };
         let opts = Options::default();
-        let mut writer = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
+        let mut writer = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None, skip_mindmap_root: None };
         assert_eq!(table(&t, &mut writer), "| a | b\\|c |\n| --- | --- |\n| 1 |  |");
         // 表注写在表格上一行,与表格隔一个空行;公式仍是 $…$ 源码。
         let mut captioned = t.clone();

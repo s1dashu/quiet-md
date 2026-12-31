@@ -13,6 +13,8 @@ pub enum DocKind {
     Doc,
     /// 画板: a `.excalidraw` file (Excalidraw's own JSON).
     Board,
+    /// 思维导图: a `.mindmap` file (MindMap JSON).
+    MindMap,
     /// 数据表: a `.sqlite` file (`table::sqlite`). Read and written by the
     /// table itself; the store only knows it as a page holding one 数据表 block.
     Table,
@@ -26,6 +28,7 @@ impl DocKind {
         match self {
             DocKind::Doc => if markdown { "md" } else { "xml" },
             DocKind::Board => "excalidraw",
+            DocKind::MindMap => "mindmap",
             DocKind::Table => "sqlite",
         }
     }
@@ -77,7 +80,7 @@ pub fn is_code_name(name: &str) -> bool {
 pub fn is_listed_name(name: &str) -> bool { kind_of_name(name).is_some() || is_code_name(name) }
 
 /// The files a folder lists, by extension in any case: their kind, and whether Markdown.
-pub const LIBRARY_FILES: [(&str, DocKind, bool); 11] = [
+pub const LIBRARY_FILES: [(&str, DocKind, bool); 12] = [
     ("xml", DocKind::Doc, false),
     ("md", DocKind::Doc, true), ("markdown", DocKind::Doc, true), ("mdown", DocKind::Doc, true),
     // MDX (Mintlify, Docusaurus, Nextra docs): Markdown whose JSX and `import` lines are kept as they are.
@@ -89,6 +92,7 @@ pub const LIBRARY_FILES: [(&str, DocKind, bool); 11] = [
     // A PDF, read and never written (`pdf_doc`, #715).
     ("pdf", DocKind::Doc, false),
     ("excalidraw", DocKind::Board, false),
+    ("mindmap", DocKind::MindMap, false),
     ("sqlite", DocKind::Table, false),
 ];
 
