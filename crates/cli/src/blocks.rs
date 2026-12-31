@@ -189,8 +189,9 @@ pub fn section_at<'a>(doc: &'a Document, path: &[usize]) -> &'a [Block] {
 }
 
 /// Markdown read in as blocks (blank lines separate paragraphs, as in a file).
-pub fn from_markdown(md: &str) -> Vec<Block> {
-    let off = fdl_core::api::convert::paste::Off { file: true, ..Default::default() };
+/// `alt`: for a Markdown file, which keeps a picture's alt text.
+pub fn from_markdown(md: &str, alt: bool) -> Vec<Block> {
+    let off = fdl_core::api::convert::paste::Off { file: true, alt, ..Default::default() };
     fdl_core::api::convert::paste::markdown_to_blocks(md, off)
 }
 

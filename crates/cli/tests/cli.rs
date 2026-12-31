@@ -1815,3 +1815,21 @@ fn swapped_tables_with_the_same_headers_keep_their_cards() {
     assert!(saved.contains("new.pdf") && !saved.contains("b.pdf") && saved.contains(r#"<source path="a.pdf""#), "{saved}");
     assert_eq!(saved.matches("<source ").count(), 1);
 }
+
+/// #1069: a picture path relative to a Markdown file stays as written, with its alt text,
+/// and the returned ref works at once.
+#[test]
+fn markdown_picture_paths_are_read_from_the_file() {
+    let lib = library(&[]);
+    let dir = lib.join("a").join("b");
+    std::fs::create_dir_all(dir.join("assets/note")).unwrap();
+    std::fs::write(dir.join("assets/note/diagram.png"), b"png").unwrap();
+    std::fs::write(dir.join("note.md"), "Start.\n").unwrap();
+    let w = json(&lib, &["insert", "a/b/note.md#1", "--md", "![Diagram](assets/note/diagram.png)"]);
+    let md = std::fs::read_to_string(dir.join("note.md")).unwrap();
+    assert!(md.contains("![Diagram](assets/note/diagram.png)"), "{md}");
+    let at = format!("a/b/note.md{}", w["inserted"][0]["ref"].as_str().unwrap());
+    ok(&lib, &["replace", &at, "--md", "![Again](assets/note/diagram.png)"]);
+    let md = std::fs::read_to_string(dir.join("note.md")).unwrap();
+    assert!(md.contains("![Again](assets/note/diagram.png)"), "{md}");
+}

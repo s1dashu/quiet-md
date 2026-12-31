@@ -869,10 +869,10 @@ impl Session {
     /// New blocks from `md` for document `i`.
     fn new_blocks(&mut self, i: usize, a: &Value) -> R<Vec<Block>> {
         let md = need(a, "md")?;
-        let mut b = blocks::from_markdown(md);
+        let (markdown, top, path) = (self.docs[i].kind == "md", self.docs[i].top.clone(), self.docs[i].path.clone());
+        let mut b = blocks::from_markdown(md, markdown);
         if b.is_empty() { return Err(fail("bad_args", "the Markdown holds no blocks")); }
-        let (markdown, top) = (self.docs[i].kind == "md", self.docs[i].top.clone());
-        self.link(&mut b, markdown, &top)?;
+        self.link(&mut b, markdown, &top, &path)?;
         Ok(b)
     }
 
@@ -881,13 +881,23 @@ impl Session {
     /// `markdown`: for a Markdown file, which keeps `[[…]]` as it is written
     /// (its links are by name), so they are only checked.
     /// `top`: the top-level folder the document is in, whose assets take the pictures.
-    fn link(&mut self, list: &mut [Block], markdown: bool, top: &str) -> R<()> {
+    /// `path`: the document's, from which a Markdown file's relative picture paths are read.
+    fn link(&mut self, list: &mut [Block], markdown: bool, top: &str, path: &str) -> R<()> {
         let dir = self.top_dir(top);
+        // With one top-level folder, paths do not start with its name (`full_path`).
+        let page = dir.join(if self.alone { path } else { path.split_once('/').map_or(path, |(_, rel)| rel) });
         let assets = fdl_core::api::library::library_paths::assets_in(&dir);
         let mut err = None;
         blocks::each_block(list, &mut |b| {
             let BlockKind::Image { src, .. } = &mut b.kind else { return };
-            let Some((from, to)) = crate::library::picture_copy(&dir, &assets, src, self.assets.len()) else { return };
+            let Some((from, to)) = crate::library::picture_copy(&dir, &assets, src, self.assets.len()) else {
+                // Left relative, the writer would read it from the library's folder, not the file's.
+                if markdown && !src.contains("://") && !src.starts_with("data:") && let Some(page_dir) = page.parent() {
+                    let file: std::path::PathBuf = page_dir.join(fdl_core::api::util::paths::percent_decode(src)).components().collect();
+                    if file.is_file() { *src = file.to_string_lossy().into_owned(); }
+                }
+                return;
+            };
             if self.sandbox { err.get_or_insert_with(|| fail("sandbox", format!("a script cannot bring in {}", from.display())).hint("insert the picture with `quiet insert` from the shell")); return; }
             *src = to.to_string_lossy().into_owned();
             self.assets.push((from, to));
@@ -982,7 +992,7 @@ impl Session {
         let i = self.doc_arg(a)?;
         let id = blocks::resolve(&self.docs[i].doc, need(a, "at")?)?;
         let text = match arg(a, "text") {
-            Some(t) => { let mut probe = vec![Block::text("")]; probe[0].text = blocks::inline_text(t, false); let (md, top) = (self.docs[i].kind == "md", self.docs[i].top.clone()); self.link(&mut probe, md, &top)?; Some((t.to_string(), probe.remove(0).text)) }
+            Some(t) => { let mut probe = vec![Block::text("")]; probe[0].text = blocks::inline_text(t, false); let (md, top, path) = (self.docs[i].kind == "md", self.docs[i].top.clone(), self.docs[i].path.clone()); self.link(&mut probe, md, &top, &path)?; Some((t.to_string(), probe.remove(0).text)) }
             None => None,
         };
         let done = a.get("done").and_then(Value::as_bool);
@@ -1113,7 +1123,7 @@ impl Session {
         }
         let doc = if kind == "board" { fdl_core::api::board::whiteboard::file_doc(fdl_core::api::board::whiteboard::Board::default(), &title) } else {
             let mut doc = Document { title: RichText::plain(&title), ..Default::default() };
-            if let Some(md) = arg(a, "md") { let mut b = blocks::from_markdown(md); self.link(&mut b, kind == "md", &top)?; if !b.is_empty() { doc.blocks = b; } }
+            if let Some(md) = arg(a, "md") { let mut b = blocks::from_markdown(md, kind == "md"); self.link(&mut b, kind == "md", &top, &path)?; if !b.is_empty() { doc.blocks = b; } }
             doc
         };
         let key = format!("d{}", self.docs.len() + 1);
