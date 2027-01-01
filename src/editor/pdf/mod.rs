@@ -838,7 +838,7 @@ impl Render for PdfView {
             return root.child(self.instead(window, cx)).into_any_element()
         }
         self.sweep_lifts(cx);
-        self.make_room();
+        self.make_room(cx);
         self.lay_out();
         self.follow_scroll(cx);
         let notes = if self.laid.is_some() { self.notes_view(window, cx) } else { None };

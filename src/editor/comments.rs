@@ -29,6 +29,49 @@ use std::rc::Rc;
 pub const CARD_W: f32 = 270.;
 pub(super) const PAD: f32 = 12.;
 pub const COLUMN: f32 = CARD_W + 2. * PAD + 1.;
+pub const COLUMN_MIN: f32 = 240.;
+pub const COLUMN_MAX: f32 = 640.;
+const PAGE_MIN: f32 = 360.;
+
+/// The 评论 column's width in a pane `pane_w` wide: `want` as dragged, else [`COLUMN`], kept
+/// between [`COLUMN_MIN`] and [`COLUMN_MAX`] while leaving at least `PAGE_MIN` for the page.
+pub fn column_width(want: Option<f32>, pane_w: f32) -> f32 {
+    let max = COLUMN_MAX.min((pane_w - PAGE_MIN).max(COLUMN));
+    want.unwrap_or(COLUMN).clamp(COLUMN_MIN, max)
+}
+
+/// A card's width inside a 评论 column `column_w` wide.
+pub fn card_width(column_w: f32) -> f32 { column_w - (COLUMN - CARD_W) }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ColResize { pub from_x: f32, pub start_w: f32, pub kept: Option<f32> }
+impl ColResize {
+    pub fn width_at(self, x: f32, pane_w: f32) -> Option<f32> {
+        if (x - self.from_x).abs() < 0.5 { return self.kept }
+        Some(column_width(Some(self.start_w + self.from_x - x), pane_w))
+    }
+}
+
+struct CommentWidth(Option<f32>);
+impl Global for CommentWidth {}
+
+pub(crate) fn init_wanted_width(cx: &mut App) {
+    if cx.has_global::<CommentWidth>() { return }
+    let Some(store) = cx.try_global::<crate::shared_store::SharedStore>() else { return };
+    let w = store.settings().comment_width.filter(|w| w.is_finite() && *w > 0.);
+    cx.set_global(CommentWidth(w));
+}
+
+pub fn wanted_width(cx: &App) -> Option<f32> { cx.try_global::<CommentWidth>().and_then(|g| g.0) }
+
+pub(crate) fn set_wanted_width(w: Option<f32>, save: bool, cx: &mut App) {
+    let w = w.filter(|w| w.is_finite() && *w > 0.);
+    cx.set_global(CommentWidth(w));
+    if save && let Some(store) = cx.try_global::<crate::shared_store::SharedStore>().cloned() {
+        let mut s = store.settings();
+        if s.comment_width != w { s.comment_width = w; let _ = store.save_settings(&s); }
+    }
+}
 /// The pane's head, 评论（N） and >>.
 pub(super) const HEAD: f32 = 40.;
 /// How far past the column's sides its cards' shadows may fall.
@@ -127,6 +170,9 @@ pub struct CommentUi {
     pub(super) drawn: Rc<Cell<f32>>,
     /// The empty space the cards need below the page's end, so the last one scrolls in whole.
     pub(super) room: f32,
+    /// The column's left edge being dragged, and the card width `heights` were measured at.
+    resize: Option<ColResize>,
+    card_w_seen: f32,
 }
 
 /// How long a card takes to slide to its new place (飞书: `transform 0.3s cubic-bezier(0, 0, 0.52, 1)`).
@@ -213,11 +259,12 @@ impl CommentUi {
                 _ => cx.notify(),
             } }),
         ];
+        init_wanted_width(cx);
         (CommentUi {
             // 设置 › 编辑 › 评论栏 需要时打开: a page opens with the pane folded, the top bar's 评论 opens it
             hidden: on_demand(), active: None, hover: None, draft: None, page_open: false, page_field, page_box: 1, history: false, reacting: None, new_field, reply_field, editing: None, edit_field, menu: None, menu_at: None, ctx_thread: None, removed: None, orphaned: 0,
             heights: Rc::default(), sel_seen: None, spans: Rc::default(), live: Rc::default(), generation: None, sheet: false,
-            at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(), pin_off: None, text_sel: None, shown_off: Rc::default(), slide: RefCell::default(), kept: HashMap::new(), end: Rc::default(), drawn: Rc::default(), room: 0., peek: Default::default(),
+            at: None, picked: vec![], at_box: Rc::default(), tools_box: Rc::default(), anchors_seen: RefCell::default(), pin_off: None, text_sel: None, shown_off: Rc::default(), slide: RefCell::default(), kept: HashMap::new(), end: Rc::default(), drawn: Rc::default(), room: 0., resize: None, card_w_seen: CARD_W, peek: Default::default(),
         }, subs)
     }
 }
@@ -368,6 +415,11 @@ impl Editor {
     /// The pane shows: the page has room for it and there is something to show.
     pub fn comment_column(&self) -> bool {
         !self.cm.hidden && self.wide() && (self.cm.draft.as_ref().is_some_and(|d| !d.page) || !self.pane_threads().is_empty())
+    }
+
+    /// What the open 评论 column takes from the right of the page.
+    pub fn comment_column_width(&self, cx: &App) -> f32 {
+        column_width(wanted_width(cx), self.pane_size().width.as_f32())
     }
 
     /// 评论（N）: the pane's threads, and a new one being written (飞书 counts it).
@@ -638,7 +690,8 @@ impl Editor {
             if f.is_focused(window) { d.focused = true } else if d.focused && f.text.trim().is_empty() { self.cm.draft = None; }
         }
         let pane = self.pane_size();
-        if !self.comment_column() { self.cm.kept.clear(); self.cm.room = 0.; }
+        init_wanted_width(cx);
+        if !self.comment_column() { self.cm.kept.clear(); self.cm.room = 0.; self.cm.resize = None; }
         // Code commented as a whole: a bar in the margin beside it.
         let bars = self.block_bars();
         let history = self.history_popover(window, cx);
@@ -660,6 +713,8 @@ impl Editor {
             if bars.is_empty() && marks.is_empty() && history.is_none() { return None }
             return Some(div().absolute().top_0().left_0().size_full().children(bars).children(marks).children(history).into_any_element());
         }
+        let col_w = self.comment_column_width(cx);
+        let card_w = card_width(col_w);
         // Cards in the order of their anchors.
         const DRAFT: &str = "\u{0}draft";
         let scrolled = self.cm.drawn.get();
@@ -702,6 +757,7 @@ impl Editor {
         // measured yet (just shown) puts every card straight where it goes, as the frame after will
         let now = web_time::Instant::now();
         let settled = cards.iter().all(|(id, _)| heights.contains_key(id));
+        let resizing = self.cm.resize.is_some();
         let mut moving = false;
         let ys: Vec<f32> = {
             let mut slide = self.cm.slide.borrow_mut();
@@ -710,7 +766,7 @@ impl Editor {
                 let at = |&(a, b, since): &(f32, f32, web_time::Instant)| { let t = now.duration_since(since).as_secs_f32() / SLIDE; if t >= 1. { b } else { a + (b - a) * ease(t) } };
                 let e = match slide.get(id) {
                     Some(e) if (e.1 - to).abs() < 0.5 => *e,
-                    Some(e) if settled => (at(e), to, now),
+                    Some(e) if settled && !resizing => (at(e), to, now),
                     _ => (to, to, now),
                 };
                 slide.insert(id.clone(), e);
@@ -723,6 +779,11 @@ impl Editor {
         // what a click on a card keeps: where it stands below its anchor
         let offs: HashMap<String, f32> = cards.iter().zip(&ys).map(|((id, a), y)| (id.clone(), y - a)).collect();
         self.cm.shown_off = Rc::new(offs);
+        if (self.cm.card_w_seen - card_w).abs() > 0.5 {
+            self.cm.card_w_seen = card_w;
+            let shown: HashSet<&str> = cards.iter().zip(&ys).filter(|((id, _), y)| **y <= view_h + 40. && **y + h(id) >= -40.).map(|((id, _), _)| id.as_str()).collect();
+            self.cm.heights.borrow_mut().retain(|k, _| shown.contains(k.as_str()));
+        }
         for ((id, _), y) in cards.iter().zip(ys) {
             if y > view_h + 40. || y + h(id) < -40. { continue }
             let card = if id == DRAFT { self.draft_card(typing, cx) } else {
@@ -735,18 +796,73 @@ impl Editor {
                 // this editor drawn again, not only the window: a pane beside the focused one is a cached view
                 if was.is_none_or(|w| (w - b.size.height.as_f32()).abs() > 0.5) { cx.defer(move |cx| cx.notify(me)); window.refresh(); }
             }, |_, _, _, _| {}).absolute().size_full();
-            body = body.child(div().absolute().left(px(PAD + SHADE)).top(px(y - HEAD)).w(px(CARD_W)).child(div().relative().child(card).child(measure)));
+            body = body.child(div().absolute().left(px(PAD + SHADE)).top(px(y - HEAD)).w(px(card_w)).child(div().relative().child(card).child(measure)));
         }
         // on the page's white, no rule beside it: a line would float under the top bar or claim its buttons
-        let col = div().id("cm-pane").absolute().top_0().right_0().bottom_0().w(px(COLUMN))
+        let col = div().id("cm-pane").absolute().top_0().right_0().bottom_0().w(px(col_w))
             .bg(pane_ground())
+            .children(crate::devtools::anchor_probe("cm-pane"))
             // no hitbox block: a pane behind (a split) is brought forward by its own press first, seen through it
             .on_mouse_move(|_, _, cx| cx.stop_propagation()).cursor_default()
             // a click on the pane's empty part puts the picked card down, as one on the page's blank does
             .on_mouse_down(MouseButton::Left, cx.listener(|e, _, _, cx| { cx.stop_propagation(); e.cm.menu = None; e.cm.reacting = None; if e.cm.active.take().is_some() | e.cm.text_sel.take().is_some() { cx.notify() } }))
             .child(body)
-            .child(self.column_head(cx));
+            .child(self.column_head(cx))
+            .child(self.column_resize_handle(col_w, cx))
+            .children(self.column_resize_overlay(cx));
         Some(div().absolute().top_0().left_0().size_full().children(bars).child(col).children(history).into_any_element())
+    }
+
+    /// The column's left edge: dragged to resize, double-clicked back to the default width.
+    fn column_resize_handle(&self, col_w: f32, cx: &mut Context<Self>) -> AnyElement {
+        let dragging = self.cm.resize.is_some();
+        let (me_move, me_up) = (cx.weak_entity(), cx.weak_entity());
+        let follow = canvas(|_, _, _| {}, move |_, _, window, _| {
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| if phase == DispatchPhase::Capture {
+                let _ = me_move.update(cx, |e, cx| {
+                    let Some(drag) = e.cm.resize else { return };
+                    if ev.pressed_button != Some(MouseButton::Left) { return e.end_comment_resize(window, cx) }
+                    let to = drag.width_at(f32::from(ev.position.x), e.pane_size().width.as_f32());
+                    if wanted_width(cx) != to { set_wanted_width(to, false, cx); cx.notify(); }
+                });
+            });
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                let _ = me_up.update(cx, |e, cx| e.end_comment_resize(window, cx));
+            });
+        }).absolute().size_0();
+        div().id("cm-resize").absolute().top_0().bottom_0().left(px(-6.)).w(px(15.)).group("cm-resize").cursor(CursorStyle::ResizeLeftRight)
+            .children(crate::devtools::anchor_probe("cm-resize"))
+            .child(div().absolute().top_0().bottom_0().left(px(5.)).w(px(2.)).rounded(px(1.))
+                .when(dragging, |d| d.bg(crate::theme::Theme::primary()))
+                .group_hover("cm-resize", |s| s.bg(crate::theme::Theme::primary())))
+            .child(follow)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                if ev.click_count >= 2 {
+                    e.cm.resize = None;
+                    set_wanted_width(None, true, cx);
+                    window.refresh();
+                    cx.notify();
+                    return;
+                }
+                e.cm.resize = Some(ColResize { from_x: f32::from(ev.position.x), start_w: col_w, kept: wanted_width(cx) });
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// While the column's edge is dragged, a layer over the window keeps the resize cursor.
+    fn column_resize_overlay(&self, _cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.cm.resize?;
+        Some(deferred(div().id("cm-resize-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ResizeLeftRight))
+            .with_priority(crate::design::layer::LIFT).into_any_element())
+    }
+
+    fn end_comment_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cm.resize.take().is_none() { return }
+        set_wanted_width(wanted_width(cx), true, cx);
+        window.refresh();
+        cx.notify();
     }
 
     /// The pane's head: 评论（N）, and >> to fold it.
@@ -1227,7 +1343,7 @@ impl Editor {
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().h(px(20.)).flex().items_center().gap(px(6.))
                     .child(div().flex_none().text_size(px(13.)).text_color(color::foreground()).child(r.author.clone()))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(px(12.)).text_color(color::muted_foreground())
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).text_color(color::muted_foreground())
                         .child(if r.edited.is_some() { format!("{} · {}", when(r.at), tr("已编辑", "edited")) } else { when(r.at) }))
                     .child(tools))
                 .child(body)
@@ -1674,5 +1790,30 @@ mod tests {
         // past it: to its foot and a little more, whichever way the page is scrolled
         assert_eq!(room_below(500.5, 300.), 241.);
         assert_eq!(room_below(-99.5, -300.), 241.);
+    }
+
+    #[core::prelude::v1::test]
+    fn the_column_opens_as_dragged_and_fits_the_pane() {
+        assert_eq!(column_width(None, 1200.), COLUMN);
+        assert_eq!(column_width(None, COLUMN_MIN_PANE), COLUMN);
+        assert_eq!(card_width(COLUMN), CARD_W);
+        assert_eq!(column_width(Some(440.), 1200.), 440.);
+        assert_eq!(card_width(440.), 415.);
+        // A narrower pane draws it narrower without dropping below COLUMN at the pane's minimum.
+        assert_eq!(column_width(Some(440.), 700.), 340.);
+        assert_eq!(column_width(Some(440.), COLUMN_MIN_PANE), COLUMN);
+        assert_eq!(column_width(Some(100.), 1200.), COLUMN_MIN);
+        assert_eq!(column_width(Some(1000.), 1600.), COLUMN_MAX);
+    }
+
+    #[core::prelude::v1::test]
+    fn a_dragged_edge_follows_the_pointer() {
+        let drag = |kept| ColResize { from_x: 900., start_w: COLUMN, kept };
+        assert_eq!(drag(None).width_at(780., 1200.), Some(COLUMN + 120.));
+        assert_eq!(drag(None).width_at(50., 1200.), Some(COLUMN_MAX));
+        assert_eq!(drag(None).width_at(1150., 1200.), Some(COLUMN_MIN));
+        // A press let go where it was leaves the width as it was.
+        assert_eq!(drag(None).width_at(900., 1200.), None);
+        assert_eq!(drag(Some(480.)).width_at(900., 700.), Some(480.));
     }
 }

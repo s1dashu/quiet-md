@@ -8,7 +8,7 @@ use super::layout::BOTTOM;
 use super::outline::{Shows, WIDTH};
 use super::{PdfView, select, side, tools};
 use crate::design::{Avatar, color};
-use crate::editor::comments::{CARD_GAP, CARD_H, CARD_W, COLUMN, COLUMN_MIN_PANE, HEAD, PAD, SLIDE, TAB_H, TAB_TOP, TOOL_H, card, ease, icon_btn, input_box, on_demand, send_row};
+use crate::editor::comments::{CARD_GAP, CARD_H, COLUMN_MIN_PANE, ColResize, HEAD, PAD, SLIDE, TAB_H, TAB_TOP, TOOL_H, card, card_width, column_width, ease, icon_btn, init_wanted_width, input_box, on_demand, send_row, set_wanted_width, wanted_width};
 use crate::editor_ui::TipExt;
 use crate::l10n::{text, tr};
 use gpui::{prelude::FluentBuilder, *};
@@ -32,8 +32,10 @@ pub(super) struct Notes {
     /// How far below its mark a card clicked stood: it stays there.
     pin: Option<(At, f32)>,
     shown: HashMap<At, f32>,
-    /// They stood there when the pages were last laid out.
-    there: bool,
+    /// What the column took from `area` when the pages were last laid out.
+    taken: f32,
+    resize: Option<ColResize>,
+    card_w_seen: f32,
     /// What the cards reach past the last page.
     pub room: f32,
 }
@@ -53,21 +55,29 @@ impl PdfView {
         out
     }
 
+    fn notes_pane_w(&self) -> f32 {
+        let w = self.whole.get().0;
+        w - if self.outline_shows(w) == Shows::Docked { WIDTH } else { 0. }
+    }
     /// There is room for them beside the pages.
     pub(super) fn notes_fit(&self) -> bool {
-        let w = self.whole.get().0;
-        !crate::theme::compact(w) && w - if self.outline_shows(w) == Shows::Docked { WIDTH } else { 0. } >= COLUMN_MIN_PANE
+        !crate::theme::compact(self.whole.get().0) && self.notes_pane_w() >= COLUMN_MIN_PANE
     }
     pub(super) fn notes_shown(&self) -> bool {
         self.notes_fit() && (self.edit.card.is_some() || !self.notes.folded.unwrap_or_else(on_demand) && !self.threads().is_empty())
     }
-    /// They come or go: the pages have that much less or more room in this very frame, not the next.
-    pub(super) fn make_room(&mut self) {
-        let now = self.notes_shown();
-        if std::mem::replace(&mut self.notes.there, now) == now { return }
+    fn notes_column_width(&self, cx: &App) -> f32 {
+        column_width(wanted_width(cx), self.notes_pane_w())
+    }
+    /// They come, go or change width: the pages have that much less or more room in this very frame, not the next.
+    pub(super) fn make_room(&mut self, cx: &mut Context<Self>) {
+        init_wanted_width(cx);
+        let now = if self.notes_shown() { self.notes_column_width(cx) } else { 0. };
+        let was = std::mem::replace(&mut self.notes.taken, now);
+        if (was - now).abs() < 0.5 { return }
         let mut b = self.area.get();
-        b.size.width += px(if now { -COLUMN } else { COLUMN });
-        if b.size.width > px(COLUMN) { self.area.set(b) }
+        b.size.width += px(was - now);
+        if b.size.width > px(60.) { self.area.set(b) }
     }
     fn fold_notes(&mut self, on: bool, cx: &mut Context<Self>) {
         if on { self.close_card(cx) }
@@ -87,7 +97,9 @@ impl PdfView {
     }
 
     pub(super) fn notes_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.notes_shown() { (self.notes.room, self.notes.pin) = (0., None); self.notes.slide.clear(); return None }
+        if !self.notes_shown() { (self.notes.room, self.notes.pin, self.notes.resize) = (0., None, None); self.notes.slide.clear(); return None }
+        let col_w = self.notes_column_width(cx);
+        let card_w = card_width(col_w);
         let (_, vy, _, vh) = self.window_on();
         let y = |page: usize, r: &Rect| self.sheets.all.get(page).map(|s| s.y + r.y0 * s.k - vy);
         let (open, mut at_new) = (self.edit.card.as_ref().map(|c| c.of), None);
@@ -117,13 +129,14 @@ impl PdfView {
         if (room - self.notes.room).abs() > 1. { self.notes.room = room; window.request_animation_frame() }
         let now = Instant::now();
         let settled = cards.iter().all(|c| heights.contains_key(&c.0));
+        let resizing = self.notes.resize.is_some();
         let mut moving = false;
         let slide = &mut self.notes.slide;
         slide.retain(|k, _| cards.iter().any(|c| c.0 == *k));
         for (y, (id, anchor)) in ys.iter_mut().zip(&cards) {
             let to = *y - anchor;
             let at = |&(a, b, since): &(f32, f32, Instant)| { let t = now.duration_since(since).as_secs_f32() / SLIDE; if t >= 1. { b } else { a + (b - a) * ease(t) } };
-            let e = match slide.get(id) { Some(e) if (e.1 - to).abs() < 0.5 => *e, Some(e) if settled => (at(e), to, now), _ => (to, to, now) };
+            let e = match slide.get(id) { Some(e) if (e.1 - to).abs() < 0.5 => *e, Some(e) if settled && !resizing => (at(e), to, now), _ => (to, to, now) };
             slide.insert(*id, e);
             let off = at(&e);
             moving |= (off - to).abs() > 0.25;
@@ -131,6 +144,11 @@ impl PdfView {
         }
         if moving { window.request_animation_frame() }
         self.notes.shown = cards.iter().zip(&ys).map(|(c, y)| (c.0, y - c.1)).collect();
+        if (self.notes.card_w_seen - card_w).abs() > 0.5 {
+            self.notes.card_w_seen = card_w;
+            let shown: std::collections::HashSet<At> = cards.iter().zip(&ys).filter(|(c, y)| **y <= vh + 40. && **y + h(&c.0) >= -40.).map(|(c, _)| c.0).collect();
+            self.notes.heights.borrow_mut().retain(|k, _| shown.contains(k));
+        }
         let mut body = div().absolute().top(px(HEAD)).left_0().right_0().bottom_0().overflow_hidden();
         for ((id, _), y) in cards.iter().zip(ys) {
             if y > vh + 40. || y + h(id) < -40. { continue }
@@ -139,10 +157,38 @@ impl PdfView {
                 let now = f32::from(b.size.height);
                 if hs.borrow_mut().insert(key, now).is_none_or(|w| (w - now).abs() > 0.5) { cx.defer(move |cx| cx.notify(me)); window.refresh() }
             }, |_, _, _, _| {}).absolute().size_full();
-            body = body.child(div().absolute().left(px(PAD)).top(px(y - HEAD)).w(px(CARD_W)).child(div().relative().child(self.note_card(*id, active == Some(*id), window, cx)).child(measure)));
+            body = body.child(div().absolute().left(px(PAD)).top(px(y - HEAD)).w(px(card_w)).child(div().relative().child(self.note_card(*id, active == Some(*id), window, cx)).child(measure)));
         }
         let title = if matches!(crate::l10n::lang(), crate::l10n::Lang::Zh | crate::l10n::Lang::ZhTw) { format!("评论（{n}）") } else { format!("{} ({n})", tr("评论", "Comments")) };
-        Some(div().id("pdf-notes").relative().flex_none().h_full().w(px(COLUMN)).cursor_default().on_mouse_move(|_, _, cx| cx.stop_propagation())
+        let dragging = self.notes.resize.is_some();
+        let (me_move, me_up) = (cx.weak_entity(), cx.weak_entity());
+        let follow = canvas(|_, _, _| {}, move |_, _, window, _| {
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| if phase == DispatchPhase::Capture {
+                let _ = me_move.update(cx, |v, cx| {
+                    let Some(drag) = v.notes.resize else { return };
+                    if ev.pressed_button != Some(MouseButton::Left) { return v.end_notes_resize(window, cx) }
+                    let to = drag.width_at(f32::from(ev.position.x), v.notes_pane_w());
+                    if wanted_width(cx) != to { set_wanted_width(to, false, cx); cx.notify(); }
+                });
+            });
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                let _ = me_up.update(cx, |v, cx| v.end_notes_resize(window, cx));
+            });
+        }).absolute().size_0();
+        let handle = div().id("pdf-notes-resize").absolute().top_0().bottom_0().left(px(-2.)).w(px(11.)).group("pdf-notes-resize").cursor(CursorStyle::ResizeLeftRight)
+            .child(div().absolute().top_0().bottom_0().left(px(1.)).w(px(2.)).rounded(px(1.))
+                .when(dragging, |d| d.bg(crate::theme::Theme::primary()))
+                .group_hover("pdf-notes-resize", |s| s.bg(crate::theme::Theme::primary())))
+            .child(follow)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                if ev.click_count >= 2 { v.notes.resize = None; set_wanted_width(None, true, cx); window.refresh(); cx.notify(); return }
+                v.notes.resize = Some(ColResize { from_x: f32::from(ev.position.x), start_w: col_w, kept: wanted_width(cx) });
+                cx.notify();
+            }));
+        let overlay = self.notes.resize.map(|_| deferred(div().id("pdf-notes-resize-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ResizeLeftRight))
+            .with_priority(crate::design::layer::LIFT).into_any_element());
+        Some(div().id("pdf-notes").relative().flex_none().h_full().w(px(col_w)).cursor_default().on_mouse_move(|_, _, cx| cx.stop_propagation())
             // on the column's own ground: the card open is put down
             .on_mouse_down(MouseButton::Left, cx.listener(|v, _, window, cx| { cx.stop_propagation(); window.focus(&v.focus, cx); v.close_card(cx); v.edit.picked = None; cx.notify() }))
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, _, cx| v.scroll_by(-f32::from(ev.delta.pixel_delta(px(20.)).y), cx)))
@@ -150,7 +196,16 @@ impl PdfView {
             .child(div().absolute().top_0().left_0().right_0().h(px(HEAD)).pl(px(PAD)).pr(px(PAD - 4.)).flex().items_center().bg(color::muted())
                 .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::MEDIUM).text_color(color::foreground()).child(title))
                 .child(icon_btn("pdf-notes-fold", "chevrons-right").tip(tr("收起评论", "Hide comments"), None).on_click(cx.listener(|v, _, _, cx| v.fold_notes(true, cx)))))
+            .child(handle)
+            .children(overlay)
             .into_any_element())
+    }
+
+    fn end_notes_resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notes.resize.take().is_none() { return }
+        set_wanted_width(wanted_width(cx), true, cx);
+        window.refresh();
+        cx.notify();
     }
 
     /// The words an annotation marks, or what it is.
