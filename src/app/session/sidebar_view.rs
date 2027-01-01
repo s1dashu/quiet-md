@@ -93,7 +93,7 @@ impl Workspace {
                 let scroll = window.use_keyed_state("sidebar-pinned-scroll", cx, |_, _| ScrollHandle::new()).read(cx).clone();
                 fixed = fixed.child(div().id("sidebar-pinned").max_h(window.viewport_size().height / 3.)
                     .overflow_y_scroll().track_scroll(&scroll).child(rows)
-                    .child(crate::design::scroll::bar("sidebar-pinned", &scroll, 0.)));
+                    .child(self.sidebar.read(cx).pinned_bar.render(&scroll)));
             }
             fixed = fixed.child(div().h(px(GROUP_GAP - SECTION_TOP)));
         }
@@ -145,7 +145,7 @@ impl Workspace {
                         w.batch.update(cx, |b, _| b.tree_focus = true);
                         window.focus(&w.focus, cx);
                     }
-                })).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sidebar.read(cx).list_scroll).child(list).child(crate::design::scroll::bar("doc-list", &self.sidebar.read(cx).list_scroll, 0.)), cx))
+                })).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.sidebar.read(cx).list_scroll).child(list).child({ let s = self.sidebar.read(cx); s.list_bar.render(&s.list_scroll) }), cx))
             // A phone's drawer leaves the notes out: iOS tells what is new on the App Store.
             .when(!self.drawer(window), |d| d.children(crate::changelog::card(self.sidebar_w(window), cx.listener(|_, _, _, cx| cx.notify()), cx.listener(|w, _, _, cx| w.open_settings(crate::settings::Page::Changelog, cx)))))
             .child(foot)

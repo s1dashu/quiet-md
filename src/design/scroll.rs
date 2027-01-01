@@ -368,7 +368,7 @@ impl RenderOnce for KitBar {
                 let view = area.size.height;
                 let content = view + list.max_offset().y;
                 sb.overflows(content > view + px(1.), window);
-                if content <= view + px(1.) { return None; }
+                if content <= view + px(1.) { lane.set(Lane::default()); return None; }
                 let track = (view - ends - ends_b).max(px(1.));
                 let h = match sb.grab.get() { Some((_, _, h)) => h, None => (track * (view / content)).max(px(MIN)).min(track) };
                 let content = sb.grab.get().map_or(content, |(_, c, _)| c);
@@ -467,6 +467,7 @@ pub fn bar_corners(key: &'static str, handle: &ScrollHandle, top: f32, bottom: f
 
 /// The scrollbar of the box `handle` tracks, kept under `key`, in a surface rounded `r` (0: square):
 /// the box's last child (it paints over the box wherever the box is). Its room comes from `room`.
+/// Views that can be open in more than one window at once should own a `ScrollBar` directly.
 pub fn bar(key: &'static str, handle: &ScrollHandle, r: f32) -> impl IntoElement + use<> { keyed(key, r).render(handle) }
 
 /// The right padding `key`'s box adds while it overflows, beyond the `inset` its content keeps from
@@ -490,7 +491,7 @@ pub fn handle(key: &'static str) -> ScrollHandle {
 #[cfg(test)]
 mod tests {
     use super::{Duration, FADE, Fade};
-    use gpui::{Context, IntoElement, ParentElement, Render, Styled, Window, canvas, div};
+    use gpui::{AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window, canvas, div, px};
     use std::{cell::RefCell, rc::Rc};
 
     /// A view that steps a fade as a scroll area does, the pointer resting over it, each time it paints.
@@ -516,5 +517,65 @@ mod tests {
         for _ in 0..6 { frame(8); }
         let shown = seen.borrow().clone();
         assert!(!shown.is_empty() && shown.iter().all(|a| *a == 1.), "held at full under the pointer: {shown:?}");
+    }
+
+    struct ScrollBox { handle: ScrollHandle, bar: Rc<super::ScrollBar>, rows: usize }
+    impl Render for ScrollBox {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div().id("box").relative().w(px(200.)).h(px(120.)).overflow_y_scroll().track_scroll(&self.handle).flex().flex_col()
+                    .children((0..self.rows).map(|i| div().flex_none().h(px(24.)).child(format!("row {i}"))))
+                    .child(self.bar.render(&self.handle)),
+            )
+        }
+    }
+
+    /// A box that stops overflowing clears `lane` in the same prepaint so GPUI Kit's scrollbar
+    /// doesn't paint a stale thumb on the transition frame.
+    #[gpui::test]
+    fn non_overflowing_frame_clears_lane(cx: &mut gpui::TestAppContext) {
+        let bar = Rc::new(super::ScrollBar::default());
+        let (view, mut vcx) = crate::design::kit::test_window(cx, {
+            let bar = bar.clone();
+            move |_, cx| cx.new(|_| ScrollBox { handle: ScrollHandle::new(), bar, rows: 20 })
+        });
+        let step = |vcx: &mut gpui::VisualTestContext| {
+            vcx.executor().advance_clock(Duration::from_millis(16));
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+        };
+        step(&mut vcx);
+        step(&mut vcx);
+        assert!(bar.wide.get(), "overflowing box marks wide");
+        assert!(bar.lane.get().content > 0., "overflowing box populates lane");
+
+        vcx.update(|_, cx| view.update(cx, |b, cx| { b.rows = 1; cx.notify(); }));
+        step(&mut vcx);
+        assert!(!bar.wide.get(), "shrunk box clears wide");
+        assert_eq!(bar.lane.get().content, 0., "shrunk box clears stale lane");
+    }
+
+    /// Two windows with independent `ScrollBar`s (one overflowing, one not) never fight over
+    /// `wide` or `lane` across frames.
+    #[gpui::test]
+    fn separate_scrollbars_do_not_bleed_across_windows(cx: &mut gpui::TestAppContext) {
+        let (bar_a, bar_b) = (Rc::new(super::ScrollBar::default()), Rc::new(super::ScrollBar::default()));
+        let (_, mut va) = crate::design::kit::test_window(cx, {
+            let bar = bar_a.clone();
+            move |_, cx| cx.new(|_| ScrollBox { handle: ScrollHandle::new(), bar, rows: 20 })
+        });
+        let (_, mut vb) = crate::design::kit::test_window(cx, {
+            let bar = bar_b.clone();
+            move |_, cx| cx.new(|_| ScrollBox { handle: ScrollHandle::new(), bar, rows: 1 })
+        });
+        for _ in 0..4 {
+            va.executor().advance_clock(Duration::from_millis(16));
+            va.update(|window, _| window.refresh());
+            vb.update(|window, _| window.refresh());
+            va.run_until_parked();
+            vb.run_until_parked();
+        }
+        assert!(bar_a.wide.get() && bar_a.lane.get().content > 0., "overflowing window keeps its scrollbar");
+        assert!(!bar_b.wide.get() && bar_b.lane.get().content == 0., "non-overflowing window stays clear");
     }
 }
