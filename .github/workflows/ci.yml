@@ -607,10 +607,13 @@ jobs:
         if: needs.gate.outputs.linux == 'true'
         run: scripts/package-deb.sh
 
-      - name: Verify sign-in in installed deb and extracted AppImage
+      - name: Verify sign-in in extracted deb and AppImage
         if: needs.gate.outputs.linux == 'true'
         run: |
+          # package-deb.sh uninstalls the package after testing it.
+          dpkg-deb -x dist/linux/*.deb deb-root
           dist/linux/*.AppImage --appimage-extract >/dev/null
+          test -x deb-root/usr/bin/quiet && test -x squashfs-root/usr/bin/quiet
           python3 - <<'PY'
           import http.client, os, re, subprocess, tempfile, time, urllib.parse
           from pathlib import Path
@@ -652,7 +655,7 @@ jobs:
               print('Google sign-in rejected dummy code as expected')
 
 
-          for cli in ['/usr/bin/quiet', str(Path('squashfs-root/usr/bin/quiet').resolve())]:
+          for cli in ['deb-root/usr/bin/quiet', 'squashfs-root/usr/bin/quiet']:
               with tempfile.TemporaryDirectory() as tmp:
                   login(cli, Path(tmp))
           PY
