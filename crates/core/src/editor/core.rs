@@ -5,6 +5,7 @@
 //! the selection valid and records undo snapshots.
 
 use crate::model::*;
+use crate::props::{self, Kind, Value};
 use super::json::{self, JsonFormat, JsonFormatError};
 use std::cell::{Cell, RefCell};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -477,9 +478,13 @@ fn cjk(c: char) -> bool {
 
 // ------------------------------------------------------------------ core
 
+// A bare `key:` carries no type. Keep the ones chosen on this page with its undo steps, out of the file.
+type EmptyProps = HashMap<String, Kind>;
+
 #[derive(Clone)]
 struct Snapshot {
     doc: Kept,
+    empty_props: std::sync::Arc<EmptyProps>,
     sel: Selection,
     /// Rough heap size of what `doc` doesn't share with the step before it, for the undo budget.
     bytes: usize,
@@ -763,6 +768,7 @@ fn covers(outer: &[Seg], inner: &[Seg]) -> bool {
 #[derive(Clone)]
 pub struct Core {
     pub doc: Document,
+    empty_props: std::sync::Arc<EmptyProps>,
     pub sel: Selection,
     pub extra: Vec<Selection>,
     /// Set while whole blocks are selected (Esc, handle click, ⌘A, ⇧↑ at a block edge).
@@ -913,6 +919,7 @@ impl Core {
         let start = if doc.title.is_empty() || hidden { TITLE } else { first };
         Core {
             doc,
+            empty_props: Default::default(),
             extra: Vec::new(),
             sel: Selection::caret(Pos::new(start, 0)),
             block_sel: None,
@@ -1312,6 +1319,7 @@ impl Core {
         let scope = |p: Pos| new_units.iter().find(|u| u.id == p.block).and_then(|u| u.scope);
         let sel = if scope(anchor) == scope(head) { Selection { anchor, head } } else { Selection::caret(head) };
         self.checkpoint(EditKind::Other);
+        if next.props != self.doc.props { self.empty_props = self.empty_props_in(next.props.as_deref().unwrap_or_default()).into(); }
         self.doc = next;
         if self.doc.blocks.is_empty() { self.doc.blocks.push(Block::text("")); }
         self.normalize();
@@ -1362,7 +1370,7 @@ impl Core {
             let (mut doc, bytes) = Kept::of(&self.doc, self.undo.back().map(|s| &s.doc), known.as_ref().map(|d| &d.0).or(typed.as_ref()));
             doc.extra.clone_from(&self.extra);
             let bytes = bytes + std::mem::size_of_val(doc.extra.as_slice());
-            self.push_undo(Snapshot { doc, sel: self.sel, bytes, generation: Some(self.generation - 1) });
+            self.push_undo(Snapshot { doc, empty_props: self.empty_props.clone(), sel: self.sel, bytes, generation: Some(self.generation - 1) });
         }
         if self.group.0.is_some() { self.group.0 = Some(true); }
         self.last_edit = Some((kind, now, block));
@@ -1554,9 +1562,10 @@ impl Core {
         self.generation += 1;
         let (doc, mut kept, bytes) = s.doc.trade(std::mem::take(&mut self.doc));
         kept.extra = std::mem::replace(&mut self.extra, s.doc.extra.clone());
+        let empty_props = std::mem::replace(&mut self.empty_props, s.empty_props.clone());
         let bytes = bytes + std::mem::size_of_val(kept.extra.as_slice());
         self.doc = doc;
-        self.redo.push(std::sync::Arc::new(Snapshot { doc: kept, sel: self.sel, bytes, generation: None }));
+        self.redo.push(std::sync::Arc::new(Snapshot { doc: kept, empty_props, sel: self.sel, bytes, generation: None }));
         self.sel = s.sel;
         self.block_sel = None;
         self.cell_sel = None;
@@ -1575,9 +1584,10 @@ impl Core {
         self.generation += 1;
         let (doc, mut kept, bytes) = s.doc.trade(std::mem::take(&mut self.doc));
         kept.extra = std::mem::replace(&mut self.extra, s.doc.extra.clone());
+        let empty_props = std::mem::replace(&mut self.empty_props, s.empty_props.clone());
         let bytes = bytes + std::mem::size_of_val(kept.extra.as_slice());
         self.doc = doc;
-        self.push_undo(Snapshot { doc: kept, sel: self.sel, bytes, generation: None });
+        self.push_undo(Snapshot { doc: kept, empty_props, sel: self.sel, bytes, generation: None });
         self.sel = s.sel;
         self.block_sel = None;
         self.cell_sel = None;
@@ -2248,12 +2258,58 @@ impl Core {
         }
     }
 
+    /// An empty date, date-time or number still takes a value of that type.
+    pub fn prop_kind(&self, p: &props::Prop) -> Option<Kind> {
+        let kind = p.value.kind(&p.key);
+        if kind == Some(Kind::Text) && matches!(&p.value, Value::Text(s) if s.is_empty()) {
+            return self.empty_props.get(&p.key).copied().or(kind)
+        }
+        kind
+    }
+
+    pub fn set_prop(&mut self, key: &str, value: &Value) {
+        let yaml = props::set(self.doc.props.as_deref().unwrap_or_default(), key, value);
+        let mut empty = (*self.empty_props).clone();
+        if let Some(kind @ (Kind::Date | Kind::DateTime | Kind::Number)) = value.kind(key) && value.display().is_empty() {
+            empty.insert(key.to_string(), kind);
+        } else {
+            empty.remove(key);
+        }
+        self.write_props(yaml, empty);
+    }
+
+    pub fn rename_prop(&mut self, from: &str, to: &str) {
+        let src = self.doc.props.as_deref().unwrap_or_default();
+        let yaml = props::rename(src, from, to);
+        if yaml == src { return }
+        let mut empty = (*self.empty_props).clone();
+        if let Some(kind) = empty.remove(from) { empty.insert(to.trim().to_string(), kind); }
+        self.write_props(yaml, empty);
+    }
+
+    fn empty_props_in(&self, yaml: &str) -> EmptyProps {
+        if self.empty_props.is_empty() { return EmptyProps::default() }
+        let mut empty = EmptyProps::default();
+        for p in props::parse(yaml) {
+            if let Some(&kind) = self.empty_props.get(&p.key) && matches!(p.value, Value::Text(s) if s.is_empty()) {
+                empty.insert(p.key, kind);
+            }
+        }
+        empty
+    }
+
     /// 属性: the document's front matter becomes `yaml` (`props::set` and kin
     /// write it), one undo step; the caret stays where it is.
     pub fn set_props(&mut self, yaml: String) {
-        if self.doc.props.as_deref().unwrap_or("") == yaml { return }
+        let empty = self.empty_props_in(&yaml);
+        self.write_props(yaml, empty);
+    }
+
+    fn write_props(&mut self, yaml: String, empty: EmptyProps) {
+        if self.doc.props.as_deref().unwrap_or("") == yaml && *self.empty_props == empty { return }
         self.checkpoint(EditKind::Other);
         self.doc.props = Some(yaml);
+        self.empty_props = std::sync::Arc::new(empty);
     }
 
     /// The 日期提醒 at `p`.
@@ -6597,7 +6653,7 @@ mod tests {
         assert_eq!(c.undo.len(), UNDO_STEPS);
         // Huge steps: memory wins, down to the minimum.
         for _ in 0..UNDO_MIN_STEPS + 5 {
-            c.push_undo(Snapshot { doc: Kept::default(), sel: c.sel, bytes: UNDO_BYTES / 4, generation: None });
+            c.push_undo(Snapshot { doc: Kept::default(), empty_props: Default::default(), sel: c.sel, bytes: UNDO_BYTES / 4, generation: None });
         }
         assert_eq!(c.undo.len(), UNDO_MIN_STEPS);
         assert!(c.undo());

@@ -2,7 +2,7 @@
 //! (docs/design/front-matter.md). Rows of name and value, drawn as the data
 //! table's 记录详情 draws a record's fields; a name's menu changes its type,
 //! renames or removes it; 源码 edits the YAML itself. Every change is one
-//! `Core::set_props` (one undo step); the text it writes comes from
+//! undo step in `Core`; the text it writes comes from
 //! `fdl_core::props`, which rewrites only the lines of the property changed.
 
 use super::overlays::at;
@@ -145,10 +145,13 @@ impl Editor {
         let src = self.props_src();
         match what {
             PropEdit::Value(k) => {
-                let kind = props::get(&src, &k).and_then(|p| p.value.kind(&k)).unwrap_or(Kind::Text);
-                self.write_props(props::set(&src, &k, &Value::typed(kind, &text)), window, cx);
+                let kind = props::get(&src, &k).and_then(|p| self.core.prop_kind(&p)).unwrap_or(Kind::Text);
+                self.set_prop(&k, Value::typed(kind, &text), window, cx);
             }
-            PropEdit::Key(k) => self.write_props(props::rename(&src, &k, key_typed(&text)), window, cx),
+            PropEdit::Key(k) => {
+                self.core.rename_prop(&k, key_typed(&text));
+                self.changed_preserving_viewport(window, cx);
+            }
             PropEdit::NewKey => {
                 let k = key_typed(&text).to_string();
                 if k.is_empty() { cx.notify(); return }
@@ -182,8 +185,8 @@ impl Editor {
     }
 
     fn set_prop(&mut self, key: &str, v: Value, window: &mut Window, cx: &mut Context<Self>) {
-        let src = self.props_src();
-        self.write_props(props::set(&src, key, &v), window, cx);
+        self.core.set_prop(key, &v);
+        self.changed_preserving_viewport(window, cx);
     }
 
     fn close_date_menu(&mut self) { if matches!(self.menu, Some(Menu::PropDate { .. })) { self.menu = None } }
@@ -203,7 +206,7 @@ impl Editor {
         self.menu = None;
         let src = self.props_src();
         let Some(p) = props::get(&src, key) else { return };
-        let v = match (p.value.kind(key), day) {
+        let v = match (self.core.prop_kind(&p), day) {
             (Some(Kind::DateTime), Some((y, m, d))) => {
                 let time = match &p.value { Value::DateTime(s) if s.len() >= 16 => s[11..16].to_string(), _ => "00:00".into() };
                 Value::DateTime(format!("{y:04}-{m:02}-{d:02}T{time}"))
@@ -212,7 +215,7 @@ impl Editor {
             (_, Some((y, m, d))) => Value::Date(format!("{y:04}-{m:02}-{d:02}")),
             (_, None) => Value::Date(String::new()),
         };
-        self.write_props(props::set(&src, key, &v), window, cx);
+        self.set_prop(key, v, window, cx);
         self.refocus_page(window, cx);
     }
 
@@ -284,7 +287,7 @@ impl Editor {
         for p in props::parse(&src) {
             if !seen.insert(p.key.clone()) { continue }
             let key = p.key.clone();
-            let kind = p.value.kind(&key);
+            let kind = self.core.prop_kind(&p);
             let glyph = kind.map_or("braces", Kind::glyph);
             let menu_open = matches!(&self.menu, Some(Menu::Prop { key: k }) if *k == key);
             let key_cell = match &editing {
@@ -391,7 +394,7 @@ impl Editor {
         let b = self.props_ui.key_bounds.borrow().get(key).copied()?;
         let src = self.props_src();
         let p = props::get(&src, key)?;
-        let kind = p.value.kind(key);
+        let kind = self.core.prop_kind(&p);
         let muted = color::muted_foreground();
         let stop = |i: MenuItem| i.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let mut menu = Popover::new("prop-menu").menu().w(px(crate::design::menu_w::SM)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -421,3 +424,6 @@ impl Editor {
         Some(at(self.rel(pos), corner, menu))
     }
 }
+
+#[cfg(test)]
+mod tests;
