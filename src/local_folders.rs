@@ -27,10 +27,17 @@ pub(crate) fn add_folder_label() -> &'static str { if cfg!(target_family = "wasm
 #[cfg(test)]
 mod tests {
     /// What `Confirm::AddFolder` says, by its Chinese key.
-    const TEXTS: [&str; 4] = ["添加「{}」？", "这个文件夹里有 {} 多个文件。", "Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。", "添加"];
+    const TEXTS: [&str; 6] = [
+        "把「{}」添加到侧栏？",
+        "这个文件夹里有 {} 多个文件。",
+        "Quiet 只列出笔记和支持的文件，会跳过依赖、构建产物和 .gitignore 忽略的内容；添加后会在里面建一个隐藏的 .quiet 文件夹。",
+        "文件夹会留在原处，不复制也不改动原有文件。",
+        "文件夹会留在原处，不复制也不改动原有文件。只在里面建一个隐藏的 .quiet 文件夹，用来放索引和历史版本。",
+        "添加",
+    ];
 
     #[test]
-    fn every_language_asks_before_adding_a_big_folder() {
+    fn every_language_asks_before_adding_a_folder() {
         for l in crate::l10n::Lang::ALL.into_iter().filter(|l| !matches!(l, crate::l10n::Lang::Zh | crate::l10n::Lang::En)) {
             for k in TEXTS { assert!(crate::l10n::get(l, k).is_some(), "{l:?}: {k}"); }
         }

@@ -415,7 +415,7 @@ pub enum Confirm {
     Import { what: DropImport, target: crate::sidebar_drop::SidebarDropAt },
     /// 添加文件夹… on a very big folder, or clicking a standalone file's parent breadcrumb: add it?
     /// The first one is asked about; `adopt` transitions the open standalone file once listed.
-    AddFolder { ask: Vec<(std::path::PathBuf, fdl_core::shown::Survey)>, adopt: Option<String> },
+    AddFolder { ask: Vec<(std::path::PathBuf, fdl_core::shown::Survey)>, adopt: Option<String>, has_internal: bool },
     /// 设置 › 版本历史's 保存本机历史版本 turned off (#611): what that means, then off.
     HistoryOff,
     /// A link to a file that would run a program (`local_files::runs_program`): 运行 / 在访达中显示 / 取消.

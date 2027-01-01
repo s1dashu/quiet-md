@@ -166,7 +166,7 @@ impl Workspace {
             let _ = this.update_in(cx, |w, _, cx| {
                 let (plain, ask): (Vec<_>, Vec<_>) = looked.into_iter().partition(|(_, s)| *s == Survey::Plain);
                 w.add_folders_now(&plain.into_iter().map(|(d, _)| d).collect::<Vec<_>>(), cx);
-                if !ask.is_empty() { w.confirm = Some(crate::app::Confirm::AddFolder { ask, adopt: None }); cx.notify(); }
+                if !ask.is_empty() { w.confirm = Some(crate::app::Confirm::AddFolder { ask, adopt: None, has_internal: false }); cx.notify(); }
             });
         }).detach();
     }
@@ -183,12 +183,16 @@ impl Workspace {
             Err(e) => self.add_failed(e, cx),
             Ok(dir) => {
                 let tab = self.tabs.front();
-                let task = cx.background_executor().spawn(async move { let s = fdl_core::shown::survey(&dir); (dir, s) });
+                let task = cx.background_executor().spawn(async move {
+                    let has_internal = dir.join(fdl_core::library_paths::INTERNAL).exists();
+                    let s = if has_internal { Survey::Plain } else { fdl_core::shown::survey(&dir) };
+                    (dir, s, has_internal)
+                });
                 self.parent_survey = Some(cx.spawn_in(window, async move |this, cx| {
-                    let (dir, survey) = task.await;
+                    let (dir, survey, has_internal) = task.await;
                     let _ = this.update_in(cx, |w, _, cx| {
                         if w.confirm.is_some() || w.tabs.front() != tab || w.view != View::Doc || w.current.as_ref() != Some(&id) { return }
-                        w.confirm = Some(crate::app::Confirm::AddFolder { ask: vec![(dir, survey)], adopt: Some(id) });
+                        w.confirm = Some(crate::app::Confirm::AddFolder { ask: vec![(dir, survey)], adopt: Some(id), has_internal });
                         cx.notify();
                     });
                 }));
@@ -220,7 +224,7 @@ impl Workspace {
         let (dir, _) = ask.remove(0);
         if let Some(id) = adopt { return self.add_local_parent(id, dir, window, cx) }
         self.add_folders_now(&[dir], cx);
-        if !ask.is_empty() { self.confirm = Some(crate::app::Confirm::AddFolder { ask, adopt: None }); }
+        if !ask.is_empty() { self.confirm = Some(crate::app::Confirm::AddFolder { ask, adopt: None, has_internal: false }); }
     }
 
     fn add_folders_now(&mut self, dirs: &[PathBuf], cx: &mut Context<Self>) {
