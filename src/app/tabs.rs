@@ -61,6 +61,14 @@ impl Workspace {
     /// The tabs are drawn and worked here (not a phone's width).
     pub(crate) fn tabs_on(&self) -> bool { !self.tabs.compact.get() }
 
+    /// No row leads back to a standalone file. Protect it on a sidebar click, including
+    /// during its first read. Cold starts, links and history keep their usual destinations.
+    pub(crate) fn sidebar_open_in(&self, id: &str) -> OpenIn {
+        if self.current.as_deref() == Some(id) { return OpenIn::Here }
+        let reading = self.opening.as_deref().or(self.downloading.as_deref());
+        crate::tabs::sidebar_open(self.view, self.current.as_deref(), reading, |id| self.entries.iter().any(|e| e.id == id && e.meta.local()))
+    }
+
     /// The one way a page asked for is shown (`OpenIn`): every link, row, card, result and menu
     /// item that opens a page comes here, so a pinned tab is never replaced. True when that page
     /// is in front now (what follows, a heading or a block to reach, acts on it).
@@ -503,6 +511,45 @@ impl Workspace {
         self.tabs.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref())
             .filter(|s| s.current.as_deref().is_some_and(|c| self.store.same_file(c, id)))
             .filter_map(|s| s.editor.clone()).collect()
+    }
+
+    /// Keep each view's live editor, undo stack, subscription and save state. In particular
+    /// an unfocused split is visible and must not wait for a tab activation to show its text.
+    pub(crate) fn replace_tab_target(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        self.tabs.replace_id(old, new);
+        self.nav.replace_id(old, new);
+        let phone = &mut self.phone_nav;
+        for place in phone.stack.iter_mut().chain(&mut phone.seen).chain(&mut phone.under) {
+            if let crate::phone_nav::Place::Doc(id) = place && id == old { new.clone_into(id); }
+        }
+        if self.tab_pending.as_deref() == Some(old) { self.tab_pending = Some(new.to_string()); }
+        let current = self.current.as_deref() == Some(old);
+        if current { self.current = Some(new.to_string()); }
+        let locked = self.store.lock_of(new).is_some();
+        if let Some(row) = self.entries.iter().find(|e| e.id == new) {
+            let m = &row.meta;
+            for ed in self.all_editors() {
+                if ed.read(cx).doc_id != old { continue }
+                ed.update(cx, |e, cx| {
+                    new.clone_into(&mut e.doc_id);
+                    e.markdown = m.markdown;
+                    e.core.markdown = m.markdown;
+                    e.created = m.created;
+                    e.modified = m.modified;
+                    e.page_width = m.width;
+                    e.info = m.info;
+                    e.set_locked(locked, m.reading || m.only_read(), cx);
+                });
+                self.sync_editor_pages(new.to_string(), ed, cx);
+            }
+        }
+        if current && self.view == View::Doc {
+            if cx.active_window() == Some(self.window) && self.store.set_active(new) { cx.defer(crate::app::settings::top_switched); }
+            self.reveal_in_tree(new, cx);
+        }
+        self.schedule_view_state(cx);
+        self.tabs_changed(cx);
+        cx.notify();
     }
 
     /// The pages open in the tabs behind, each with its editor.

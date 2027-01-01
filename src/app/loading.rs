@@ -59,7 +59,7 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
     match cx.foreground_executor().block_with_timeout(if over || big { Duration::ZERO } else { WAIT }, task) {
         Ok(done) => {
             let entries = finish(store, done);
-            cx.global_mut::<Load>().done = Some(Instant::now());
+            if !store.loading() { cx.global_mut::<Load>().done = Some(Instant::now()); }
             crate::devtools::mark("listed");
             fdl_core::perf::mark_n("listed", entries.len());
             Some(entries)
@@ -72,7 +72,7 @@ fn start(store: &mut crate::shared_store::SharedStore, keys: Vec<String>, over: 
                     let back = Instant::now();
                     let mut store = cx.global::<crate::shared_store::SharedStore>().clone();
                     let entries = finish(&mut store, done);
-                    cx.global_mut::<Load>().done = Some(back);
+                    if !store.loading() { cx.global_mut::<Load>().done = Some(back); }
                     let taken = back.elapsed();
                     for handle in crate::app::workspaces(cx).into_iter() {
                         let entries = entries.clone();

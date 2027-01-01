@@ -219,8 +219,9 @@ impl Workspace {
     }
 
     fn read_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let ok = if self.tabs.front_pinned() || self.tab_showing(id).is_some() {
-            self.open_in(id, crate::shell::OpenIn::Here, window, cx)
+        let how = self.sidebar_open_in(id);
+        let ok = if how == crate::shell::OpenIn::Tab || self.tabs.front_pinned() || self.tab_showing(id).is_some() {
+            self.open_in(id, how, window, cx)
         } else { self.try_open(id, window, cx) };
         if ok { window.focus(&self.notes.focus, cx); cx.notify(); }
         ok
@@ -231,7 +232,7 @@ impl Workspace {
         let keep = self.current.as_ref().filter(|id| self.view == View::Doc && self.notes.rows.iter().any(|r| &r.id == *id));
         let first = keep.cloned().or_else(|| self.notes.rows.first().map(|r| r.id.clone()));
         if let Some(first) = first { self.read_note(&first, window, cx); }
-        else { self.open(id, window, cx); }
+        else { self.open_in(id, self.sidebar_open_in(id), window, cx); }
         if crate::prefs::prefs().folder_name_unfolds { self.sidebar.update(cx, |s, _| s.expanded.insert(id.into())); }
         self.sidebar.update(cx, |s, _| s.here_from = None);
         cx.notify();

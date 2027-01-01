@@ -413,7 +413,9 @@ fn show_opened(id: String, here: AnyWindowHandle, to: Landing, cx: &mut App) {
     let windows: Vec<crate::app::Win> = std::iter::once(here).chain(cx.windows()).filter_map(|w| crate::app::Win::of(w, cx)).collect();
     for h in windows {
         let shown = h.update(cx, |w, window, cx| {
-            let Some(tab) = w.tab_showing(&id) else { return false };
+            // Deduplicate a second handoff while reading. Navigation still needs to finish that read.
+            let reading = w.view == crate::shell::View::Doc && w.opening.as_ref().or(w.downloading.as_ref()) == Some(&id);
+            let Some(tab) = w.tab_showing(&id).or_else(|| reading.then(|| w.tabs.front())) else { return false };
             w.activate_tab(tab, window, cx);
             w.focus_page(window, cx);
             bring_forward(window, cx);

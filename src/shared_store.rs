@@ -26,10 +26,10 @@ struct Shared {
     place_by_hand: bool,
     new_first: bool,
     auto_folders: Rc<crate::page_order::FolderSorts>,
-    /// The first listing is still running off the main thread (`loading`):
-    /// listing here reads no document, and whether anything was listed
-    /// (after a write) meanwhile.
-    loading: bool,
+    /// First listings in flight (startup or newly added folders), their waiters and
+    /// whether a list that skipped parsing is due to be refreshed when the last finishes.
+    loading: usize,
+    listing_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     listed_meanwhile: bool,
     /// `begin_relist` until `end_relist`.
     relisting: bool,
@@ -87,7 +87,7 @@ impl gpui::Global for SharedStore {}
 impl SharedStore {
     pub fn open() -> Self { Self::with_top_folders(TopFolders::load()) }
     pub fn with_top_folders(tops: TopFolders) -> Self {
-        let s = Self(Rc::new(RefCell::new(Shared { tops, active: None, entries: vec![], entries_gen: 0, rows: None, trash: vec![], place_by_hand: true, new_first: false, auto_folders: Default::default(), loading: false, listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)));
+        let s = Self(Rc::new(RefCell::new(Shared { tops, active: None, entries: vec![], entries_gen: 0, rows: None, trash: vec![], place_by_hand: true, new_first: false, auto_folders: Default::default(), loading: 0, listing_waiters: vec![], listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)));
         if let Some(r) = s.0.borrow().tops.first() { Store::set_active_dir(&r.path); }
         s.folders_changed();
         s
@@ -367,7 +367,7 @@ impl SharedStore {
     pub fn list(&mut self) -> Rows {
         {
             let mut sh = self.0.borrow_mut();
-            let parse = !sh.loading;
+            let parse = sh.loading == 0;
             sh.listed_meanwhile |= !parse;
             // Of an id two top-level folders come to hand out, the one the rows show it in keeps it.
             let Shared { tops, entries, .. } = &mut *sh;
@@ -391,23 +391,33 @@ impl SharedStore {
     /// The first listing goes off the main thread: until `end_loading`,
     /// `list` reads no document (one opened from the Finder still works).
     #[cfg(not(target_family = "wasm"))]
-    pub fn begin_loading(&self) { let mut sh = self.0.borrow_mut(); sh.loading = true; sh.listed_meanwhile = false; }
+    pub fn begin_loading(&self) { self.0.borrow_mut().loading += 1; }
     /// Takes over each top-level folder's `tree_writer` that listed it; true
     /// when something was written (and listed) meanwhile, so a `list` is due.
     #[cfg(not(target_family = "wasm"))]
     pub fn end_loading(&self, done: Vec<(String, Store)>) -> bool {
         let mut sh = self.0.borrow_mut();
         for (key, w) in done { if let Some(s) = sh.tops.store(&key) { s.adopt(w); } }
-        sh.loading = false;
+        sh.loading -= 1;
+        if sh.loading != 0 { return false }
+        for done in sh.listing_waiters.drain(..) { let _ = done.send(()); }
         std::mem::take(&mut sh.listed_meanwhile)
     }
-    pub fn loading(&self) -> bool { self.0.borrow().loading }
+    pub fn loading(&self) -> bool { self.0.borrow().loading != 0 }
+    /// Several folders can arrive at once. Wait for all their writers before changing ids.
+    pub fn when_listed(&self) -> Option<futures::channel::oneshot::Receiver<()>> {
+        let mut sh = self.0.borrow_mut();
+        if sh.loading == 0 { return None }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        sh.listing_waiters.push(tx);
+        Some(rx)
+    }
     /// Writers to list top-level folders `keys` again off the main thread, each with
     /// its library's `Store::writes` now; `None` while another listing runs.
     pub fn begin_relist(&self, keys: &[String]) -> Option<Vec<(String, u64, Store)>> {
         self.follow();
         let mut sh = self.0.borrow_mut();
-        if sh.relisting || sh.loading { return None }
+        if sh.relisting || sh.loading != 0 { return None }
         sh.relisting = true;
         Some(keys.iter().filter_map(|k| { let s = sh.tops.store(k)?; Some((k.clone(), s.writes(), s.tree_writer())) }).collect())
     }
@@ -486,7 +496,7 @@ impl SharedStore {
     fn separate(&self, key: &str) -> bool {
         let keys = {
             let mut sh = self.0.borrow_mut();
-            if sh.relisting || sh.loading || self.file_task_busy() { return false }
+            if sh.relisting || sh.loading != 0 || self.file_task_busy() { return false }
             let Shared { tops, entries, .. } = &mut *sh;
             tops.separate(key, |id, k| shown_in(entries, id, k))
         };
@@ -795,9 +805,48 @@ impl SharedStore {
     /// library already keeping it, else kept with the active top-level folder's 本机文件; with
     /// no top-level folder open, in the app's own library for them (#520, `TopFolders::loose`).
     pub fn open_local(&mut self, path: &Path) -> Result<String> {
-        let key = self.folder_of_path(path).or_else(|| self.0.borrow().tops.local_owner(path)).or_else(|| self.active_top());
+        // Its parent may have been added since it opened. A file the folder ignores still
+        // belongs to the store that registered it, even if that was the loose-files store.
+        let folder = self.folder_of_path(path);
+        let listed = folder.as_ref().is_some_and(|k| self.listed_file(k, path).is_some());
+        let key = if listed { folder } else { self.0.borrow().tops.local_owner(path).or(folder).or_else(|| self.active_top()) };
         let mut sh = self.0.borrow_mut();
         match key { Some(k) => sh.tops.store(&k).ok_or_else(no_folder)?.open_local(path), None => sh.tops.loose_store()?.open_local(path) }
+    }
+    /// Compare the paths the library already listed, without statting each file in the folder.
+    fn listed_file(&self, key: &str, path: &Path) -> Option<String> {
+        let dir = self.top_path(key)?;
+        let path = fdl_core::vfs::plain(path.fs_canonicalize().ok()?);
+        let rel = fdl_core::paths::portable_in(&path, &fdl_core::vfs::plain(dir.fs_canonicalize().ok()?))?;
+        self.listed(|all| all.iter().find(|(k, _)| k == key)?.1.iter()
+            .find(|e| !e.meta.local() && e.meta.folder.is_none() && e.meta.rel == rel).map(|e| e.id.clone()))
+    }
+
+    /// A standalone file now listed under its parent. Keep the bytes the editor read, including
+    /// when the file has since changed outside. No other library needs another disk walk.
+    pub fn adopt_local(&self, old: &str, key: &str) -> Result<Option<String>> {
+        let Some(path) = self.local_path(old) else { return Ok(None) };
+        let Some(new) = self.listed_file(key, &path) else { return Ok(None) };
+        let mut sh = self.0.borrow_mut();
+        let marks = sh.tops.store_of(old).and_then(|s| s.local_marks(old));
+        let Some(dest) = sh.tops.store(key) else { return Ok(None) };
+        let Some(file) = dest.file_path(&new) else { return Ok(None) };
+        if file != path && !file.fs_canonicalize().is_ok_and(|p| fdl_core::vfs::plain(p) == path) { return Ok(None) }
+        if !dest.prepare_local_adoption(&new, marks)? { return Ok(None) }
+        let source = sh.tops.store_of(old).ok_or_else(no_folder)?;
+        let scroll = source.scroll_top(old);
+        let baseline = source.release_local(old, &path)?;
+        let dest = sh.tops.store(key).unwrap();
+        if baseline.is_some() { dest.give_loaded(&new, baseline); }
+        if scroll.is_some() { dest.remember_scroll(&new, scroll); }
+        let meta = dest.touch(&new);
+        sh.tops.forget_owners();
+        for (_, rows) in &mut sh.entries {
+            rows.retain(|e| e.id != old);
+            if let Some(m) = &meta && let Some(e) = rows.iter_mut().find(|e| e.id == new) { e.meta.clone_from(m); }
+        }
+        sh.entries_gen += 1;
+        Ok(Some(new))
     }
     pub fn local_path(&self, id: &str) -> Option<PathBuf> { self.on(id, |s| s.local_path(id)).flatten() }
     /// A folder on disk; `None` the active top-level folder itself.
@@ -907,6 +956,105 @@ mod tests {
         let o = s.open_local(&other).unwrap();
         assert_eq!(s.top_of(&o).as_deref(), Some(key.as_str()));
         assert!(s.list().iter().any(|e| e.id == id));
+    }
+
+    #[test]
+    fn local_parent_adopts_the_saved_name_and_keeps_the_edit_baseline() {
+        let dir = fdl_core::vfs::TestDir::new("quiet-adopt").canonical();
+        let mut store = SharedStore::with_top_folders(TopFolders::transient());
+        let file = dir.join("Before.md");
+        fdl_core::vfs::write(&file, "first\n").unwrap();
+        let old = store.open_local(&file).unwrap();
+        let mut doc = store.load_for_edit(&old, false).unwrap();
+        doc.title = RichText::plain("After");
+        doc.blocks.push(Block::new(BlockKind::Text, RichText::plain("second")));
+        store.with(Some(&old), |s| s.save_editor_naming_later(&old, &doc)).unwrap();
+        let renamed = dir.join("After.md");
+        assert_eq!(store.local_path(&old), Some(renamed.clone()));
+        store.list();
+        let key = store.add_folder(&dir).unwrap();
+        assert!(store.adopt_local(&old, &key).unwrap().is_none(), "no page before the listing");
+        store.list();
+        assert!(store.with(Some(&old), |s| s.release_local(&old, &file)).is_err());
+        assert!(store.local_path(&old).is_some());
+        let saved = fdl_core::vfs::read_to_string(&renamed).unwrap();
+        assert!(saved.contains("second"));
+        // Something else wrote the file while it was being listed. A fresh baseline from
+        // disk would hide that edit from the live editor.
+        fdl_core::vfs::write(&renamed, "outside\n").unwrap();
+        let new = store.adopt_local(&old, &key).unwrap().unwrap();
+        assert_ne!(new, old);
+        assert_eq!(store.file_path(&new), Some(renamed.clone()));
+        assert!(store.top_of(&old).is_none() && store.local_path(&new).is_none());
+        let rows = store.listed_rows();
+        assert!(!rows.iter().any(|e| e.id == old));
+        assert!(rows.iter().any(|e| e.id == new && e.meta.markdown && e.meta.opened > 0));
+        let changed = store.with(Some(&new), |s| s.refresh_external(&new)).unwrap().unwrap();
+        assert!(changed.plain_text().contains("outside"));
+        assert_eq!(store.open_local(&renamed).unwrap(), new);
+        assert!(!store.list().iter().any(|e| e.meta.local()));
+        assert_eq!(fdl_core::vfs::read_to_string(&renamed).unwrap(), "outside\n");
+    }
+
+    #[test]
+    fn local_parent_keeps_markdown_details_on_reopen() {
+        let dir = fdl_core::vfs::TestDir::new("quiet-local-details");
+        let path = dir.join("Note.md");
+        let text = "| a | b |\n| --- | --- |\n| 1 | 2 |\n";
+        fdl_core::vfs::write(&path, text).unwrap();
+        let mut store = SharedStore::with_top_folders(TopFolders::transient());
+        let old = store.open_local(&path).unwrap();
+        let mut core = fdl_core::editor::core::Core::new(store.load_for_edit(&old, false).unwrap());
+        core.add_page_comment("Me", RichText::plain("keep this"));
+        let BlockKind::Table(t) = &mut core.doc.blocks[0].kind else { panic!() };
+        t.set_nowrap([1], true);
+        store.with(Some(&old), |s| s.save_editor_naming_later(&old, &core.doc)).unwrap();
+        let key = store.add_folder(&dir).unwrap();
+        let new = store.list().iter().find(|e| e.top == key && e.meta.markdown).unwrap().id.clone();
+        store.load_for_edit(&new, false).unwrap();
+        assert!(store.adopt_local(&old, &key).unwrap().is_none(), "another editor owns its baseline");
+        store.forget_loaded(&new);
+        assert_eq!(store.adopt_local(&old, &key).unwrap(), Some(new.clone()));
+        store.forget_loaded(&new);
+        store.list();
+        let doc = store.load_for_edit(&new, false).unwrap();
+        assert_eq!(doc.comments.len(), 1);
+        assert!(matches!(&doc.blocks[0].kind, BlockKind::Table(t) if t.nowrap(1)));
+        assert_eq!(fdl_core::vfs::read_to_string(&path).unwrap(), text);
+    }
+
+    #[test]
+    fn local_parent_ignored_file_reopens_with_the_same_registration() {
+        for with_library in [false, true] {
+            let other = fdl_core::vfs::TestDir::new("quiet-existing");
+            let dir = fdl_core::vfs::TestDir::new("quiet-ignored").canonical();
+            let mut store = SharedStore::with_top_folders(TopFolders::transient());
+            if with_library { store.add_folder(&other).unwrap(); }
+            let path = dir.join("draft.md");
+            fdl_core::vfs::write(&path, "draft\n").unwrap();
+            fdl_core::vfs::write(dir.join(".gitignore"), "draft.md\n").unwrap();
+            let old = store.open_local(&path).unwrap();
+            let key = store.add_folder(&dir).unwrap();
+            store.list();
+            assert!(store.adopt_local(&old, &key).unwrap().is_none());
+            assert_eq!(store.open_local(&path).unwrap(), old);
+            assert_eq!(store.list().iter().filter(|e| e.meta.local()).count(), 1);
+            assert!(store.load(&old).unwrap().plain_text().contains("draft"));
+        }
+    }
+
+    #[test]
+    fn local_parent_waits_for_overlapping_listings() {
+        let store = SharedStore::with_top_folders(TopFolders::transient());
+        store.begin_loading();
+        let mut first = store.when_listed().unwrap();
+        store.begin_loading();
+        let mut second = store.when_listed().unwrap();
+        store.end_loading(vec![]);
+        assert!(store.loading() && first.try_recv().unwrap().is_none() && second.try_recv().unwrap().is_none());
+        store.end_loading(vec![]);
+        assert!(store.when_listed().is_none());
+        assert!(first.try_recv().unwrap().is_some() && second.try_recv().unwrap().is_some());
     }
 
     #[test]

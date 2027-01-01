@@ -520,7 +520,9 @@ impl TopFolders {
         if self.loose.is_none() {
             let dir = if self.fixed || cfg!(test) { self.loose_tmp.insert(crate::vfs::TestDir::new("quiet-md-loose")).to_path_buf() } else { Self::loose_dir() };
             crate::vfs::create_dir_all(&dir)?;
-            let store = Store::open_at_as(dir.clone(), LOOSE_KEY)?;
+            // Fixed runs share the cache directory. Give each temporary library its own
+            // local index as well, or one test can forget another test's open files.
+            let store = if self.loose_tmp.is_some() { Store::open_at(dir.clone()) } else { Store::open_at_as(dir.clone(), LOOSE_KEY) }?;
             self.loose = Some(TopFolder { key: LOOSE_KEY.into(), path: dir, store: Some(store), error: None });
         }
         self.loose.as_mut().and_then(|r| r.store.as_mut()).ok_or_else(|| anyhow::anyhow!("还没有打开任何文件夹"))

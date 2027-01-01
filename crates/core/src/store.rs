@@ -4407,6 +4407,59 @@ impl Store {
     /// Where a 本机文件 is.
     pub fn local_path(&self, id: &str) -> Option<PathBuf> { self.index.get(id)?.path.as_ref().map(PathBuf::from) }
 
+    /// A standalone Markdown page keeps its table layout and comments outside the file.
+    pub fn local_marks(&self, id: &str) -> Option<(Meta, crate::comment_sidecar::Sidecar)> {
+        let m = self.index.get(id).filter(|m| m.local() && m.markdown)?;
+        let comments = self.comment_seen.borrow().get(id).cloned().unwrap_or_default();
+        if comments.is_empty() && m.table_widths.is_empty() && m.table_nowrap.is_empty() && m.table_merges.is_empty()
+            && m.folds.is_empty() && m.wraps.is_empty() && m.unwraps.is_empty() && m.code_captions.is_empty() { return None }
+        Some((m.clone(), comments))
+    }
+
+    /// Only switch compatible views. A .base changes from source to a table; a live
+    /// destination editor or an existing comment file has its own independent state.
+    pub fn prepare_local_adoption(&mut self, id: &str, marks: Option<(Meta, crate::comment_sidecar::Sidecar)>) -> Result<bool> {
+        if self.loaded.borrow().contains_key(id) { return Ok(false) }
+        let _lock = if marks.is_some() { Some(self.begin_write()?) } else { None };
+        let Some(m) = self.index.get(id) else { return Ok(false) };
+        if m.local() || m.obsidian_base() { return Ok(false) }
+        // A retry can find the same comments here if removing the old registration failed.
+        if m.markdown && self.comment_files(id).iter().any(|(_, c)| marks.as_ref().map(|(_, mine)| mine) != Some(c)) { return Ok(false) }
+        let Some((old, comments)) = marks else { return Ok(true) };
+        if !m.markdown { return Ok(false) }
+        let mut next = m.clone();
+        if next.table_widths.is_empty() { next.table_widths = old.table_widths; }
+        if next.table_nowrap.is_empty() { next.table_nowrap = old.table_nowrap; }
+        if next.table_merges.is_empty() { next.table_merges = old.table_merges; next.table_merge_keys = old.table_merge_keys; }
+        if next.folds.is_empty() { next.folds = old.folds; }
+        if next.wraps.is_empty() && next.unwraps.is_empty() { next.wraps = old.wraps; next.unwraps = old.unwraps; }
+        if next.code_captions.is_empty() { next.code_captions = old.code_captions; }
+        if next != *m { self.index.insert(id.to_string(), next); self.save_index()?; }
+        if !comments.is_empty() {
+            let dir = self.comments_base().join(&self.me.id);
+            crate::vfs::create_dir_all(&dir)?;
+            self.write_file(&dir.join(format!("{id}.json")), &serde_json::to_vec_pretty(&comments)?)?;
+            self.comment_seen.borrow_mut().insert(id.to_string(), comments);
+        }
+        Ok(true)
+    }
+
+    /// Its folder now owns this page. Release just the standalone registration and hand
+    /// back the editor's exact save baseline. A failed write leaves both in place.
+    pub fn release_local(&mut self, id: &str, path: &Path) -> Result<Option<String>> {
+        let _lock = self.begin_write()?;
+        anyhow::ensure!(self.local_path(id).as_deref() == Some(path), "文档在读取时被移动或删除了");
+        let old = self.index.remove(id).unwrap();
+        if let Err(e) = self.save_index() { self.index.insert(id.to_string(), old); return Err(e) }
+        self.view.get_mut().opened.remove(id);
+        self.view.get_mut().scroll.remove(id);
+        self.written.get_mut().remove(id);
+        self.comment_seen.get_mut().remove(id);
+        self.reads_as_gone(id);
+        self.parsed.remove(id);
+        Ok(self.take_loaded(id))
+    }
+
     /// 打开 a file where it is (本机文件): its document id, the one
     /// it already has when it was opened before. A file inside the library
     /// is the library's document.

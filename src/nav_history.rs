@@ -39,6 +39,15 @@ pub struct NavHistory {
     pub(crate) going: Option<(Dir, String)>,
 }
 
+impl NavHistory {
+    /// The same visit under a library id, with its forward trail intact.
+    pub(crate) fn replace_id(&mut self, old: &str, new: &str) {
+        for id in self.back.iter_mut().chain(&mut self.forward).chain(&mut self.at).chain(self.going.iter_mut().map(|(_, id)| id)) {
+            if id == old { new.clone_into(id); }
+        }
+    }
+}
+
 /// The 前往 menu.
 pub fn menu() -> Menu {
     use crate::l10n::tr;
