@@ -185,7 +185,8 @@ Gracias a todas las personas que han ayudado a construir Quiet. Los issues son b
 
 ## Novedades recientes
 
-- **0.2.20** (1 ene) En Mac con chip de Apple y Windows x64, escribe `[[` para enlazar una página, uno de sus títulos o una página nueva que creas al momento. En Markdown el enlace se guarda como `[[página]]` y aparece entre los retroenlaces. En Mac, pulsa la barra espaciadora en el Finder para ver Markdown, páginas de Quiet, pizarras y código con su formato. Al escribir ya no se espera a que se guarde en discos lentos o unidades en la nube, editar una línea de Markdown deja intacto el resto y las imágenes se siguen viendo al cambiar el nombre de una carpeta superior. También hay numeración opcional de títulos, estilos de tabla en los temas de documento y apertura directa de páginas HTML y pizarras de Excalidraw.
+- **0.2.21** (2 ene) Pega un bloque Mermaid para ver el diagrama y haz doble clic para editarlo con vista previa en vivo. La barra lateral se desliza, se conserva la estructura de las tablas al copiar y vuelven los paquetes para Linux x64.
+- **0.2.20** (1 ene) Enlaces wiki, Vista Rápida en Mac y numeración opcional de títulos.
 - **0.2.19** (28 dic) Las imágenes de la biblioteca se encuentran tras mover una nota Markdown, las carpetas con solo adjuntos siguen visibles y se corrigen las pestañas fijadas, la papelera y el pegado en celdas combinadas.
 - **0.2.18** (28 dic) Anotaciones y firmas en PDF, edición directa de código y texto y carpetas de tarjetas para notas Markdown.
 - **0.2.17** (25 dic) Vista opcional de tres columnas y mejoras al pegar imágenes, usar tablas Markdown e importar desde SiYuan.

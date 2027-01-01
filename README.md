@@ -222,7 +222,8 @@ Thanks to everyone who has helped build Quiet. Issues are welcome; for now we pr
 
 ## Recent updates
 
-- **0.2.20** (Jan 1) On Apple Silicon Macs and Windows x64, type `[[` to link a page, one of its headings or a page you create on the spot; `[[page]]` is kept as a wikilink in Markdown and listed among backlinks. On a Mac, press Space in the Finder to see Markdown, Quiet pages, boards and code laid out. Typing no longer waits for a slow disk or cloud drive, editing one line of Markdown leaves the rest as it was, and pictures survive a parent folder being renamed. Also new: optional heading numbers, table styles in document themes, and HTML pages and Excalidraw boards in Open With.
+- **0.2.21** (Jan 2) Paste a Mermaid code block to draw a diagram and double-click to edit it beside a live preview. The sidebar slides by default, copying across a table preserves its structure, and Linux x64 packages are back.
+- **0.2.20** (Jan 1) Wikilinks, Quick Look on Mac and optional heading numbers.
 - **0.2.19** (Dec 28) Library images found again after a Markdown note moves, folders with only attachments stay visible, and fixes for pinned tabs, the Trash and pasting into merged cells.
 - **0.2.18** (Dec 28) PDF annotations and signatures, in-place code and text editing, and card folders for Markdown notes.
 - **0.2.17** (Dec 25) Optional three-column layout, improved image pasting, Markdown tables and SiYuan imports.

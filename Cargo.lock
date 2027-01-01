@@ -2029,7 +2029,7 @@ dependencies = [
 
 [[package]]
 name = "fdl_core"
-version = "0.2.16"
+version = "0.2.21"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -6655,7 +6655,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_cli"
-version = "0.2.16"
+version = "0.2.21"
 dependencies = [
  "anyhow",
  "brotli-decompressor",
@@ -6688,7 +6688,7 @@ dependencies = [
 
 [[package]]
 name = "quiet_md"
-version = "0.2.16"
+version = "0.2.21"
 dependencies = [
  "accesskit",
  "accesskit_macos",

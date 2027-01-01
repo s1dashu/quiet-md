@@ -293,6 +293,254 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Protect private crash symbols
+        if: needs.gate.outputs.release == 'true'
+        shell: pwsh
+        run: |
+          @'
+          -----BEGIN CERTIFICATE-----
+          MIIEDjCCAnagAwIBAgIUGntocxMwerDQe8UQHvZBHIG/4QwwDQYJKoZIhvcNAQEL
+          BQAwJzElMCMGA1UEAwwcUXVpZXQgV2luZG93cyBTeW1ib2xzIDAuMi4yMTAeFw0y
+          NzAxMDExNzMxMDJaFw0yNzAxMDgxNzMxMDJaMCcxJTAjBgNVBAMMHFF1aWV0IFdp
+          bmRvd3MgU3ltYm9scyAwLjIuMjEwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGK
+          AoIBgQCq6xiiTuOiHQRIokVOZXMjXNInGEr3s1U96UQhuyLRd24zaHuvx83vZs0A
+          9EOo/a8dAGtU0UuEmORTpm8drX4WA/8NIEkSUkhaoCC6BheZyW9dp3wN/nML3pD7
+          8DdbkX2XOp/LCmlok6sUTghH4NBtb1P8MvWJhamZHymVRz6q1StcN35wDv6O7PQz
+          aoZZD7LXImV9zM0CuvJmbqWPjsNvvK3CZBmMHG4U1hjN+aHpqTNh8T7PESnTlISR
+          xcHKVg9KyXc2t0GHIkBfw5bVZ6sAhKDNztsyT8+cvPcGnRv63rPErlhHnKdWGhf9
+          7RZb2RvURgfJ964NHs0Tl9G12k78GYZp9jnPv38HHNzBjylV+xtQG1ztB9cCDqee
+          UiZ/SkXdbj23Yf0DQv3lCcVF6i9e7jmE1yW+DwJdSqVcBUcSwli1mgXdvzhDyUVd
+          0KIV99+DZR+4yDTYXC0vak2KInsVeKCVYcvt4xuBXprUdsWsnC8T6H5XKyVZ0+HI
+          wultXKMCAwEAAaMyMDAwHQYDVR0OBBYEFE8EE1Sjp6lgK96bC+YvC06r4zMCMA8G
+          A1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGBAJ053a06p7ZdMfsUTu/T
+          SkTEN26RnALRvgrPyekhJ0t/doYtexwVE59ET5cCPoFDpC8u0kJrebxb4o0nNbGv
+          ekbNUyEqeA60X5nCVJR9bQRUVfhojvtP4OL2unFONCvCy8JBSPPGR9h7/RFusb8r
+          qU4VtWRTRq06ypv7QCAhvFUOfg4Lh/oCCVMRjke95wvijW1doO+4Jm3l6BSywKmo
+          Q582ecxqajuY7S+UZU/Y5nEqF8VJbQcclvZFTcujIZFZZDg8kIG8gRkMtWSWJWZg
+          fWvSkDUKv2ewe5wUEAdqfmg3epM5nijSHUyGimakPp3eBFL/4kSoqtUSbFl7uMyy
+          +fGjqOMuqQGCrD2j9vSKEtCGudou6QH+VEdBwfgb30QXrzNL91dQ4S6cuMNC8/Lx
+          r/djzIAGBcMB1QsLXMLpoWD9k9+lLkHqV4Kq9ZKwV81/I9+ajzDHTdUbpaS5y+8r
+          lfzUnim9ciOWBJlnYL8LjkGRYy1ziD0V71t2jkigbgz5Ug==
+          -----END CERTIFICATE-----
+          '@ | Set-Content -Encoding ascii recipient.pem
+          openssl cms -encrypt -aes-256-cbc -binary -in target/dist/quiet_md.pdb -outform DER -out symbols.cms recipient.pem
+          if ($LASTEXITCODE -ne 0) { throw 'Symbol protection failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: needs.gate.outputs.release == 'true'
+        with:
+          name: windows-private-symbols
+          retention-days: 1
+          path: symbols.cms
+          if-no-files-found: error
+      - name: Upgrade from 0.2.20 and check sign-in for both final packages
+        if: needs.gate.outputs.release == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          @'
+          """Exercise an installer upgrade and the portable archive on a disposable Windows runner."""
+          import argparse
+          import hashlib
+          import http.client
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import tempfile
+          import time
+          import urllib.parse
+          import zipfile
+
+
+          def require(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+
+
+          def digest(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+          def login(binary, home):
+              # The desktop client must reach the token exchange and reject our dummy code.
+              env = dict(os.environ, QUIET_MD_HOME=str(home / 'lib'), QUIET_CLOUD_HOME=str(home / 'cloud'))
+              log = home / 'login.txt'
+              with log.open('wb') as out, subprocess.Popen([binary, 'sync', 'login'], env=env,
+                                                           stdout=out, stderr=out) as proc:
+                  try:
+                      for _ in range(150):
+                          link = re.search(r'https://accounts.google.com/\S+', log.read_text('utf-8', errors='replace'))
+                          if link or proc.poll() is not None:
+                              break
+                          time.sleep(.2)
+                      require(link, 'Google sign-in did not start')
+                      query = urllib.parse.parse_qs(urllib.parse.urlparse(link.group()).query)
+                      target = urllib.parse.urlparse(query['redirect_uri'][0])
+                      require(target.hostname == '127.0.0.1' and target.port, 'Unexpected callback address')
+                      conn = http.client.HTTPConnection('127.0.0.1', target.port, timeout=20)
+                      conn.request('GET', '/?' + urllib.parse.urlencode({
+                          'state': query['state'][0], 'code': '4/quiet-release-invalid-test', 'scope': 'email'}))
+                      conn.getresponse().read()
+                      conn.close()
+                      proc.wait(timeout=45)
+                      require('invalid_grant' in log.read_text('utf-8', errors='replace'), 'Token exchange check failed')
+                  finally:
+                      if proc.poll() is None:
+                          subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], check=False)
+              print('Google sign-in rejected dummy code as expected')
+
+
+          def fixture(root):
+              meta = root / '.quiet'
+              meta.mkdir(parents=True)
+              (meta / 'format.json').write_text(json.dumps({'format': 4, 'id': '52c040c2-3b44-4021-9b14-1856532a0ce2'}))
+              (meta / 'index.json').write_text(json.dumps({'UpgradeCheck.md': {
+                  'id': 'release-check-017', 'pinned': True, 'created': 1735000000, 'modified': 1735000001}}))
+              (root / 'UpgradeCheck.md').write_bytes(b'# UpgradeCheck\n\nretained-text\n')
+
+
+          def check_library(cli, root):
+              def run(*args):
+                  return subprocess.check_output([cli, '--library', root, *args], timeout=45, encoding='utf-8')
+              marker = root / '.quiet/format.json'
+              original = json.loads(marker.read_text())['format']
+              note = root / 'UpgradeCheck.md'
+              before = digest(note)
+              info = json.loads(run('info', 'UpgradeCheck', '--json'))
+              require(info.get('pinned') is True and info['id'] == 'release-check-017', 'Lost pin or note id')
+              require('retained-text' in run('read', 'UpgradeCheck') and digest(note) == before, 'Note changed')
+              current = json.loads(marker.read_text())['format']
+              require(current >= max(6, original), 'Migration failed')
+              print(f'Library format {original} -> {current}: pin, id and contents intact')
+
+
+          import winreg
+
+
+          def value(key, name=''):
+              try:
+                  with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as k:
+                      return winreg.QueryValueEx(k, name)[0]
+              except FileNotFoundError:
+                  return None
+
+
+          def classes(key, name=''):
+              return value('Software\\Classes\\' + key, name)
+
+
+          def defaults():
+              base = r'Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts'
+              return {ext: (classes(ext), value(base + '\\' + ext + r'\UserChoice', 'ProgId'))
+                      for ext in ('.md', '.pdf', '.py', '.rs', '.txt', '.json')}
+
+
+          def check_command(key, install):
+              cmd = classes(key + r'\shell\open\command') or ''
+              match = re.fullmatch(r'"([^"]+)" "%1"', cmd)
+              require(match and os.path.samefile(match[1], install / 'quiet_md.exe'), 'Wrong file handler for ' + key)
+
+
+          def associations(old, install):
+              require(defaults() == old, 'Upgrade replaced a default file association')
+              for ext, prog in [('.md', 'QuietMd.Markdown'), ('.pdf', 'QuietMd.Pdf')]:
+                  require(classes(ext + r'\OpenWithProgids', prog) == '', 'Missing Open With ' + ext)
+                  check_command(prog, install)
+              app = r'Applications\quiet_md.exe'
+              check_command(app, install)
+              for ext in old:
+                  require(classes(app + r'\SupportedTypes', ext) == '', 'Missing type ' + ext)
+              print('Open With registration verified and default apps unchanged')
+
+
+          def path_entries(install):
+              # Remember the actual registry spelling before uninstall removes the directory.
+              paths = (value('Environment', 'Path') or '').split(';')
+              matches = []
+              for item in paths:
+                  path = os.path.expandvars(item.strip().strip('"'))
+                  if not path:
+                      continue
+                  if os.path.normcase(os.path.normpath(path)) == os.path.normcase(str(install)):
+                      matches.append(item)
+                  elif os.path.splitdrive(path)[0].lower() == install.drive.lower():
+                      try:
+                          if os.path.samefile(path, install):
+                              matches.append(item)
+                      except OSError:
+                          pass
+              return matches
+
+
+          def path_removed(install, entry):
+              paths = (value('Environment', 'Path') or '').split(';')
+              return entry not in paths and not path_entries(install)
+
+
+          def test(args, home):
+              os.environ.update(QUIET_MD_HOME=str(home / 'notes'), QUIET_CLOUD_HOME=str(home / 'cloud'),
+                                QUIET_NO_TELEMETRY='1')
+              install = home / 'Quiet Upgrade'
+              library = home / 'library'
+              legacy = home / 'legacy'
+              fixture(library)
+              fixture(legacy)
+              exe = install / 'quiet.exe'
+              for path, version in [(args.old, args.previous), (args.setup, args.version)]:
+                  subprocess.run([path, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS',
+                                  '/TASKS=addtopath', f'/DIR={install}'], check=True, timeout=180)
+                  got = subprocess.check_output([exe, 'version'], timeout=30, text=True).strip()
+                  require(got.split()[:2] == ['quiet', version], 'Unexpected installed version ' + got)
+                  print('Installed', version)
+                  # Open the same library before and after upgrading the installed application.
+                  check_library(exe, library)
+                  entries = path_entries(install)
+                  require(len(entries) == 1, 'Expected exactly one installed CLI directory in user PATH')
+                  if version == args.previous:
+                      old_defaults = defaults()
+                  else:
+                      associations(old_defaults, install)
+              check_library(exe, legacy)
+              login(exe, home)
+              portable = home / 'portable'
+              with zipfile.ZipFile(args.portable) as z:
+                  z.extractall(portable)
+              require((portable / 'portable.txt').is_file(), 'Portable marker missing')
+              for file in ['quiet.exe', 'quiet_md.exe']:
+                  require(digest(install / file) == digest(portable / file), 'Portable executable differs')
+              subprocess.run([portable / 'quiet.exe', 'version'], check=True, timeout=30)
+              login(portable / 'quiet.exe', home)
+              subprocess.run([install / 'unins000.exe', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
+                             check=True, timeout=90)
+              for _ in range(120):
+                  if not exe.exists() and path_removed(install, entries[0]):
+                      break
+                  time.sleep(.25)
+              require(not exe.exists(), 'Uninstall failed')
+              require(path_removed(install, entries[0]), 'PATH still contains the uninstalled CLI')
+              require(defaults() == old_defaults, 'Uninstall changed default apps')
+
+
+          if __name__ == '__main__':
+              parser = argparse.ArgumentParser()
+              for name in ['old', 'previous', 'setup', 'portable', 'version']:
+                  parser.add_argument('--' + name, required=True)
+              args = parser.parse_args()
+              require(os.name == 'nt' and os.getenv('RUNNER_ENVIRONMENT') == 'github-hosted',
+                      'Only run on a disposable hosted Windows runner')
+              with tempfile.TemporaryDirectory() as tmp:
+                  test(args, Path(tmp))
+          '@ | Set-Content -Encoding utf8 acceptance.py
+          gh release download v0.2.20 -p quiet-md-0.2.20-windows-x64-setup.exe -D packages
+          if ($LASTEXITCODE) { throw 'Previous release missing' }
+          $old = 'packages/quiet-md-0.2.20-windows-x64-setup.exe'
+          if ((Get-FileHash $old).Hash -ne '4ea93a5095a97b1674220806d904f1fd49d2eacb8a45dd6ac2706cc20f29dfc6') { throw 'Unexpected old package' }
+          Remove-Item Env:GH_TOKEN
+          python acceptance.py --old $old --previous 0.2.20 --setup dist/windows/unsigned/quiet-md-0.2.21-windows-x64-setup.exe --portable dist/windows/unsigned/quiet-md-0.2.21-windows-x64-portable.zip --version 0.2.21
+
   linux-build:
     name: Linux x64 build + checks
     needs: gate
@@ -358,6 +606,56 @@ jobs:
       - name: Build and install .deb
         if: needs.gate.outputs.linux == 'true'
         run: scripts/package-deb.sh
+
+      - name: Verify sign-in in installed deb and extracted AppImage
+        if: needs.gate.outputs.linux == 'true'
+        run: |
+          dist/linux/*.AppImage --appimage-extract >/dev/null
+          python3 - <<'PY'
+          import http.client, os, re, subprocess, tempfile, time, urllib.parse
+          from pathlib import Path
+          def require(ok, message):
+              if not ok:
+                  raise RuntimeError(message)
+
+
+          def digest(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+          def login(binary, home):
+              # The desktop client must reach the token exchange and reject our dummy code.
+              env = dict(os.environ, QUIET_MD_HOME=str(home / 'lib'), QUIET_CLOUD_HOME=str(home / 'cloud'))
+              log = home / 'login.txt'
+              with log.open('wb') as out, subprocess.Popen([binary, 'sync', 'login'], env=env,
+                                                           stdout=out, stderr=out) as proc:
+                  try:
+                      for _ in range(150):
+                          link = re.search(r'https://accounts.google.com/\S+', log.read_text('utf-8', errors='replace'))
+                          if link or proc.poll() is not None:
+                              break
+                          time.sleep(.2)
+                      require(link, 'Google sign-in did not start')
+                      query = urllib.parse.parse_qs(urllib.parse.urlparse(link.group()).query)
+                      target = urllib.parse.urlparse(query['redirect_uri'][0])
+                      require(target.hostname == '127.0.0.1' and target.port, 'Unexpected callback address')
+                      conn = http.client.HTTPConnection('127.0.0.1', target.port, timeout=20)
+                      conn.request('GET', '/?' + urllib.parse.urlencode({
+                          'state': query['state'][0], 'code': '4/quiet-release-invalid-test', 'scope': 'email'}))
+                      conn.getresponse().read()
+                      conn.close()
+                      proc.wait(timeout=45)
+                      require('invalid_grant' in log.read_text('utf-8', errors='replace'), 'Token exchange check failed')
+                  finally:
+                      if proc.poll() is None:
+                          proc.kill()
+              print('Google sign-in rejected dummy code as expected')
+
+
+          for cli in ['/usr/bin/quiet', str(Path('squashfs-root/usr/bin/quiet').resolve())]:
+              with tempfile.TemporaryDirectory() as tmp:
+                  login(cli, Path(tmp))
+          PY
 
       - name: Upload .deb
         if: needs.gate.outputs.linux == 'true'
