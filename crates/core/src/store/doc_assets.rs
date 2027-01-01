@@ -433,6 +433,27 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_page_renames_rewrite_every_picture_in_a_subfolder() {
+        let d = crate::vfs::TestDir::new("fdl-own-rename");
+        let mut s = Store::open_at(d.to_path_buf()).unwrap();
+        let folder = s.create_folder("工作", None).unwrap();
+        let id = s.create_from_in(&page("迁移", vec![Block::text("x")]), Some(&folder)).unwrap();
+        s.list();
+        for name in ["a.png", "b.png"] { picture(&mut s, &id, name); }
+        for title in ["shi迁移", "视迁移"] {
+            let mut w = s.tree_writer();
+            w.rename(&id, title).unwrap();
+            w.list();
+            s.adopt(w);
+            for name in ["a.png", "b.png"] {
+                let file = d.join(format!("工作/{title}.assets/{name}"));
+                assert!(file.fs_is_file() && names_it(&s, &id, &file), "{}", text(&s, &id));
+            }
+        }
+        assert!(!text(&s, &id).contains("shi迁移.assets"));
+    }
+
+    #[test]
     fn the_windows_writers_take_the_folder_along() {
         let d = crate::vfs::TestDir::new("fdl-own-window");
         let open = |d: &Path| { let mut s = Store::open_at(d.to_path_buf()).unwrap(); let mut w = s.tree_writer(); w.list_with(None, true); s.adopt(w); s };

@@ -114,9 +114,13 @@ impl Editor {
         if lost { self.datatables.open = None; }
         // a standalone file's page was replaced (a version previewed, or back): its table fills the pane again
         if lost && self.table_file && let Some(&(id, _)) = blocks.first() { cx.defer_in(window, move |e, window, cx| e.open_table(id, window, cx)); }
-        let root = crate::store::Store::active_dir();
+        let mut root = None;
         for (id, t) in blocks {
             if self.datatables.views.contains_key(&id) { continue; }
+            // A parked pane or another window can own the active folder.
+            let root = root.get_or_insert_with(|| cx.try_global::<crate::shared_store::SharedStore>()
+                .and_then(|s| s.top_of(&self.doc_id).and_then(|key| s.top_path(&key)))
+                .unwrap_or_else(crate::store::Store::active_dir));
             if fdl_core::table::obsidian_base::is_base_name(&t.src) { self.read_base(id, root.join(&t.src), window, cx); continue; }
             let state = BaseState::open(&root.join(&t.src), cx);
             // 锁定: a locked 数据库 file takes no edits
@@ -324,4 +328,38 @@ impl Editor {
         for (view, _) in self.datatables.views.values() { let state = view.read(cx).state.clone(); if state.read(cx).folder.is_none() { state.update(cx, |s, cx| s.moved(path, cx)); } }
     }
 
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::{Block, BlockKind, Editor, TableRef};
+    #[gpui::test]
+    fn first_table_frame_uses_the_documents_folder(cx: &mut gpui::TestAppContext) {
+        use crate::shared_store::SharedStore;
+        use crate::model::{Document, RichText};
+        use gpui::AppContext;
+        if !crate::table::sqlite::available() { return }
+        let dir = fdl_core::vfs::TestDir::new("table-first-frame");
+        let mut tops = fdl_core::top_folders::TopFolders::transient();
+        tops.add(&dir).unwrap();
+        let path = dir.join("grid.sqlite");
+        crate::table::sqlite::create(&path, &crate::table::Base::blank(0)).unwrap();
+        let mut store = SharedStore::with_top_folders(tops);
+        let id = store.list().iter().find(|e| e.meta.rel == "grid.sqlite").unwrap().id.clone();
+        let block = Block::new(BlockKind::DataTable(TableRef::new("grid.sqlite")), RichText::default());
+        let doc = Document { blocks: vec![block], ..Default::default() };
+        let (_editor, _window) = crate::design::kit::test_window(cx, move |window, cx| {
+            cx.set_global(store);
+            let ed = cx.new(|cx| Editor::new(doc, 0, None, window, cx));
+            ed.update(cx, |e, cx| {
+                e.doc_id = id;
+                e.table_file = true;
+                e.open_table_file(window, cx);
+                let state = e.datatables.views.values().next().unwrap().0.read(cx).state.read(cx);
+                assert!(state.error.is_none(), "{:?}", state.error);
+                assert_eq!(state.path.canonicalize().unwrap(), path.canonicalize().unwrap());
+            });
+            ed
+        });
+    }
 }

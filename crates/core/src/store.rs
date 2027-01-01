@@ -339,7 +339,7 @@ pub struct Entry {
     pub props: Option<std::sync::Arc<str>>,
     /// Its 日期提醒, for the system notifications.
     pub reminders: Vec<crate::model::InlineReminder>,
-    /// Its @文档 mentions, for the 反向引用 of the documents they point at.
+    /// Its @文档 mentions and `[[…]]` links (`Document::page_links`), for the 反向引用 of the documents they point at.
     pub links: Vec<crate::model::DocLink>,
     /// A folder's 正文 (#357): the document of the folder's own name inside
     /// it (`方案/方案.xml`), shown as a document with child pages.
@@ -350,6 +350,11 @@ pub struct Entry {
     pub tags: Vec<String>,
     /// Its 属性 `aliases`: other names `[[…]]` finds it by.
     pub aliases: Vec<String>,
+}
+
+impl Entry {
+    /// As `[[…]]` links name it.
+    pub fn wiki(&self) -> crate::markdown::WikiPage<'_> { crate::markdown::WikiPage { id: &self.id, home: &self.top, rel: &self.meta.rel, aliases: &self.aliases } }
 }
 
 pub struct Store {
@@ -512,7 +517,7 @@ struct Parsed { title: String, icon: Option<String>, body: std::sync::Arc<str>, 
 /// outlives updates: a new version reading every document again made its first
 /// launch after 重启以更新 the slow one (2 s for 15,000 notes on a Mac, far longer on
 /// Windows).
-const PARSED_CACHE: u32 = 16;
+const PARSED_CACHE: u32 = 17;
 
 /// What `list` parsed, by id: (the file's modified time and length then, what it said).
 type ParsedMap = HashMap<String, (web_time::SystemTime, u64, Parsed)>;
@@ -659,6 +664,11 @@ pub struct MarkdownLoad { path: PathBuf, title: String, base: Option<PathBuf> }
 /// A grid card reads its file without borrowing the library or establishing an editor baseline.
 pub struct PreviewLoad { path: PathBuf, title: String, base: Option<PathBuf>, kind: DocKind, markdown: bool, html: bool, raw: bool }
 pub struct ReadPreview { path: PathBuf, text: String, doc: Document }
+
+impl ReadPreview {
+    /// The page as its file has it, for a look at it (its headings).
+    pub fn doc(&self) -> &Document { &self.doc }
+}
 
 impl PreviewLoad {
     pub fn run(self) -> Result<ReadPreview> {
@@ -1690,7 +1700,8 @@ impl Store {
         let _lock = self.begin_write()?;
         let lib = self.library_id();
         for old in clash {
-            let m = self.index.remove(&old).unwrap();
+            // `begin_write` read the index again: one deleted by another copy of the app meanwhile is gone.
+            let Some(m) = self.index.remove(&old) else { continue };
             let mut id = if lib.is_empty() { String::new() } else { meta::path_id(&format!("{lib}\u{0}{old}")) };
             if id.is_empty() || taken.contains(&id) || self.index.contains_key(&id) { id = uuid::Uuid::new_v4().to_string(); }
             // Its 版本历史 and what is kept about it in memory go along (`reid.rs`).
@@ -3041,7 +3052,7 @@ impl Store {
                     let Ok(text) = (if table || pdf { Ok(String::new()) } else { read_text(&p) }) else { continue };
                     let doc = if table || pdf { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
                     let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
-                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.doc_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
+                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.page_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); }
                     parsed
                 }
@@ -3119,21 +3130,27 @@ impl Store {
         let wiki_hit = |raw: &str, here: bool| {
             let t = target_of(raw);
             let name = Path::new(&t).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            !t.is_empty() && (stems.contains(name.strip_suffix(".md").unwrap_or(&name)) || here && (t.starts_with("./") || t.starts_with("../")))
+            !t.is_empty() && (stems.contains(crate::markdown::page_stem(&name)) || here && (t.starts_with("./") || t.starts_with("../")))
         };
         // Then the link as Obsidian reads it now, before the move, and how to write where its page
         // goes, in the way it was written (`.md` or not); None when it reads the same.
         let wiki_to = |file: &Path, vault: &Path, new_dir: &str, t: &str| -> Option<String> {
-            let found = crate::markdown::resolve_wiki(t, file, vault)?;
-            let rel = crate::paths::portable_in(&found, &self.top_dir)?;
+            // (the vault's files first; else the pages listed: a Quiet document, one in another folder of the library)
+            let found = crate::markdown::resolve_wiki(t, file, vault).and_then(|f| crate::paths::portable_in(&f, &self.top_dir));
+            let listed = found.is_none();
+            let rel = found.or_else(|| {
+                let pages: Vec<_> = self.index.iter().filter(|(_, m)| m.folder.is_none() && !m.local()).map(|(id, m)| crate::markdown::WikiPage { id, home: "", rel: &m.rel, aliases: &[] }).collect();
+                let here = crate::paths::portable_in(file, &self.top_dir)?;
+                let to = crate::markdown::wiki_page(t, pages.iter().find(|p| p.rel == here)?, pages.iter().copied())?;
+                Some(self.index[to].rel.clone())
+            })?;
             let now = moved(&rel).unwrap_or(rel);
-            let keep_ext = t.to_lowercase().ends_with(".md");
-            let bare = |p: String| if keep_ext { p } else { p.strip_suffix(".md").map(str::to_string).unwrap_or(p) };
+            let bare = |p: String| if crate::markdown::page_stem(t) != t { p } else { crate::markdown::page_stem(&p).to_string() };
             let new = if t.starts_with("./") || t.starts_with("../") {
                 let r = crate::paths::relative(new_dir, &now);
                 bare(if r.starts_with("..") { r } else { format!("./{r}") })
             } else if t.contains('/') {
-                let base = crate::paths::portable_in(vault, &self.top_dir).unwrap_or_default();
+                let base = if listed { String::new() } else { crate::paths::portable_in(vault, &self.top_dir).unwrap_or_default() };
                 let inside = if base.is_empty() { now.as_str() } else { now.strip_prefix(&format!("{base}/"))? };
                 bare(inside.to_string())
             } else {
@@ -3154,7 +3171,7 @@ impl Store {
             // Links to files and the pictures not in `.assets` (`file_refs`), as paths from the file.
             // (A page that moves: what it points at that moves too, as its own folder, though read the same from there.)
             let files = parsed.is_none_or(|p| p.files.iter().any(|h| (here && layout::rebase_link(dir, to, h, &moved).is_some()) || layout::link_path(dir, h).is_some_and(|t| moved(&t).is_some())));
-            let wikis = m.markdown && parsed.is_none_or(|p| p.files.iter().filter_map(|h| h.strip_prefix("quiet-wiki:")).any(|raw| wiki_hit(raw, here))) && updates(k);
+            let wikis = parsed.is_none_or(|p| p.files.iter().filter_map(|h| h.strip_prefix("quiet-wiki:")).any(|raw| wiki_hit(raw, here))) && updates(k);
             if !mentions && !files && !wikis { continue; }
             let Ok(text) = crate::vfs::read_to_string(self.path(k)) else { continue };
             if !files && !wikis && !text.contains("type=\"doc\"") { continue; }
@@ -3613,7 +3630,7 @@ impl Store {
                     let Ok(text) = (if table || pdf { Ok(String::new()) } else { read_text(&p) }) else { continue };
                     let doc = if table || pdf { Document::default() } else { self.parse_doc(&id, &text).unwrap_or_default() };
                     let body = if table { crate::table::block_text(&self.top_dir, &crate::table_model::TableRef::new(p.strip_prefix(&self.top_dir).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default())) } else { doc.plain_text() };
-                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.doc_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
+                    let parsed = Parsed { title: doc.title.text.clone(), icon: doc.icon.clone(), body: body.into(), props: doc.props.clone().map(Into::into), reminders: doc.reminders(), links: if table { self.table_links(&p) } else { doc.page_links() }, files: self.file_refs(&id, &doc), comments: doc.comments.len(), tags: doc.tags(), aliases: doc.aliases() };
                     if let Some((t, len)) = stamp { self.parsed.insert(id.clone(), (t, len, parsed.clone())); reparsed = true; }
                     parsed
                 }
@@ -7982,7 +7999,7 @@ mod tests {
     /// `PARSED_CACHE`, then set `DIGEST` to what this test prints.
     #[test]
     fn parsed_cache_digest_follows_parsed_cache() {
-        const DIGEST: (u32, &str) = (16, "e5e0b2e12c04b44f492b1c84");
+        const DIGEST: (u32, &str) = (17, "f51d39ab14bba60442dbfb06");
         let lib = Lib::new("listcache-digest");
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         crate::vfs::create_dir_all(lib.0.join("vault/Folder")).unwrap();
@@ -10920,6 +10937,25 @@ mod tests {
         assert_eq!(text(), "# Index\n\n- [[Done/Roadmap|the plan]]\n- [[Done/Roadmap#Goals]]\n- [[Roadmap]]\n- [[../Done/Roadmap.md]]\n- [standard](../Done/Roadmap.md)\n- `[[Plan]]` in code\n\n```\n[[projects/Plan]]\n```\n");
         s.apply_file_history(&journal.take(), false).unwrap();
         assert_eq!(text(), index, "undo puts the links back");
+    }
+
+    /// `[[…]]` naming a Quiet document follows it too, and so does one written in a Quiet document.
+    #[test]
+    fn moves_rewrite_wiki_links_of_quiet_documents() {
+        let lib = Lib::new("wiki-xml");
+        let w = |rel: &str, text: &str| { let p = lib.0.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, text).unwrap(); };
+        w("A/Trip.xml", "<title>Trip</title><h1>Bags</h1>");
+        w("A/Index.md", "[[Trip]] [[A/Trip#Bags]]\n");
+        w("A/Home.xml", "<title>Home</title><p><a href=\"quiet-wiki:Trip#Bags\">Trip#Bags</a></p>");
+        let mut s = lib.open();
+        s.list();
+        let trip = s.index.iter().find(|(_, m)| m.rel == "A/Trip.xml").map(|(k, _)| k.clone()).unwrap();
+        s.rename(&trip, "Journey").unwrap();
+        let read = |rel: &str| crate::vfs::read_to_string(lib.0.join(rel)).unwrap();
+        assert_eq!(read("A/Index.md"), "[[Journey]] [[A/Journey#Bags]]\n");
+        assert!(read("A/Home.xml").contains("<a href=\"quiet-wiki:Journey#Bags\">Journey#Bags</a>"), "{}", read("A/Home.xml"));
+        let back = crate::api::library::backlinks(&mut s, &trip);
+        assert_eq!(back.len(), 2, "{back:?}");
     }
 
     /// A folder of pictures shows as a folder, and so does the one holding it; one whose pictures

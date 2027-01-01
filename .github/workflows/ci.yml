@@ -7,6 +7,10 @@ on:
     - cron: '0 7 * * *'
   workflow_dispatch:
     inputs:
+      all_platforms:
+        description: Build all release packages
+        type: boolean
+        default: false
       intel_mac:
         description: Also package Intel Mac (release branches only)
         type: boolean
@@ -42,6 +46,7 @@ jobs:
       pull-requests: read
     outputs:
       full: ${{ steps.gate.outputs.full }}
+      packages: ${{ steps.packages.outputs.packages }}
       release: ${{ steps.packages.outputs.release }}
       intel: ${{ steps.packages.outputs.intel }}
       linux: ${{ steps.packages.outputs.linux }}
@@ -80,11 +85,20 @@ jobs:
 
       - id: packages
         env:
+          ALL: ${{ inputs.all_platforms }}
           INTEL: ${{ inputs.intel_mac }}
           LINUX: ${{ inputs.linux }}
           ANDROID: ${{ inputs.android_apk }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/release/?* ]]; then
+            scope=desktop
+            if [[ "$ALL" == true ]]; then
+              INTEL=true LINUX=true ANDROID=true
+              scope=full
+            elif [[ "$INTEL" == true || "$LINUX" == true || "$ANDROID" == true ]]; then
+              scope=custom
+            fi
+            echo "packages=$scope" | tee -a "$GITHUB_OUTPUT"
             echo "release=true" >> "$GITHUB_OUTPUT"
             echo "intel=$INTEL" >> "$GITHUB_OUTPUT"
             echo "linux=$LINUX" >> "$GITHUB_OUTPUT"
@@ -220,6 +234,9 @@ jobs:
       # Keep packaging inside the same Visual Studio developer shell.
       - name: Build and check with Windows SDK
         shell: pwsh
+        env:
+          QUIET_COMMIT: ${{ github.sha }}
+          QUIET_GOOGLE_DESKTOP_SECRET: ${{ needs.gate.outputs.release == 'true' && secrets.QUIET_GOOGLE_DESKTOP_SECRET || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
@@ -230,7 +247,14 @@ jobs:
           & python scripts/check.py --full
           if ($LASTEXITCODE -ne 0) { throw 'Windows checks failed' }
           if ('${{ needs.gate.outputs.release }}' -eq 'true') {
-            & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+            if (!$env:QUIET_GOOGLE_DESKTOP_SECRET) { throw 'Missing release sign-in configuration' }
+            # 7.1.1 as up to 0.2.16: the runner's 6 can't replace the uninstaller of a version installed with 7, which then leaves the PATH entry behind.
+            $inno = "$env:RUNNER_TEMP/innosetup-7.1.1-x64.exe"
+            Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe -OutFile $inno
+            if ((Get-FileHash $inno).Hash -ne '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0') { throw 'Unexpected Inno Setup download' }
+            Start-Process $inno -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER',"/DIR=`"$env:RUNNER_TEMP\inno7`""
+            if (!(Test-Path "$env:RUNNER_TEMP/inno7/ISCC.exe")) { throw 'Inno Setup was not installed' }
+            & scripts/package-windows.ps1 -Iscc "$env:RUNNER_TEMP/inno7/ISCC.exe"
             if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
           }
 

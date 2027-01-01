@@ -1526,6 +1526,8 @@ mod tests {
         let mut yaml = String::new();
         for (k, v) in [("多行", "a\nb"), ("空格", "  pad  "), ("符号", "<&>\"'"), ("制表", "a\tb"), ("空", ""), ("链接", "[[某篇]]")] { yaml = props::set(&yaml, k, &Value::Text(v.into())); }
         yaml = props::set(&yaml, "tags", &Value::List(vec!["a, b".into(), " c ".into()]));
+        yaml = props::set(&yaml, "日期", &Value::Date(String::new()));
+        yaml = props::set(&yaml, "时间", &Value::DateTime(String::new()));
         yaml.push_str("nested:\n  x: 1\n\n  y: 2\n");
         let doc = Document { props: Some(yaml.clone()), ..Default::default() };
         let back = parse(&serialize(&doc)).unwrap();

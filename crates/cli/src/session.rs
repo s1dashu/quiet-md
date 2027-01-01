@@ -807,6 +807,10 @@ impl Session {
         Ok(json!({ "path": d.path, "title": d.title, "kind": d.kind, "root": self.top_dir(&d.top), "xml": xml, "block": block, "block_end": block_end, "ref": pin, "titles": titles }))
     }
 
+    fn page_path(&self, top: &str, path: &str) -> std::path::PathBuf {
+        self.top_dir(top).join(if self.alone { path } else { path.split_once('/').map_or(path, |(_, rel)| rel) })
+    }
+
     fn read(&mut self, a: &Value) -> R<Value> {
         let i = self.doc_arg(a)?;
         let d = &self.docs[i];
@@ -817,9 +821,10 @@ impl Session {
         if matches!(as_, "md" | "markdown") {
             names = blocks::mentions_as_wiki(&mut chosen, &|id| self.wiki_name(id, &d.top));
         }
+        let page = (d.kind == "md" && flag(a, "relative")).then(|| self.page_path(&d.top, &d.path));
         let text = match as_ {
             // The body only: the title is the document's name, not a line of it.
-            "md" | "markdown" => blocks::wiki_back(&fdl_core::api::convert::markdown::clipboard(None, &chosen, &self.top_dir(&d.top), Some(fdl_core::api::table::block_markdown)), &names),
+            "md" | "markdown" => blocks::wiki_back(&fdl_core::api::convert::markdown::clipboard_in(None, &chosen, &self.top_dir(&d.top), Some(fdl_core::api::table::block_markdown), page.as_deref().and_then(|p| p.parent())), &names),
             "text" => chosen.iter().map(sub_text).collect::<Vec<_>>().join("\n"),
             "xml" => {
                 if picked.is_some() { return Err(fail("bad_args", "--as xml reads whole documents only")); }
@@ -858,7 +863,7 @@ impl Session {
         // (a table's cells' blocks after it, by its ref and their cell)
         let list: Vec<Value> = all.iter()
             .filter(|it| within.as_ref().is_none_or(|(parent, range)| it.path.starts_with(parent) && it.path.get(parent.len()).is_some_and(|n| range.contains(n))))
-            .flat_map(|it| std::iter::once((it.block, blocks::block_json(it))).chain(blocks::cell_blocks(it).into_iter().map(|(b, d, r, c)| (b, blocks::cell_json(it, b, d, r, c)))))
+            .flat_map(|it| std::iter::once((it.block, blocks::block_json(it))).chain((!flag(a, "no_cells")).then(|| blocks::cell_blocks(it)).into_iter().flatten().map(|(b, d, r, c)| (b, blocks::cell_json(it, b, d, r, c)))))
             .filter(|(b, _)| kind.is_none_or(|k| { let n = blocks::kind_name(&b.kind); n == k || (k == "heading" && n.starts_with('h') && n.len() == 2) }))
             .filter(|(b, _)| grep.as_ref().is_none_or(|g| blocks::text_of(b).to_lowercase().contains(g)))
             .filter(|(b, _)| done.is_none_or(|want| matches!(b.kind, BlockKind::Todo { done } if done == want)))
@@ -867,13 +872,13 @@ impl Session {
     }
 
     /// New blocks from `md` for document `i`.
-    fn new_blocks(&mut self, i: usize, a: &Value) -> R<Vec<Block>> {
+    fn new_blocks(&mut self, i: usize, a: &Value) -> R<(Vec<Block>, Option<String>)> {
         let md = need(a, "md")?;
-        let mut b = blocks::from_markdown(md);
+        let (markdown, top, path) = (self.docs[i].kind == "md", self.docs[i].top.clone(), self.docs[i].path.clone());
+        let mut b = blocks::from_markdown(md, markdown);
         if b.is_empty() { return Err(fail("bad_args", "the Markdown holds no blocks")); }
-        let (markdown, top) = (self.docs[i].kind == "md", self.docs[i].top.clone());
-        self.link(&mut b, markdown, &top)?;
-        Ok(b)
+        let warning = self.link(&mut b, markdown, &top, &path)?;
+        Ok((b, warning))
     }
 
     /// `[[…]]` and links to library files in new blocks as mentions, and
@@ -881,8 +886,11 @@ impl Session {
     /// `markdown`: for a Markdown file, which keeps `[[…]]` as it is written
     /// (its links are by name), so they are only checked.
     /// `top`: the top-level folder the document is in, whose assets take the pictures.
-    fn link(&mut self, list: &mut [Block], markdown: bool, top: &str) -> R<()> {
+    /// `path`: the document's, from which a Markdown file's relative picture paths are read.
+    fn link(&mut self, list: &mut [Block], markdown: bool, top: &str, path: &str) -> R<Option<String>> {
         let dir = self.top_dir(top);
+        // With one top-level folder, paths do not start with its name (`full_path`).
+        let page = self.page_path(top, path);
         let assets = fdl_core::api::library::library_paths::assets_in(&dir);
         let mut err = None;
         blocks::each_block(list, &mut |b| {
@@ -893,6 +901,16 @@ impl Session {
             self.assets.push((from, to));
         });
         if let Some(e) = err { return Err(e); }
+        let mut missing_images = vec![];
+        if markdown && let Some(base) = page.parent() {
+            fdl_core::api::convert::markdown::resolve_present(list, base);
+            blocks::each_block(list, &mut |b| {
+                if let BlockKind::Image { src, .. } = &b.kind && !src.contains("://") && !src.starts_with("data:")
+                    && !std::path::Path::new(src).is_absolute() && !dir.join(src).is_file() {
+                    missing_images.push(src.clone());
+                }
+            });
+        }
         // `[[x]]` that is not there is reported below; a link to a file that
         // is not a document stays a link; several that match is an error.
         let ambiguous = std::cell::RefCell::new(None);
@@ -902,7 +920,7 @@ impl Session {
         });
         if let Some(f) = ambiguous.into_inner() { return Err(f); }
         match missing.first() {
-            None => Ok(()),
+            None => Ok((!missing_images.is_empty()).then(|| format!("Missing picture(s) in {path}: {}", missing_images.join(", ")))),
             Some(t) => Err(fail("not_found", format!("[[{t}]]: no such document{}", if missing.len() > 1 { format!(" (nor {})", missing[1..].join(", ")) } else { String::new() }))
                 .hint("[[…]] takes a document's path or title (`quiet ls -r`); a document made in this script can be mentioned from the next run")),
         }
@@ -910,7 +928,7 @@ impl Session {
 
     fn insert(&mut self, a: &Value) -> R<Value> {
         let i = self.doc_arg(a)?;
-        let new = self.new_blocks(i, a)?;
+        let (new, warning) = self.new_blocks(i, a)?;
         let ids: Vec<BlockId> = new.iter().map(|b| b.id).collect();
         let (target, place) = self.place(i, a)?;
         // A document that is one empty paragraph: the new blocks replace it.
@@ -920,13 +938,15 @@ impl Session {
             if blank { let old = core.doc.blocks[0].id; core.insert_blocks_at(new, t, DropPlace::Before); core.delete_block(old); } else { core.insert_blocks_at(new, t, place); }
             Ok(())
         })?;
-        Ok(json!({ "path": self.docs[i].path, "inserted": self.refs(i, &ids) }))
+        let mut result = json!({ "path": self.docs[i].path, "inserted": self.refs(i, &ids) });
+        if let Some(w) = warning { result["warning"] = json!(w); }
+        Ok(result)
     }
 
     fn replace(&mut self, a: &Value) -> R<Value> {
         let i = self.doc_arg(a)?;
         let old = self.target(i, a, "at")?;
-        let mut new = self.new_blocks(i, a)?;
+        let (mut new, warning) = self.new_blocks(i, a)?;
         let d = &self.docs[i];
         let items = blocks::items(&d.doc);
         let mut targets = items.iter();
@@ -934,7 +954,9 @@ impl Session {
         blocks::keep_files(&before, &mut new, &self.top_dir(&d.top));
         let ids: Vec<BlockId> = new.iter().map(|b| b.id).collect();
         self.edit(i, |core| { core.insert_blocks_at(new, old[0], DropPlace::Before); for id in &old { core.delete_block(*id); } Ok(()) })?;
-        Ok(json!({ "path": self.docs[i].path, "replaced": old.len(), "inserted": self.refs(i, &ids) }))
+        let mut result = json!({ "path": self.docs[i].path, "replaced": old.len(), "inserted": self.refs(i, &ids) });
+        if let Some(w) = warning { result["warning"] = json!(w); }
+        Ok(result)
     }
 
     fn remove(&mut self, a: &Value) -> R<Value> {
@@ -982,7 +1004,7 @@ impl Session {
         let i = self.doc_arg(a)?;
         let id = blocks::resolve(&self.docs[i].doc, need(a, "at")?)?;
         let text = match arg(a, "text") {
-            Some(t) => { let mut probe = vec![Block::text("")]; probe[0].text = blocks::inline_text(t, false); let (md, top) = (self.docs[i].kind == "md", self.docs[i].top.clone()); self.link(&mut probe, md, &top)?; Some((t.to_string(), probe.remove(0).text)) }
+            Some(t) => { let mut probe = vec![Block::text("")]; probe[0].text = blocks::inline_text(t, false); let (md, top, path) = (self.docs[i].kind == "md", self.docs[i].top.clone(), self.docs[i].path.clone()); self.link(&mut probe, md, &top, &path)?; Some((t.to_string(), probe.remove(0).text)) }
             None => None,
         };
         let done = a.get("done").and_then(Value::as_bool);
@@ -1111,15 +1133,18 @@ impl Session {
             self.pending.push(Pending::CreateTable { top, title, folder, csv });
             return Ok(json!({ "path": path, "kind": "table", "new": true }));
         }
+        let mut warning = None;
         let doc = if kind == "board" { fdl_core::api::board::whiteboard::file_doc(fdl_core::api::board::whiteboard::Board::default(), &title) } else {
             let mut doc = Document { title: RichText::plain(&title), ..Default::default() };
-            if let Some(md) = arg(a, "md") { let mut b = blocks::from_markdown(md); self.link(&mut b, kind == "md", &top)?; if !b.is_empty() { doc.blocks = b; } }
+            if let Some(md) = arg(a, "md") { let mut b = blocks::from_markdown(md, kind == "md"); warning = self.link(&mut b, kind == "md", &top, &path)?; if !b.is_empty() { doc.blocks = b; } }
             doc
         };
         let key = format!("d{}", self.docs.len() + 1);
         self.docs.push(Open { key: key.clone(), top, id: None, path, title, kind, orig: Document::default(), doc, disk: vec![], rev: String::new(), dirty: true, keep_version: false });
         self.pending.push(Pending::Create { key, folder, child_of: child_of.map(|(_, id)| id) });
-        Ok(self.info(self.docs.len() - 1))
+        let mut result = self.info(self.docs.len() - 1);
+        if let Some(w) = warning { result["warning"] = json!(w); }
+        Ok(result)
     }
 
     fn mkdir(&mut self, a: &Value) -> R<Value> {

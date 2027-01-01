@@ -183,7 +183,13 @@ impl Workspace {
                     paths.sort();
                     paths.dedup();
                 }
+                // A Quiet document, a board: pages `[[…]]` names too, by the files the library lists.
+                if wiki && paths.is_empty() {
+                    let pages = || w.entries.iter().filter(|e| e.meta.folder.is_none()).map(|e| e.wiki());
+                    paths = pages().find(|p| p.id == id).and_then(|me| crate::markdown::wiki_page(&name, &me, pages().collect::<Vec<_>>())).and_then(|to| w.store.file_path(to)).into_iter().collect();
+                }
                 match paths.as_slice() {
+                    [] if wiki && w.can_add_beside(&id) => { w.confirm = Some(Confirm::NewLinked(name)); cx.notify(); }
                     [] => w.show_toast_kind(ToastKind::Error, tr("文件已移走或删除", "The file was moved or deleted"), cx),
                     [path] => w.open_local_path(path, &anchor, how, window, cx),
                     _ => {
@@ -193,6 +199,18 @@ impl Workspace {
                 }
             });
         }).detach();
+    }
+
+    /// Whether a page can go beside `id`: it is in the library, in a folder that isn't locked.
+    fn can_add_beside(&self, id: &str) -> bool {
+        self.entries.iter().find(|e| e.id == id).is_some_and(|e| !e.meta.local() && e.meta.parent.as_deref().is_none_or(|p| self.store.lock_of(p).is_none()))
+    }
+
+    /// 新建 for a `[[name]]` no page has: one of that name beside the open page, of its kind, opened.
+    pub(crate) fn new_linked(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(e) = self.current.as_ref().and_then(|id| self.entries.iter().find(|e| e.id == *id)) else { return };
+        let (markdown, parent) = (e.meta.markdown, e.meta.parent.clone());
+        self.create_titled(markdown, parent, name, window, cx);
     }
 
     /// A relative link (`[周报](../工作/周报.md)`, `[报告](附件/报告.pdf)`,
@@ -211,7 +229,7 @@ impl Workspace {
                 let (name, anchor) = crate::markdown::wiki_parts(raw);
                 if bare(name) { return self.open_named_file(name.into(), true, anchor.into(), how, window, cx) }
                 let vault = crate::markdown::wiki_vault(&source, self.store.folder_dir(None).as_deref(), &self.store.top_dirs());
-                let found = crate::markdown::resolve_wiki(name, &source, &vault);
+                let found = crate::markdown::resolve_wiki_page(name, &source, &vault);
                 (found.unwrap_or_default(), anchor.to_string())
             }
             None => {

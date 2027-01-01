@@ -1011,6 +1011,26 @@ impl R<'_> {
     }
 
     fn code_block(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<Editor>) -> AnyElement {
+        if self.ed.source_index.is_none() && !b.folded && lang == "HTML"
+            && matches!(b.kind, BlockKind::Code { raw: true, .. })
+            && (self.ed.read_only || self.ed.core.sel.head.block != b.id && self.ed.core.sel.anchor.block != b.id)
+            && let Some((row, labels)) = crate::paste::html_label_row(&b.text.text) {
+            let id = b.id;
+            return div().id(("html-labels", id.0)).w_full().flex().flex_wrap().items_center().p(px(row.padding))
+                .when_some(row.background, |d, c| d.bg(rgba(c)))
+                .when_some(row.color, |d, c| d.text_color(rgba(c)))
+                .children(labels.into_iter().map(|l| div().p(px(l.padding)).child(l.text)
+                    .when(l.right, |d| d.ml_auto()).when(l.bold, |d| d.font_weight(FontWeight::BOLD))
+                    .when_some(l.background, |d, c| d.bg(rgba(c)))
+                    .when_some(l.color, |d, c| d.text_color(rgba(c)))))
+                .when(!self.ed.read_only, |d| d.cursor_text().on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                    cx.stop_propagation();
+                    e.set_caret(Pos::new(id, 0), false);
+                    window.focus(&e.focus, cx);
+                    cx.notify();
+                }))).into_any_element();
+        }
+        if self.ed.source_index.is_none() && super::chart::is_chart(b) { return self.chart_block(b, cx); }
         if self.ed.source_index.is_none() && crate::prefs::feishu() { return self.code_block_feishu(b, lang, wrap, cx); }
 
         let id = b.id;
@@ -1078,10 +1098,6 @@ impl R<'_> {
         let folded = b.folded;
         let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
         let mermaid = !folded && lang == crate::mermaid::LANG;
-        // A Mermaid block shows its diagram, under the code while the caret is in it.
-        let reveal = editing && !self.ed.read_only;
-        let diagram = if mermaid && !show_code { self.diagram(b, reveal, 36., 16., cx) } else { None };
-        let (diagram, code_too) = diagram.map_or((None, false), |(d, c)| (Some(d), c));
         // Handle hovered / its menu open (`.hovered`): light blue ring
         // over a clear body so the block tint shows; block-selected: blue
         // border on the gray body.
@@ -1216,8 +1232,7 @@ impl R<'_> {
             .when(menu_on, |d| {
                 d.child(outer_ring(Theme::code_hover_ring()))
             })
-            // With a diagram the gutter runs beside the code only (below).
-            .when(!folded && !menu_on && gutter_w > 0. && diagram.is_none(), |d| {
+            .when(!folded && !menu_on && gutter_w > 0., |d| {
                 d.child(
                     div()
                         .absolute()
@@ -1303,7 +1318,7 @@ impl R<'_> {
             )
             .child(fold_btn)
             .when(folded, |d| d.child(div().h(px(36.))))
-            .when(!folded && (diagram.is_none() || reveal || code_too), |d| {
+            .when(!folded, |d| {
                 d.child(
                     div()
                         .relative()
@@ -1311,9 +1326,6 @@ impl R<'_> {
                         .pb(px(12.))
                         .pr(px(16.))
                         .flex()
-                        .when(!menu_on && gutter_w > 0. && diagram.is_some(), |d| {
-                            d.child(div().absolute().top_0().bottom_0().left_0().w(px(gutter_w)).rounded_tl(px(radius)).bg(Theme::code_gutter()).border_r_1().border_color(Theme::code_gutter_line()))
-                        })
                         // Numbers turned off on this block: the code lines up with the caption.
                         .when(gutter_w == 0., |d| d.pl(px(if code_lines(b) { 16. } else { 34. })))
                         .when(gutter_w > 0., |d| d.child(
@@ -1340,7 +1352,6 @@ impl R<'_> {
                         .child(self.code_column(id, wrap, el, 12.)),
                 )
             })
-            .children(diagram)
             .into_any_element()
     }
 }
@@ -1351,123 +1362,6 @@ const GUTTER_W: f32 = 36.;
 /// A code block's 显示行号 (on unless turned off in its menu).
 fn code_lines(b: &Block) -> bool {
     !matches!(b.kind, BlockKind::Code { lines: false, .. })
-}
-
-impl R<'_> {
-    /// A Mermaid block's diagram (mermaid.rs) with its state: below the code
-    /// (`below`) while the caret is in the block, else in its place (`top`
-    /// clears the toolbar), where a click puts the caret in the code.
-    /// The flag: the code shows too (an error with no earlier diagram to keep).
-    fn diagram(&self, b: &Block, below: bool, top: f32, side: f32, cx: &mut Context<Editor>) -> Option<(AnyElement, bool)> {
-        if b.text.text.trim().is_empty() { return None; }
-        let id = b.id;
-        // Shrunk to the text column (inside columns or cells it may still clip).
-        let avail = (self.ed.content_width() - 2. * side - 2.).max(40.);
-        let (shown, note, code_too) = match crate::mermaid::look(id.0, &b.text.text, avail, cx) {
-            crate::mermaid::Look::Ready(d) => (Some(d), None, false),
-            crate::mermaid::Look::Pending(d) => {
-                let note = d.is_none().then(|| crate::l10n::tr("正在绘制图表…", "Drawing the diagram…").to_string());
-                (d, note, false)
-            }
-            // With no earlier diagram to keep, the code shows above the error.
-            crate::mermaid::Look::Failed(m, d) => {
-                let m: Vec<&str> = m.lines().take(6).collect();
-                let code_too = d.is_none();
-                (d, Some(format!("{}{}", crate::l10n::tr("图表有误：", "Diagram error: "), m.join("\n"))), code_too)
-            }
-        };
-        let below = below || code_too;
-        // 放大查看 (#614): the viewer the images open in, to zoom and pan; in the
-        // diagram's top right on hover, as a picture's toolbar shows.
-        let g = SharedString::from(format!("code-{}", id.0));
-        let button = |name: &'static str, right: f32| {
-            div()
-                .id((name, id.0))
-                .absolute()
-                .top(px(if below { 12. } else { top }))
-                .right(px(right))
-                .size(px(28.))
-                .rounded(px(6.))
-                .bg(Theme::bg_body())
-                .border_1()
-                .border_color(Theme::line_border())
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .opacity(0.)
-                .group_hover(g.clone(), |s| s.opacity(1.))
-                .hover(|s| s.bg(Theme::fill_hover()))
-        };
-        let copy = shown.clone().map(|d| {
-            button("diagram-copy", side + 32.)
-                .tip_above(crate::l10n::text("复制"), None)
-                .child(icon("copy", 16., Theme::icon()))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |_, _, _, cx| {
-                    cx.stop_propagation();
-                    let (diagram, renderer) = (d.clone(), cx.svg_renderer());
-                    let png = cx.background_executor().spawn(async move { diagram.png(renderer) });
-                    cx.spawn(async move |editor, cx| {
-                        let image = png.await;
-                        let _ = editor.update(cx, |e, cx| {
-                            let Some(image) = image else { return e.toast(crate::l10n::text("无法读取这张图片"), cx) };
-                            match crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
-                                Some(f) => *f = crate::clipboard::FakeClipboard { images: vec![image], ..Default::default() },
-                                None => cx.write_to_clipboard(ClipboardItem::new_image(&image)),
-                            }
-                            e.toast_kind(crate::editor_ui::ToastKind::Success, crate::l10n::text("已复制图片"), cx);
-                        });
-                    }).detach();
-                }))
-        });
-        let expand = shown.clone().map(|d| {
-            button("diagram-expand", side)
-                .tip_above(crate::l10n::tr("放大查看", "View larger"), None)
-                .child(icon("maximize", 16., Theme::icon()))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
-                    cx.stop_propagation();
-                    e.open_diagram(id, d.clone(), window, cx);
-                }))
-        });
-        let pic = shown.map(|d| {
-            let k = (avail / d.size.0).min(1.);
-            div().w(px(d.size.0 * k)).h(px(d.size.1 * k)).max_w_full().child(img(d.source()).size_full().object_fit(ObjectFit::Contain))
-        });
-        Some((
-            div()
-                .id(("code-diagram", id.0))
-                .relative()
-                .when(below, |d| d.mt(px(-4.)).pt(px(12.)).border_t_1().border_color(Theme::line_divider()))
-                .when(!below, |d| d.pt(px(top)))
-                .pb(px(12.))
-                .px(px(side))
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(8.))
-                .children(pic)
-                .children(copy)
-                .children(expand)
-                .children(note.map(|n| {
-                    div().w_full().font_family(theme::MONO_FONT).text_size(px(12.)).line_height(px(18.)).text_color(Theme::text_caption()).child(n)
-                }))
-                .when(!below && !self.ed.read_only, |d| {
-                    d.cursor_text().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |e, _, window, cx| {
-                            cx.stop_propagation();
-                            e.core.clear_block_sel();
-                            e.menu = None;
-                            e.core.caret_to_end_of(id);
-                            window.focus(&e.focus, cx);
-                            cx.notify();
-                        }),
-                    )
-                })
-                .into_any_element(),
-            code_too,
-        ))
-    }
 }
 
 impl Editor {
@@ -1482,13 +1376,6 @@ impl Editor {
         self.changed_preserving_viewport(window, cx);
     }
 
-    /// The row of a Mermaid block the caret is in shows its code too.
-    fn diagram_nonce(&self, focused: bool) -> Option<(BlockId, u64)> {
-        let id = self.core.sel.head.block;
-        let on = focused && !self.read_only
-            && matches!(self.core.kind_of(id), Some(BlockKind::Code { lang, show_code: false, .. }) if lang == crate::mermaid::LANG);
-        on.then(|| (id, 0x6d65_726d_u64.wrapping_mul(id.0 | 1)))
-    }
 }
 
 impl Env {
@@ -1533,7 +1420,7 @@ impl Editor {
             let h = if height == 0 { self.html_viewport.to_bits() } else { height };
             (id, u64::from(h).rotate_left(29))
         }));
-        nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()).chain(self.diagram_nonce(focused)).chain(self.toc_nonces(focused)));
+        nonces.extend(self.image_nonces(focused).into_iter().chain(self.button_nonce()).chain(self.toc_nonces(focused)));
         // Cloud sync's conflict bars ride on the rows they sit over (the title's on the header).
         let bars = self.place_cloud_bars();
         if bars != 0 {
@@ -1575,8 +1462,8 @@ impl Editor {
             keys = std::mem::take(&mut self.items_base.1);
         } else {
             // the headings' numbers stay while no heading changed, came or went
-            let headings = forced || self.items_base.0.and_then(|(g, _)| self.core.changes_since(g)).is_none_or(|c| c.headings);
-            if headings { self.heading_orders = core::heading_orders(&self.core.doc.blocks) }
+            let headings = forced || self.items_base.0.filter(|(_, s)| *s == seed).and_then(|(g, _)| self.core.changes_since(g)).is_none_or(|c| c.headings);
+            if headings { self.heading_orders = super::catalogue::heading_orders(&self.core.doc.blocks) }
             rows(&self.core.doc.blocks, &self.heading_orders, &mut vec![], 0., seed, &mut items, &mut keys);
             items.push(Item::Below);
             keys.push(links);
@@ -2157,6 +2044,7 @@ impl Editor {
         // before the caches are reset for this frame.
         let overlays = self.render_overlays(window, cx);
         let comments = self.comment_layer(window, cx);
+        let chart = self.chart_editor(window, cx);
         let lightbox = self.lightbox_el(window, cx);
         let board = self.board_el();
         self.sync_tables(window, cx);
@@ -2553,6 +2441,7 @@ impl Editor {
             .children(place)
             .children(marquee)
             .children(find_box)
+            .children(chart)
             .children(lightbox)
             .children(board)
             .child(root_canvas)
@@ -3113,10 +3002,6 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
         let folded = b.folded;
         let show_code = matches!(b.kind, BlockKind::Code { show_code: true, .. });
         let mermaid = !folded && lang == crate::mermaid::LANG;
-        // A Mermaid block shows its diagram, under the code while the caret is in it.
-        let reveal = editing && !self.ed.read_only;
-        let diagram = if mermaid && !show_code { self.diagram(b, reveal, 40., 20., cx) } else { None };
-        let (diagram, code_too) = diagram.map_or((None, false), |(d, c)| (Some(d), c));
         // Handle hovered / its menu open (`.hovered`): light blue ring
         // over a clear body so the block tint shows; block-selected: blue
         // border on the gray body.
@@ -3319,7 +3204,7 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
             )
             .child(fold_btn)
             .when(folded, |d| d.child(div().h(px(38.))))
-            .when(!folded && (diagram.is_none() || reveal || code_too), |d| {
+            .when(!folded, |d| {
                 d.child(
                     div()
                         .pt(px(40.))
@@ -3352,7 +3237,6 @@ fn code_block_feishu(&self, b: &Block, lang: &str, wrap: bool, cx: &mut Context<
                         .child(self.code_column(id, wrap, el, 14.)),
                 )
             })
-            .children(diagram)
             .into_any_element()
     }
 }

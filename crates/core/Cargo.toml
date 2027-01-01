@@ -66,7 +66,7 @@ getrandom = "0.3"
 # Mermaid flowcharts as board elements (`board::mermaid`): the vendored renderer the app draws
 # Mermaid blocks with (vendor/pele-rs/README.md); the types the app draws, as the ones not
 # converted are inserted as their picture.
-pele-rs = { path = "../../vendor/pele-rs", optional = true, default-features = false, features = ["flowchart", "sequence", "class", "state", "er", "gantt", "pie", "mindmap", "journey", "timeline", "git", "quadrantchart", "xychart"] }
+pele-rs = { path = "../../vendor/pele-rs", optional = true, default-features = false, features = ["flowchart", "sequence", "class", "state", "er", "gantt", "pie", "mindmap", "journey", "timeline", "git", "quadrantchart", "xychart", "sankey", "kanban", "packet", "block", "architecture", "requirement", "c4", "radar", "treemap", "railroad"] }
 
 
 # Cloud sync's HTTP (`remote::UreqHttp`): connections kept open between

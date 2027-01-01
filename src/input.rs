@@ -314,6 +314,19 @@ impl TextField {
     /// The caret (the selection's moving end).
     pub fn caret(&self) -> usize { self.cursor() }
 
+    /// After a multiline field lays out, follow the caret in its scroll viewport.
+    pub(crate) fn reveal_caret_in(&self, scroll: &ScrollHandle) -> bool {
+        let cache = self.cache.borrow();
+        let Some(layout) = cache.get(&self.id) else { return false };
+        let y = layout.position_for(self.cursor()).y;
+        let bounds = scroll.bounds();
+        let dy = (bounds.top() - y).max(px(0.)) - (y + layout.line_height - bounds.bottom()).max(px(0.));
+        if dy == px(0.) { return false }
+        let offset = scroll.offset();
+        scroll.set_offset(point(offset.x, offset.y + dy));
+        true
+    }
+
     /// The selection (byte offsets; empty: the caret).
     pub fn selection(&self) -> Range<usize> { self.sel.clone() }
 

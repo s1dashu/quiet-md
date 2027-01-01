@@ -131,7 +131,7 @@ fn open(req: std::rc::Rc<Req>, cx: &mut App) -> anyhow::Result<()> {
             e.focus_mode = true; // no outline, nor its button
             e.set_read_only(true, cx);
             // the documents it mentions by their titles; no 反向引用 panel under it
-            let docs = r0.v["titles"].as_array().into_iter().flatten().map(|t| crate::editor::links::DocRef {
+            let docs = r0.v["titles"].as_array().into_iter().flatten().map(|t| crate::editor::links::DocRef { home: String::new(), rel: String::new(),
                 id: t["id"].as_str().unwrap_or_default().into(), title: t["title"].as_str().unwrap_or_default().into(), icon: t["icon"].as_str().map(Into::into),
                 folder: false, glyph: None, modified: 0, opened: 0, aliases: vec![], path: String::new(), top: false,
             }).collect();

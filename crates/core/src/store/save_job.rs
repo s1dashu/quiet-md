@@ -117,7 +117,7 @@ pub struct SavedRow {
 
 impl SavedRow {
     pub fn of(doc: &Document) -> Self {
-        SavedRow { title: doc.title.text.clone(), icon: doc.icon.clone(), body: doc.plain_text(), reminders: doc.reminders(), links: doc.doc_links(), tags: doc.tags(), aliases: doc.aliases() }
+        SavedRow { title: doc.title.text.clone(), icon: doc.icon.clone(), body: doc.plain_text(), reminders: doc.reminders(), links: doc.page_links(), tags: doc.tags(), aliases: doc.aliases() }
     }
 }
 

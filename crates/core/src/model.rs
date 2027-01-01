@@ -1251,12 +1251,14 @@ pub struct DocLink {
     pub line: Vec<(String, Option<String>)>,
 }
 
-fn link_line(t: &RichText) -> Vec<(String, Option<String>)> {
+/// `wiki`: the `[[…]]` links apart too, each with its address.
+fn link_line(t: &RichText, wiki: bool) -> Vec<(String, Option<String>)> {
     let mut out: Vec<(String, Option<String>)> = vec![];
     for (r, m) in t.spans() {
         let seg = &t.text[r];
         match m.inline.as_ref().and_then(Inline::doc_link) {
             Some(l) => out.push((l.title.clone(), Some(l.id.clone()))),
+            None if wiki && m.link.as_deref().is_some_and(|l| l.starts_with("quiet-wiki:")) => out.push((seg.to_string(), m.link.clone())),
             None => {
                 let s = match m.inline.as_ref().and_then(Inline::equation) {
                     Some(src) => src.to_string(),
@@ -1383,8 +1385,26 @@ impl Document {
                 if out.iter().any(|d| d.block == here && d.target == l.id) {
                     continue;
                 }
-                let line = line.get_or_insert_with(|| link_line(&b.text)).clone();
+                let line = line.get_or_insert_with(|| link_line(&b.text, false)).clone();
                 out.push(DocLink { target: l.id.clone(), block: here, line });
+            }
+        });
+        out
+    }
+
+    /// `doc_links`, and the `[[…]]` links, whose targets are what they say (`quiet-wiki:…`): which page
+    /// that is hangs on the library (`markdown::WikiTo`). What a listing keeps of a page.
+    pub fn page_links(&self) -> Vec<DocLink> {
+        let mut out = self.doc_links();
+        let mut ord = 0;
+        self.for_each_block(|b| {
+            let here = ord;
+            ord += 1;
+            let first = out.len();
+            for m in b.text.runs.iter().map(|r| &r.marks) {
+                let Some(l) = m.link.as_ref().filter(|l| l.starts_with("quiet-wiki:")) else { continue };
+                if out[first..].iter().any(|d| d.target == *l) { continue }
+                out.push(DocLink { target: l.clone(), block: here, line: link_line(&b.text, true) });
             }
         });
         out

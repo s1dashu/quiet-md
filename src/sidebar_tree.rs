@@ -25,8 +25,10 @@ pub(crate) struct Sidebar {
     pub(crate) here_from: Option<(crate::shell::View, Option<String>, Option<String>, u64, HashSet<String>)>,
     /// Where a drag from the Finder would land.
     pub(crate) drop: Option<crate::sidebar_drop::SidebarDropAt>,
-    /// The list's scroll.
+    /// The list's scroll and its scrollbars (owned per window so open windows never share state).
     pub(crate) list_scroll: ScrollHandle,
+    pub(crate) list_bar: Rc<crate::design::ScrollBar>,
+    pub(crate) pinned_bar: Rc<crate::design::ScrollBar>,
     /// Last-frame bounds of the row menu's 下载 submenu.
     pub(crate) row_sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -59,3 +61,16 @@ pub(crate) mod rows;
 pub(crate) mod row_menu;
 pub(crate) mod footer;
 pub mod host_rows;
+
+#[cfg(test)]
+mod tests {
+    use super::Sidebar;
+    use std::rc::Rc;
+
+    #[test]
+    fn each_sidebar_owns_its_own_scrollbars() {
+        let (a, b) = (Sidebar::default(), Sidebar::default());
+        assert!(!Rc::ptr_eq(&a.list_bar, &b.list_bar));
+        assert!(!Rc::ptr_eq(&a.pinned_bar, &b.pinned_bar));
+    }
+}

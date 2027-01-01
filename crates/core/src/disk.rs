@@ -271,6 +271,8 @@ mod tail_tests {
             scope.spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(45));
                 std::fs::write(other, b"other").unwrap();
+                // Held past the write: a try that read "first" just before it is still refused on a slow machine.
+                std::thread::sleep(std::time::Duration::from_millis(250));
                 drop(lock);
             });
             assert!(!super::write_if_current(&path, b"local", true, super::Flush::Full, "first").unwrap());

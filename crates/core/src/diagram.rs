@@ -131,11 +131,15 @@ pub fn draw(source: &str, style: &Style, frame: Frame, measure: Measure) -> Resu
     // A header alone would draw an empty frame (or fail on the end of text).
     if !matches!(&parsed, Err(e) if e.code == pele_rs::ErrorCode::Unsupported) && only_header(&source) { return Err(Failure::Empty); }
     let parsed = parsed.map_err(failure)?;
+    // Pele otherwise replaces a wide mind map with an indented outline below 640 pt.
+    // Keep the branches in place. The inline preview still scales to the column below.
+    if parsed.kind() == pele_rs::DiagramKind::Mindmap { options.auto_direction = false; }
     let mut r = parsed.render(&options).map_err(failure)?;
     // Pele turns a flowchart, class diagram or git graph that runs across to run down only
     // below a 640 pt column; Quiet's column is wider than that, so turn whenever across
     // would shrink its text under 80 %.
-    if r.width > 1.25 * frame.width as f64 && matches!(parsed.kind(), pele_rs::DiagramKind::Flowchart | pele_rs::DiagramKind::Class | pele_rs::DiagramKind::GitGraph) {
+    // Below 640 Pele already tried the alternate layout on the first pass.
+    if frame.width >= 640. && r.width > 1.25 * frame.width as f64 && matches!(parsed.kind(), pele_rs::DiagramKind::Flowchart | pele_rs::DiagramKind::Class | pele_rs::DiagramKind::GitGraph) {
         options.direction_breakpoint = Some(f64::MAX);
         if let Ok(down) = parsed.render(&options) && down.width < r.width { r = down; }
     }
@@ -244,4 +248,25 @@ pub fn series_config(series: &[String; 8], lines: &[String; 8]) -> String {
     }
     vars.insert("xyChart".into(), serde_json::json!({ "plotColorPalette": lines.join(",") }));
     serde_json::json!({ "themeVariables": vars }).to_string()
+}
+
+#[cfg(all(test, feature = "mermaid"))]
+mod tests {
+    use super::{Frame, Measure, Style, draw};
+
+    #[test]
+    fn mindmaps_keep_their_branches_across_widths() {
+        let style = Style::default();
+        let measure: Measure = std::rc::Rc::new(|text, font| text.chars().count() as f64 * font.size * 0.6);
+        let src = "%% a comment before the type\nmindmap\n  root((Notebook))\n    Reading\n      Research material\n    Writing\n      Chapter drafts";
+        let map = |width| draw(src, &style, Frame { width, today: 0., split_emoji: true }, measure.clone()).unwrap();
+        let wide = map(1200.);
+        assert!(wide.width > 240.);
+        for width in [640., 600., 240., 320., 1200.] {
+            let d = map(width);
+            assert_eq!((d.width, d.height), (wide.width, wide.height));
+            assert_eq!(d.svg.split_once("<g").unwrap().1, wide.svg.split_once("<g").unwrap().1);
+            if width == 240. { assert_ne!(d.svg, wide.svg, "preview pixels still scale"); }
+        }
+    }
 }

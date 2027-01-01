@@ -102,8 +102,10 @@ pub struct Backlink { pub id: String, pub title: String, pub icon: Option<String
 pub fn backlinks(store: &mut Store, id: &str) -> Vec<Backlink> {
     let es = store.list();
     let titles: std::collections::HashMap<&str, &str> = es.iter().map(|e| (e.id.as_str(), e.title.as_str())).collect();
+    let Some(me) = es.iter().find(|e| e.id == id) else { return vec![] };
+    let to = crate::markdown::WikiTo::new(me.wiki(), es.iter().filter(|e| e.meta.folder.is_none()).map(|e| e.wiki()));
     es.iter().filter(|e| e.id != id).filter_map(|e| {
-        let lines: Vec<BacklinkLine> = e.links.iter().filter(|l| l.target == id).map(|l| BacklinkLine { block: l.block,
+        let lines: Vec<BacklinkLine> = to.lines(&e.links, &e.wiki()).iter().map(|l| BacklinkLine { block: l.block,
             parts: l.line.iter().map(|(seg, link)| (link.as_deref().and_then(|t| titles.get(t)).map_or_else(|| seg.clone(), |t| t.to_string()), link.clone())).collect() }).collect();
         (!lines.is_empty()).then(|| Backlink { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), kind: store.kind(&e.id), lines })
     }).collect()

@@ -9,7 +9,10 @@ use super::core::{Pos, Selection};
 use super::overlays::at;
 use super::view::{Editor, EditorEvent};
 use crate::l10n::display_title;
+use crate::markdown::{WikiPage, wiki_name, wiki_page};
 use crate::model::{BlockId, DocLink};
+use crate::shared_store::SharedStore;
+use std::ops::Range;
 use crate::editor_theme::Theme;
 use crate::editor_ui::{TipExt, icon, ui_text};
 use crate::design::{Button, ButtonSize, MenuItem, Popover, color};
@@ -33,6 +36,23 @@ pub struct DocRef {
     pub path: String,
     /// A top-level folder: @ lists it after the rest, seldom what is mentioned.
     pub top: bool,
+    /// The top-level folder it is in and its file's path there: how a `[[…]]` link names it.
+    pub home: String,
+    pub rel: String,
+}
+
+impl DocRef {
+    fn wiki(&self) -> WikiPage<'_> { WikiPage { id: &self.id, home: &self.home, rel: &self.rel, aliases: &self.aliases } }
+}
+
+/// A row of the panel a `[[` opens (the @ panel has documents only).
+#[derive(Clone)]
+enum Pick {
+    Doc(DocRef),
+    /// After `[[page#`: a heading of that page.
+    Heading(String),
+    /// No page by the name typed: a new one beside this page, linked to.
+    New(String),
 }
 
 /// A document linking here, with the paragraphs that do.
@@ -116,7 +136,15 @@ pub struct Mention {
     pub selected: usize,
     /// Opened by 嵌入文档: the page picked is shown as a preview, not mentioned.
     pub embed: bool,
+    /// Opened by `[[`: what is picked is written as `[[…]]` in a Markdown file. Holds the headings
+    /// of the page named before a `#`, once one is typed.
+    pub wiki: Option<Wiki>,
 }
+
+/// What a panel opened by `[[` keeps: whether a new page can go beside this one, and a page's
+/// headings with the name (before the `#`) they were read for.
+#[derive(Clone, Debug, Default)]
+pub struct Wiki { create: bool, of: String, headings: Rc<Vec<String>> }
 
 const INIT_RENDER: usize = 10;
 /// The reference list sits in the page with crisp corners: the box at 5,
@@ -127,7 +155,9 @@ const ROW: f32 = 4.;
 /// Whether the panel's trigger is still before its query: the "@" typed, or nothing at all when
 /// 嵌入文档 opened it (#831: it asked for an "@" there too, so the panel shut as it opened).
 fn trigger_holds(text: &str, m: &Mention) -> bool {
-    (m.embed && m.trigger == m.start) || matches!(text.get(m.trigger..m.start), Some("@") | Some("＠"))
+    let typed = text.get(m.trigger..m.start);
+    if m.wiki.is_some() { return matches!(typed, Some("[[" | "【【" | "![[" | "！【【")) }
+    (m.embed && m.trigger == m.start) || matches!(typed, Some("@") | Some("＠"))
 }
 
 /// Folders and documents share the @ panel and the reference list; a folder
@@ -193,7 +223,10 @@ impl Editor {
         }
         if self.links.refs.0 != Some(self.core.generation) {
             let mut seen = HashSet::new();
-            let refs = self.core.doc.doc_links().into_iter().map(|l| l.target).filter(|t| seen.insert(t.clone())).collect();
+            let refs = self.core.doc.page_links().into_iter().filter_map(|l| match l.target.strip_prefix("quiet-wiki:") {
+                Some(raw) => self.wiki_doc(raw).map(|d| d.id.clone()).filter(|id| *id != self.links.me),
+                None => Some(l.target),
+            }).filter(|t| seen.insert(t.clone())).collect();
             self.links.refs = (Some(self.core.generation), refs);
         }
         &self.links.refs.1
@@ -225,11 +258,68 @@ impl Editor {
         if !self.core.kind_of(h.block).is_some_and(|k| k.has_text()) {
             return;
         }
-        self.mention = Some(Mention { block: h.block, trigger: h.offset - trigger_len, start: h.offset, selected: 0, embed: false });
+        self.mention = Some(Mention { block: h.block, trigger: h.offset - trigger_len, start: h.offset, selected: 0, embed: false, wiki: None });
         self.mention_scroll.set_offset(Point::default());
     }
 
-    pub(super) fn sync_mention(&mut self) {
+    /// `[[` (or `【【`) typed: the @ panel, for a link to the page picked. After a `!`, in a Markdown
+    /// file, the page picked is shown (`![[page]]`).
+    pub(super) fn maybe_open_wiki(&mut self, cx: &App) {
+        let h = self.core.sel.head;
+        let Some(before) = self.core.text_of(h.block).and_then(|t| t.text.get(..h.offset)) else { return };
+        let Some(mark) = ["![[", "！【【", "[[", "【【"].into_iter().find(|m| before.ends_with(m)).map(|m| if self.markdown { m } else { m.trim_start_matches(['!', '！']) }) else { return };
+        // (`[[[`: no link's start)
+        if before[..before.len() - mark.len()].ends_with(['[', '【']) { return }
+        self.maybe_open_mention(mark.len());
+        let wiki = Wiki { create: self.beside(cx).is_some(), ..Default::default() };
+        if let Some(m) = &mut self.mention { (m.wiki, m.embed) = (Some(wiki), mark.starts_with(['!', '！'])); }
+    }
+
+    /// `Core::wiki_on_leave`, the link made a mention where it can be.
+    pub(super) fn wiki_on_leave(&mut self) -> bool {
+        let at = self.core.wiki_on_leave();
+        let left = at.is_some();
+        if let Some(at) = at { self.name_wiki(at); }
+        left
+    }
+
+    /// The `[[…]]` just closed by hand before the caret.
+    pub(super) fn wiki_to_mention(&mut self) {
+        let h = self.core.sel.head;
+        let at = self.core.text_of(h.block).and_then(|t| super::link::link_at(t, h.offset.checked_sub(1)?));
+        if let Some((r, url)) = at && url.starts_with("quiet-wiki:") { self.name_wiki((h.block, r)); }
+        self.mention = None;
+    }
+
+    /// In a Quiet document the `[[page]]` at `at` becomes a mention of that page, as one picked is:
+    /// it follows the page wherever it goes. One of a heading, by an alias or of no page stays a link.
+    fn name_wiki(&mut self, (block, r): (BlockId, Range<usize>)) {
+        if self.markdown { return }
+        let Some(raw) = self.core.text_of(block).and_then(|t| super::link::link_at(t, r.start)).and_then(|(_, u)| u.strip_prefix("quiet-wiki:").map(str::to_string)) else { return };
+        if raw.contains(['#', '|']) { return }
+        let Some(d) = self.wiki_doc(&raw).cloned() else { return };
+        let sel = self.core.sel;
+        self.core.sel = Selection { anchor: Pos::new(block, r.start), head: Pos::new(block, r.end) };
+        let link = crate::model::InlineDocLink { id: d.id, title: display_title(&d.title).to_string() };
+        if self.core.insert_doc_link(&link).is_none() { self.core.sel = sel; return }
+        let end = self.core.sel.head.offset;
+        self.core.sel = sel;
+        for p in [&mut self.core.sel.anchor, &mut self.core.sel.head] {
+            if p.block == block && p.offset >= r.end { p.offset = p.offset - r.end + end; }
+            else if p.block == block && p.offset > r.start { p.offset = end; }
+        }
+    }
+
+    /// The page `[[raw]]` here means, among the library's.
+    fn wiki_doc(&self, raw: &str) -> Option<&DocRef> {
+        let docs = || self.links.docs.iter().filter(|d| !d.folder);
+        // (a blank card or a file elsewhere is no page of the library: its links are looked up from nowhere)
+        let me = docs().find(|d| d.id == self.links.me)?;
+        let pages: Vec<WikiPage> = docs().map(|d| d.wiki()).collect();
+        self.links.doc(wiki_page(raw, &me.wiki(), pages.iter().copied())?)
+    }
+
+    pub(super) fn sync_mention(&mut self, cx: &App) {
         let Some(m) = self.mention.clone() else { return };
         let sel = self.core.sel;
         let text = self.core.text_of(m.block).map(|t| t.text.clone()).unwrap_or_default();
@@ -241,13 +331,16 @@ impl Editor {
             || sel.head.offset > text.len()
             || !trigger_holds(&text, &m)
             || query.contains('\n')
-            || query.chars().count() > 40
-            || (query.ends_with(' ') && self.mention_results().is_empty());
+            || query.chars().count() > if m.wiki.is_some() { 120 } else { 40 }
+            // `[[page|`: an alias follows, typed; the closing `]]` makes the link
+            || (m.wiki.is_some() && query.contains(['|', '[', ']', '【', '】']))
+            || (query.ends_with(' ') && self.mention_picks().is_empty());
         if close {
             self.mention = None;
             return;
         }
-        let n = self.mention_results().len();
+        self.read_headings(cx);
+        let n = self.mention_picks().len();
         if let Some(m) = &mut self.mention {
             m.selected = m.selected.min(n.saturating_sub(1));
         }
@@ -259,8 +352,33 @@ impl Editor {
         text.get(m.start..self.core.sel.head.offset).unwrap_or("").trim().to_string()
     }
 
-    /// Matching documents: the most recently opened first, or title matches.
-    fn mention_results(&self) -> Vec<DocRef> { self.doc_matches(&self.mention_query()) }
+    /// The panel's rows: matching documents, the most recently opened first or title matches; for
+    /// `[[`, the headings of a page after its `#`, and last a new page of the name typed.
+    fn mention_picks(&self) -> Vec<Pick> {
+        let q = self.mention_query();
+        let wiki = self.mention.as_ref().and_then(|m| m.wiki.as_ref());
+        if let Some(h) = wiki && let Some((_, head)) = q.split_once('#') {
+            let head = head.trim().to_lowercase();
+            return h.headings.iter().filter(|t| t.to_lowercase().contains(&head)).take(50).cloned().map(Pick::Heading).collect();
+        }
+        let mut out: Vec<Pick> = self.doc_matches(&q).into_iter().filter(|d| wiki.is_none() || !d.folder).map(Pick::Doc).collect();
+        if wiki.is_some_and(|w| w.create) && !q.is_empty() && !q.contains(['/', '^']) && self.wiki_doc(&q).is_none() { out.push(Pick::New(q)); }
+        out
+    }
+
+    /// The headings of the page named before the `#`, read when that name changes.
+    fn read_headings(&mut self, cx: &App) {
+        let q = self.mention_query();
+        let Some((name, _)) = q.split_once('#') else { return };
+        let name = name.trim().to_string();
+        // (this page's own, `[[#`, are as they are now)
+        if self.mention.as_ref().and_then(|m| m.wiki.as_ref()).is_none_or(|w| w.of == name && !name.is_empty()) { return }
+        let of = |doc: &crate::model::Document| crate::markdown::heading_anchors(doc).into_iter().map(|h| h.1).filter(|t| !t.is_empty()).collect::<Vec<_>>();
+        let list = if name.is_empty() { of(&self.core.doc) } else {
+            self.wiki_doc(&name).and_then(|d| cx.try_global::<SharedStore>()?.preview_load(&d.id)).and_then(|p| p.run().ok()).map(|r| of(r.doc())).unwrap_or_default()
+        };
+        if let Some(w) = self.mention.as_mut().and_then(|m| m.wiki.as_mut()) { (w.of, w.headings) = (name, Rc::new(list)); }
+    }
 
     /// Documents for an @ query (the panel here and in a comment's box).
     pub(super) fn doc_matches(&self, q: &str) -> Vec<DocRef> {
@@ -284,7 +402,7 @@ impl Editor {
             cx.notify();
             return true;
         }
-        let results = self.mention_results();
+        let results = self.mention_picks();
         if let Some(up) = up {
             let n = results.len().max(1);
             let v = if up { (m.selected + n - 1) % n } else { (m.selected + 1) % n };
@@ -297,7 +415,7 @@ impl Editor {
         }
         if enter {
             match results.get(m.selected) {
-                Some(d) => self.pick_mention(d.clone(), window, cx),
+                Some(d) => self.pick(d.clone(), window, cx),
                 None => self.mention = None,
             }
             cx.notify();
@@ -306,8 +424,82 @@ impl Editor {
         false
     }
 
-    fn pick_mention(&mut self, d: DocRef, window: &mut Window, cx: &mut Context<Self>) {
+    /// The folder a page made here for a `[[name]]` goes in, this page's own (None: the library's top);
+    /// no page can where this one is no page of the library, or its folder is locked.
+    fn beside(&self, cx: &App) -> Option<(Option<String>, bool)> {
+        let store = cx.try_global::<SharedStore>()?;
+        let (parent, markdown) = store.listed(|tops| tops.iter().flat_map(|t| &t.1).find(|e| e.id == self.doc_id && !e.meta.local()).map(|e| (e.meta.parent.clone(), e.meta.markdown)))?;
+        parent.as_deref().is_none_or(|p| store.lock_of(p).is_none()).then_some((parent, markdown))
+    }
+
+    fn pick(&mut self, p: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        match p {
+            Pick::Doc(d) => self.pick_mention(d, window, cx),
+            Pick::Heading(h) => {
+                let name = self.mention_query().split_once('#').map(|(n, _)| n.trim().to_string()).unwrap_or_default();
+                // (a mark of the link's own can't be in it: Obsidian leaves them out too)
+                let h = h.replace(['[', ']', '|', '#', '^'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+                self.insert_picked_wiki(&format!("{name}#{h}"), window, cx);
+            }
+            Pick::New(title) => {
+                let Some((parent, markdown)) = self.beside(cx) else { return };
+                let mut store = cx.global::<SharedStore>().clone();
+                let doc = crate::model::Document { title: crate::model::RichText::plain(&title), ..Default::default() };
+                let made = if markdown { store.create_markdown_in(&doc, "", parent.as_deref()) } else { store.create_from_in(&doc, parent.as_deref()) };
+                let id = match made {
+                    Ok(id) => id,
+                    Err(e) => {
+                        self.mention = None;
+                        let why = crate::localized_format!("新建失败：{}", "Could not create document: {}", crate::l10n::diagnostic(&e.to_string()));
+                        return self.toast(&why, cx);
+                    }
+                };
+                // (listed by the window next: until then it is linked to by what is known of it here)
+                let me = self.links.doc(&self.links.me).cloned();
+                let file = store.file_path(&id).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+                let rel = me.as_ref().and_then(|m| m.rel.rsplit_once('/')).map_or(file.clone(), |(dir, _)| format!("{dir}/{file}"));
+                let new = DocRef { id, title, icon: None, folder: false, glyph: None, modified: 0, opened: 0, aliases: vec![], path: String::new(), top: false, home: me.map(|m| m.home).unwrap_or_default(), rel };
+                self.pick_mention(new, window, cx);
+                cx.emit(EditorEvent::LibraryChanged);
+            }
+        }
+    }
+
+    /// The `[[` typed, with what follows it up to the caret and the closing brackets 自动配对 put after.
+    fn wiki_typed(&self, m: &Mention) -> Selection {
+        let head = self.core.sel.head;
+        let after = self.core.text_of(m.block).and_then(|t| t.text.get(head.offset..)).unwrap_or("");
+        let close = ["]]", "】】", "]", "】"].into_iter().find(|c| after.starts_with(c)).map_or(0, str::len);
+        Selection { anchor: Pos::new(m.block, m.trigger), head: Pos::new(m.block, head.offset + close) }
+    }
+
+    fn insert_picked_wiki(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.mention.take() else { return };
+        self.core.sel = self.wiki_typed(&m);
+        self.core.insert_wiki(raw);
+        self.changed(window, cx);
+    }
+
+    /// How a `[[…]]` in this Markdown file names `d`; None where it is written as a mention instead
+    /// (a page elsewhere, a vault set to write Markdown links).
+    fn wiki_raw(&self, d: &DocRef, cx: &App) -> Option<String> {
+        if !self.markdown || d.folder { return None }
+        let me = self.links.doc(&self.links.me)?;
+        let file = cx.try_global::<SharedStore>()?.file_path(&self.doc_id)?;
+        let vault = file.ancestors().find(|a| a.join(".obsidian").is_dir());
+        if vault.and_then(|v| crate::markdown::obsidian_setting(v, "useMarkdownLinks")).and_then(|v| v.as_bool()) == Some(true) { return None }
+        let pages: Vec<WikiPage> = self.links.docs.iter().filter(|p| !p.folder && p.id != d.id).chain([d]).map(|p| p.wiki()).collect();
+        let name = wiki_name(&d.wiki(), &me.wiki(), pages.iter().copied())?;
+        // Shown by its title where its file could not have that name.
+        let title = display_title(&d.title);
+        let leaf = crate::markdown::page_stem(d.rel.rsplit('/').next()?);
+        Some(if d.glyph.is_some() || title == leaf || title.contains(['[', ']', '|', '\n']) { name } else { format!("{name}|{title}") })
+    }
+
+    fn pick_mention(&mut self, d: DocRef, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mention.as_ref().is_some_and(|m| m.wiki.is_some() && !m.embed) && let Some(raw) = self.wiki_raw(&d, cx) { return self.insert_picked_wiki(&raw, window, cx) }
+        let Some(m) = self.mention.take() else { return };
+        if m.wiki.is_some() { self.core.sel = self.wiki_typed(&m); }
         let head = self.core.sel.head;
         self.core.sel = Selection { anchor: Pos::new(m.block, m.trigger), head };
         let link = crate::model::InlineDocLink { id: d.id, title: display_title(&d.title).to_string() };
@@ -325,17 +517,25 @@ impl Editor {
         let m = self.mention.as_ref()?;
         let (p, lh) = self.point_of(Pos::new(m.block, m.trigger))?;
         let q = self.mention_query();
-        let results = self.mention_results();
+        let results = self.mention_picks();
         let pad = crate::design::menu::PAD;
         let mut list = crate::design::scroll::make_room(div().id("mention-list").max_h(px(366.)).overflow_y_scroll().track_scroll(&self.mention_scroll).py(px(pad)).flex().flex_col(), "mention-list", pad).child(crate::design::scroll::bar("mention-list", &self.mention_scroll, crate::design::geo().menu_r));
         if results.is_empty() {
             list = list.child(div().p(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(ui_text(crate::l10n::text("没有匹配结果，换个关键词试试吧"))));
         }
-        for (k, d) in results.into_iter().enumerate() {
-            let title = display_title(&d.title).to_string();
+        // What the rows are matched by: after a `#`, the heading's words.
+        let q = if m.wiki.is_some() { q.split_once('#').map_or(q.clone(), |(_, h)| h.trim().to_string()) } else { q };
+        for (k, p) in results.into_iter().enumerate() {
+            let grey = color::muted_foreground();
+            let (title, avatar, path) = match &p {
+                Pick::Doc(d) => (display_title(&d.title).to_string(), doc_avatar(d, 16.), d.path.clone()),
+                Pick::Heading(h) => (h.clone(), icon("heading-1", 16., grey).into_any_element(), String::new()),
+                Pick::New(t) => (crate::localized_format!("新建「{}」", "Create “{}”", t), icon("plus", 16., grey).into_any_element(), String::new()),
+            };
+            let new = matches!(p, Pick::New(_));
             let mut runs = vec![];
             let lower = title.to_lowercase();
-            if let Some(at) = (!q.is_empty()).then(|| lower.find(&q.to_lowercase())).flatten().filter(|&a| title.is_char_boundary(a) && title.is_char_boundary(a + q.len())) {
+            if let Some(at) = (!q.is_empty() && !new).then(|| lower.find(&q.to_lowercase())).flatten().filter(|&a| title.is_char_boundary(a) && title.is_char_boundary(a + q.len())) {
                 runs.push((0..at, Theme::text()));
                 runs.push((at..at + q.len(), Theme::primary_500()));
                 runs.push((at + q.len()..title.len(), Theme::text()));
@@ -348,9 +548,6 @@ impl Editor {
                 .filter(|(r, _)| !r.is_empty())
                 .map(|(r, c)| TextRun { len: r.len(), font: font.clone(), color: c, background_color: None, underline: None, strikethrough: None })
                 .collect();
-            let avatar = doc_avatar(&d, 16.);
-            let path = d.path.clone();
-            let pick = d.clone();
             list = list.child(
                 MenuItem::new(("mention", k))
                     .selected(k == m.selected)
@@ -367,7 +564,7 @@ impl Editor {
                         MouseButton::Left,
                         cx.listener(move |e, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            e.pick_mention(pick.clone(), window, cx);
+                            e.pick(p.clone(), window, cx);
                         }),
                     )
                     .child(
@@ -381,7 +578,7 @@ impl Editor {
                                 div()
                                     .min_w_0()
                                     .flex_shrink_0()
-                                    .max_w(px(200.))
+                                    .max_w(px(if path.is_empty() { 260. } else { 200. }))
                                     .text_size(px(13.))
                                     .line_height(px(20.))
                                     .text_color(Theme::text())
@@ -686,7 +883,7 @@ mod tests {
     /// 「/」 嵌入文档 opens the @ panel with no "@" before the query; one typed still needs its "@".
     #[test]
     fn the_embed_panel_needs_no_at_sign() {
-        let m = |trigger, start, embed| Mention { block: crate::model::BlockId(1), trigger, start, selected: 0, embed };
+        let m = |trigger, start, embed| Mention { block: crate::model::BlockId(1), trigger, start, selected: 0, embed, wiki: None };
         assert!(trigger_holds("插入目标", &m(6, 6, true)));
         assert!(trigger_holds("插入@目标", &m(6, 7, false)));
         assert!(!trigger_holds("插入目标", &m(6, 6, false)), "an @ panel whose @ is gone shuts");

@@ -196,10 +196,15 @@ fn shell(id: &'static str, w: f32, room: f32, cx: &Context<TableView>) -> crate:
 /// The open popup, hung at its position.
 pub(crate) fn popup(v: &TableView, base: &Base, t: &Table, view: &View, _window: &mut Window, cx: &Context<TableView>) -> Option<AnyElement> {
     let (pos, p) = v.popup.as_ref()?;
+    let mut corner = v.popup_corner.unwrap_or(Anchor::TopLeft);
     let el = match p {
         Popup::FieldMenu(f) => field_menu(v, t, view, *f, *pos, cx),
         Popup::FieldForm(form) => fields::render(v, base, t, form, cx),
-        Popup::CellMenu(r) => cell_menu(v, t, view, *r, cx),
+        Popup::CellMenu(r) => {
+            let (el, side) = cell_menu(v, t, view, *r, *pos, cx);
+            corner = side;
+            el
+        },
         Popup::Select { rec, field, editing } => editors::select_popup(v, t, *rec, *field, *editing, cx),
         Popup::Date { rec, field, year, month } => editors::date_popup(v, t, *rec, *field, *year, *month, cx),
         Popup::Links { rec, field } => editors::links_popup(v, base, t, *rec, *field, cx),
@@ -209,8 +214,7 @@ pub(crate) fn popup(v: &TableView, base: &Base, t: &Table, view: &View, _window:
         Popup::More => more_menu(v, cx),
         Popup::Fill => fill_menu(v, cx),
     };
-    // hung from its button by the corner `hang` gave; at the pointer, by its top left
-    Some(deferred(anchored().anchor(v.popup_corner.unwrap_or(Anchor::TopLeft)).position(*pos).snap_to_window_with_margin(crate::design::menu::margin()).child(el)).with_priority(crate::design::layer::PAGE).into_any_element())
+    Some(deferred(anchored().anchor(corner).position(*pos).snap_to_window_with_margin(crate::design::menu::margin()).child(el)).with_priority(crate::design::layer::PAGE).into_any_element())
 }
 
 /// The list on top of a popup (a form's select boxes).
@@ -300,11 +304,21 @@ fn field_menu(v: &TableView, t: &Table, view: &View, fid: FieldId, pos: Point<Pi
         .into_any_element()
 }
 
+fn cell_menu_placement(height: f32, below: f32, above: f32) -> (Anchor, f32) {
+    if height > below && above > below { (Anchor::BottomLeft, above) } else { (Anchor::TopLeft, below) }
+}
+
 /// The cell's (row's) right-click menu.
-fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<TableView>) -> AnyElement {
+fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, pos: Point<Pixels>, cx: &Context<TableView>) -> (AnyElement, Anchor) {
+    use crate::design::menu::{PAD, SEP_H, room};
     let tid = t.id;
     let n = target_rows(v, Some(rec), cx).len();
     let manual = view.opts.sorts.is_empty() && view.opts.groups.is_empty();
+    let note = v.sel.map(|s| s.head).filter(|c| c.0 == rec && t.field(c.1).is_some_and(|f| f.ty == FieldType::Note) && notes::allowed(v, cx));
+    // Five actions and a rule, plus the optional insert section and note action.
+    let rows = 5 + 2 * usize::from(manual) + usize::from(note.is_some());
+    let height = 2. * PAD + rows as f32 * crate::design::geo().menu_row_h + if manual { 2. * SEP_H } else { SEP_H };
+    let (corner, available) = cell_menu_placement(height, room(pos, Anchor::TopLeft), room(pos, Anchor::BottomLeft));
     let insert = move |v: &mut TableView, below: bool, window: &mut Window, cx: &mut Context<TableView>| {
         let (with, first) = { let st = v.state.read(cx); let t = st.doc.base.table(tid); (t.zip(t.and_then(|t| t.view(v.view))).map(|(t, view)| query::defaults_for(t, view, None)).unwrap_or_default(), t.and_then(|t| t.view(v.view).and_then(|view| t.visible_fields(view).first().map(|f| f.id)))) };
         // with a range (or rows ticked) the new row goes above the first of them or below the last, not beside the one clicked
@@ -316,16 +330,15 @@ fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<Tab
         if let (Some(id), Some(f)) = (ids.first(), first) { v.sel = Some(Sel { anchor: (*id, f), head: (*id, f) }); }
         v.close_popup(window, cx);
     };
-    shell("tb-cell-menu", crate::design::menu_w::SM, v.popup_room(), cx)
+    let menu = shell("tb-cell-menu", crate::design::menu_w::SM, available, cx)
         .when(manual, |d| d
             .child(menu_item("tb-cm-up", "plus", label("向上插入 1 行"), false).on_click(cx.listener(move |v, _, window, cx| insert(v, false, window, cx))))
             .child(menu_item("tb-cm-down", "plus", label("向下插入 1 行"), false).on_click(cx.listener(move |v, _, window, cx| insert(v, true, window, cx))))
             .child(menu_rule()))
         .child(menu_item("tb-cm-open", "expand", label("查看详情"), false).on_click(cx.listener(move |v, _, window, cx| { v.popup = None; record::open(v, rec, window, cx); })))
         // on a 笔记 cell: point it at a note the library has
-        .when_some(v.sel.map(|s| s.head).filter(|c| c.0 == rec && t.field(c.1).is_some_and(|f| f.ty == FieldType::Note) && notes::allowed(v, cx)), |d, cell| {
-            let at = v.popup.as_ref().map(|p| p.0).unwrap_or_default();
-            d.child(menu_item("tb-cm-note", "link", label("指向已有笔记"), false).on_click(cx.listener(move |v, _, window, cx| notes::open_pick(v, cell, at, false, window, cx))))
+        .when_some(note, |d, cell| {
+            d.child(menu_item("tb-cm-note", "link", label("指向已有笔记"), false).on_click(cx.listener(move |v, _, window, cx| notes::open_pick(v, cell, pos, false, window, cx))))
         })
         .child(menu_item("tb-cm-copy", "copy", label("复制"), false).on_click(cx.listener(|v, _, window, cx| { keys::copy(v, false, cx); v.close_popup(window, cx); })))
         .child(menu_item("tb-cm-paste", "file-text", label("粘贴"), false).on_click(cx.listener(|v, _, window, cx| { keys::paste(v, cx); v.close_popup(window, cx); })))
@@ -336,7 +349,8 @@ fn cell_menu(v: &TableView, t: &Table, view: &View, rec: RecId, cx: &Context<Tab
             v.close_popup(window, cx);
             notes::remove_records(v, ids, window, cx);
         })))
-        .into_any_element()
+        .into_any_element();
+    (menu, corner)
 }
 
 /// After a 填充柄 drop: the other way of filling the same rows, in place of the one done.
@@ -365,4 +379,17 @@ fn more_menu(v: &TableView, cx: &Context<TableView>) -> AnyElement {
         .child(menu_item("tb-mm-export", "export", label("导出为 CSV"), false).on_click(cx.listener(|v, _, window, cx| { v.close_popup(window, cx); keys::export_csv(v, window, cx); })))
         .child(menu_item("tb-mm-md", "copy", label("复制为 Markdown 表格"), false).on_click(cx.listener(|v, _, window, cx| { keys::copy(v, true, cx); v.close_popup(window, cx); })))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Anchor, cell_menu_placement};
+
+    #[test]
+    fn cell_menu_prefers_below_then_the_roomier_side() {
+        assert_eq!(cell_menu_placement(180., 180., 500.), (Anchor::TopLeft, 180.));
+        assert_eq!(cell_menu_placement(180., 64., 760.), (Anchor::BottomLeft, 760.));
+        assert_eq!(cell_menu_placement(180., 80., 120.), (Anchor::BottomLeft, 120.));
+        assert_eq!(cell_menu_placement(180., 120., 80.), (Anchor::TopLeft, 120.));
+    }
 }

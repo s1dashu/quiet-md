@@ -1815,3 +1815,41 @@ fn swapped_tables_with_the_same_headers_keep_their_cards() {
     assert!(saved.contains("new.pdf") && !saved.contains("b.pdf") && saved.contains(r#"<source path="a.pdf""#), "{saved}");
     assert_eq!(saved.matches("<source ").count(), 1);
 }
+
+/// #1069: a picture path relative to a Markdown file stays as written, with its alt text,
+/// and the returned ref works at once.
+#[test]
+fn markdown_picture_paths_are_read_from_the_file() {
+    let lib = library(&[]);
+    let dir = lib.join("a").join("b");
+    std::fs::create_dir_all(dir.join("assets/note")).unwrap();
+    std::fs::write(dir.join("assets/note/diagram.png"), b"png").unwrap();
+    std::fs::write(dir.join("note.md"), "Start.\n").unwrap();
+    let w = json(&lib, &["insert", "a/b/note.md#1", "--md", "![Diagram](assets/note/diagram.png)"]);
+    let md = std::fs::read_to_string(dir.join("note.md")).unwrap();
+    assert!(md.contains("![Diagram](assets/note/diagram.png)"), "{md}");
+    let read = ok(&lib, &["read", "a/b/note.md", "--relative"]);
+    assert!(read.contains("![Diagram](assets/note/diagram.png)"), "{read}");
+    let at = format!("a/b/note.md{}", w["inserted"][0]["ref"].as_str().unwrap());
+    ok(&lib, &["replace", &at, "--md", "![Again](assets/note/diagram.png)"]);
+    let md = std::fs::read_to_string(dir.join("note.md")).unwrap();
+    assert!(md.contains("![Again](assets/note/diagram.png)"), "{md}");
+    let missing = json(&lib, &["insert", "a/b/note.md#1", "--md", "![Missing](absent.png)"]);
+    assert!(missing["warning"].as_str().unwrap().contains("absent.png"), "{missing}");
+}
+
+#[test]
+fn table_in_callout_and_inline_cell_files_survive_read_replace() {
+    let lib = library(&[]);
+    let file = lib.parent().unwrap().join("Trip.xml");
+    std::fs::write(&file, r#"<title>Trip</title><table><tr><td>Kind</td><td>File</td></tr><tr><td>copy</td><td><p>see <source path="f.pdf" name="Ticket.pdf"/> here</p></td></tr></table><callout emoji="💡"><p>Bring this:</p><table><tr><td>Kind</td><td>File</td></tr><tr><td>ticket</td><td><source path="g.pdf" name="Card.pdf"/></td></tr></table></callout>"#).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let top = json(&lib, &["blocks", "Trip", "--no-cells"]);
+    assert_eq!(top["blocks"].as_array().unwrap().len(), 4, "{top}");
+    for at in ["Trip#1", "Trip#2"] {
+        let md = ok(&lib, &["read", at]);
+        ok(&lib, &["replace", at, "--md", &md]);
+    }
+    let xml = ok(&lib, &["read", "Trip", "--as", "xml"]);
+    for src in ["f.pdf", "g.pdf"] { assert!(xml.contains(&format!("<source path=\"{src}\"")), "{xml}"); }
+}

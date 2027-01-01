@@ -3,6 +3,7 @@ mod board;
 mod datatable;
 mod button;
 mod caption;
+mod chart;
 pub use caption::code_name;
 pub(crate) mod catalogue;
 pub mod conflict_bar;

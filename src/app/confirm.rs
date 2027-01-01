@@ -26,6 +26,7 @@ impl Workspace {
             Confirm::HistoryOff => self.set_keeps_history(false, window, cx),
             Confirm::RunFile(path) => self.run_file(&path, cx),
             Confirm::ChooseLink { .. } => {}
+            Confirm::NewLinked(name) => self.new_linked(name, window, cx),
             Confirm::OpenApp { url, scheme, always } => self.allow_app_link(&url, &scheme, always, cx),
             Confirm::ClearHistory(..) => self.clear_history(cx),
             Confirm::Rollback(v) => crate::update::rollback(v, cx),
@@ -365,6 +366,12 @@ impl Workspace {
                 return Some(deferred(crate::design::scrim().id("confirm-mask").on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(dialog)).with_priority(crate::design::layer::DIALOG).into_any_element())
             }
+            Confirm::NewLinked(name) => (
+                crate::localized_format!("新建「{}」？", "Create “{}”?", name),
+                crate::l10n::tr("还没有叫这个名字的文档。新建后放在当前文档旁边。", "No document has this name yet. The new one goes next to this document.").to_string(),
+                crate::l10n::tr("新建", "New"),
+                false,
+            ),
             Confirm::RunFile(path) => (
                 crate::localized_format!("运行「{}」？", "Run “{}”?", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 format!("{}\n{}", crate::l10n::tr("这是一个程序、脚本或安装包，打开它会在这台电脑上运行。只打开来源可信的文件。",

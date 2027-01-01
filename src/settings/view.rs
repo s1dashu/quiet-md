@@ -1224,6 +1224,8 @@ impl SettingsView {
                     }).into_any_element(),
                     row(tr("首行缩进", "First-line indent"), desc(tr("正文首行缩进两个字。只影响显示和打印，保留原文。", "Indent the first line of body paragraphs by two ems on screen and in print. The text stays unchanged.")),
                         switch("pref-first-line-indent", prefs().first_line_indent).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.first_line_indent = !p.first_line_indent, cx)))).into_any_element(),
+                    row(tr("标题编号", "Heading numbers"), desc(tr("在标题前显示 1、1.1、1.1.1，大纲和导出也会显示。只影响显示，原文不变。开头唯一的一级标题不编号。", "Show 1, 1.1, 1.1.1 before headings, in the outline and in exports too. The text stays unchanged. A single level 1 heading at the start takes no number.")),
+                        switch("pref-number-headings", prefs().number_headings).on_click(cx.listener(|w, _, _, cx| w.set_pref(|p| p.number_headings = !p.number_headings, cx)))).into_any_element(),
                     // 默认页宽 (#585, #604): what a document takes until its 「…」 › 页宽 picks one.
                     row(tr("默认页宽", "Default page width"), desc(tr("文档的正文宽度。在单篇文档的「…」菜单里选过页宽的，按它自己的。", "How wide a note's text runs. A note given its own width in its ··· menu keeps it.")), {
                         let sel = page_width_of(&prefs().page_width) as usize;

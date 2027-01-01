@@ -579,6 +579,11 @@ pub fn indent_body(b: &crate::model::Block) -> bool {
         && !crate::bidi::has_rtl(b.text.text.split('\n').next().unwrap_or_default())
 }
 
+static NUMBER_HEADINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 外观 › 标题编号 (#947): headings are drawn with 1. / 1.1 / 1.1.1, in every note; the files are unchanged.
+pub fn set_number_headings(on: bool) { if NUMBER_HEADINGS.swap(on, Ordering::Relaxed) != on { touch(); } }
+pub fn number_headings() -> bool { NUMBER_HEADINGS.load(Ordering::Relaxed) }
+
 pub fn set_spacing(line: &str, gap: &str, indent: bool) {
     let l = line_factor(line).unwrap_or(0.).to_bits();
     let (mode, abs) = match gap.trim() { "compact" => (1, 0.), "loose" => (2, 0.), p => match p.parse::<f32>().ok().filter(|n| (GAP_MIN..=GAP_MAX).contains(n)) { Some(n) => (3, n.round()), None => (0, 0.) } };

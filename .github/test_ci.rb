@@ -61,10 +61,10 @@ puts "Quiet CI gate OK"
 # Exercise the actual release selector, including a PR targeting a release branch.
 inputs = ci[true].fetch("workflow_dispatch").fetch("inputs")
 packages = jobs.fetch("gate").fetch("steps").find { |s| s["id"] == "packages" }
-%w[intel_mac linux android_apk].each do |key|
+%w[all_platforms intel_mac linux android_apk].each do |key|
   raise key unless inputs[key].values_at("type", "default") == ["boolean", false]
 end
-%w[release intel linux android].each do |key|
+%w[packages release intel linux android].each do |key|
   raise key unless jobs["gate"]["outputs"][key] == "${{ steps.packages.outputs.#{key} }}"
 end
 def package_flags(step, event, ref, enabled)
@@ -77,7 +77,14 @@ def package_flags(step, event, ref, enabled)
     File.write("#{dir}/result", "")
     out, status = Open3.capture2e(env, "bash", "-euo", "pipefail", "-c", step["run"], chdir: dir)
     raise out unless status.success?
-    File.readlines("#{dir}/result", chomp: true).grep(/=true$/).map { |line| line.split("=").first }.sort
+    lines = File.readlines("#{dir}/result", chomp: true)
+    if event == "workflow_dispatch" && ref.start_with?("heads/release/")
+      scope = enabled.include?("all_platforms") ? "full" : enabled.empty? ? "desktop" : "custom"
+      raise out unless lines.include?("packages=#{scope}") && out.include?("packages=#{scope}")
+    else
+      raise out unless lines.empty?
+    end
+    lines.grep(/=true$/).map { |line| line.split("=").first }.sort
   end
 end
 release = "heads/release/0.2.20"
@@ -86,7 +93,7 @@ all = %w[intel_mac linux android_apk]
  ["workflow_dispatch", "heads/main"], ["workflow_dispatch", "tags/release/0.2.20"]].each do |event, ref|
   raise ref unless package_flags(packages, event, ref, all).empty?
 end
-{ [] => %w[release], ["intel_mac"] => %w[intel release], ["linux"] => %w[linux release],
+{ ["all_platforms"] => %w[android intel linux release], [] => %w[release], ["intel_mac"] => %w[intel release], ["linux"] => %w[linux release],
   ["android_apk"] => %w[android release], all => %w[android intel linux release] }.each do |enabled, expected|
   raise enabled.inspect unless package_flags(packages, "workflow_dispatch", release, enabled) == expected
 end
@@ -97,7 +104,11 @@ steps.each do |step|
   run = step["run"].to_s
   artifact = step.dig("with", "name").to_s
   if run.include?("scripts/package-windows.ps1")
-    raise unless run.match?(/if \('\$\{\{ needs.gate.outputs.release \}\}' -eq 'true'\) \{\s+& scripts\/package-windows.ps1/)
+    raise unless run.include?('innosetup-7.1.1-x64.exe') && run.include?('Get-FileHash $inno')
+    raise unless run.index("needs.gate.outputs.release") < run.index("Invoke-WebRequest") && run.index("Get-FileHash") < run.index("Start-Process")
+    raise unless run.include?('scripts/package-windows.ps1 -Iscc "$env:RUNNER_TEMP/inno7/ISCC.exe"')
+    raise unless step["env"]["QUIET_GOOGLE_DESKTOP_SECRET"].include?("needs.gate.outputs.release == 'true'")
+    raise unless step["env"]["QUIET_COMMIT"] == '${{ github.sha }}'
     raise unless run.index("scripts/check.py --full") < run.index("needs.gate.outputs.release")
     next
   end

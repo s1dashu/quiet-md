@@ -179,6 +179,11 @@ fn label(text: &RichText) -> (String, Option<RichText>) {
     (plain, math.then_some(rich))
 }
 
+/// Each heading's number as the page, the outline and an export show it (外观 › 标题编号).
+pub fn heading_orders(blocks: &[Block]) -> rustc_hash::FxHashMap<BlockId, String> {
+    super::core::heading_orders_shown(blocks, crate::themes::number_headings()).into_iter().collect()
+}
+
 /// The title plus every heading outside tables and callouts, in page order.
 /// Levels are ranks among the heading levels present, so a document of h2
 /// and h4 indents only once.
@@ -188,7 +193,7 @@ pub fn entries(doc: &Document) -> Vec<CatEntry> {
         return vec![];
     }
     // Numbered headings read "1.2 Title".
-    let orders = super::core::heading_orders(&doc.blocks);
+    let orders = heading_orders(&doc.blocks);
     let mut levels: Vec<u8> = raw.iter().map(|r| r.2).collect();
     levels.sort();
     levels.dedup();
@@ -254,7 +259,7 @@ fn relabel(entries: &mut [CatEntry], doc: &Document, blocks: &[Block], ids: &[Bl
         let Some(e) = entries.iter_mut().find(|e| e.id == *id) else { continue };
         let (text, rich) = if *id == TITLE { title_label(doc) } else {
             let Some(t) = heading(*id) else { continue };
-            let orders = orders.get_or_insert_with(|| super::core::heading_orders(blocks));
+            let orders = orders.get_or_insert_with(|| heading_orders(blocks));
             lead(orders.get(id).map(|o| o.to_string()), label(&t))
         };
         if e.text.as_ref() != text || e.rich != rich { (e.text, e.rich, e.w) = (text.into(), rich, (0., 0.)) }
@@ -443,6 +448,8 @@ impl Editor {
 
     /// Recomputes the outline and the page margins for this frame.
     pub(super) fn update_catalogue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 标题编号 turned on or off: every label anew
+        if std::mem::replace(&mut self.cat_numbered, crate::themes::number_headings()) != crate::themes::number_headings() { self.cat_generation = None }
         if self.cat_generation != Some(self.core.generation) {
             match self.cat_generation.and_then(|g| self.core.changes_since(g)) {
                 // Typed in: the same headings, those typed in relabelled (`relabel`). Enter, a paste, blocks

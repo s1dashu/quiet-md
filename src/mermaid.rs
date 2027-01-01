@@ -40,12 +40,48 @@ const SWEEP: std::time::Duration = std::time::Duration::from_secs(10);
 /// the layout, so a window being resized doesn't draw at every pixel.
 const WIDTH_STEP: f32 = 40.;
 
+/// Remember only a transition requested by the diagram viewer. Closing a
+/// preview in an already fullscreen editor leaves the window alone.
+#[derive(Default)]
+pub struct ViewerFullscreen(bool);
+
+impl ViewerFullscreen {
+    pub fn toggle(&mut self, window: &Window) {
+        self.0 = !window.is_fullscreen();
+        window.toggle_fullscreen();
+    }
+
+    pub fn close(&mut self, window: &Window) {
+        if std::mem::take(&mut self.0) && window.is_fullscreen() { window.toggle_fullscreen(); }
+    }
+}
+
+/// On first use resvg builds its system font database. Overlap that work
+/// with opening the note, only if a diagram is near the start of the page.
+#[cfg(not(target_family = "wasm"))]
+pub fn prepare_fonts(doc: &crate::model::Document, cx: &App) {
+    use crate::model::BlockKind;
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    if STARTED.is_completed() || !doc.blocks.iter().take(32).any(|b| matches!(&b.kind,
+        BlockKind::Code { lang, show_code: false, .. } if lang == LANG)) { return }
+    STARTED.call_once(|| {
+        let renderer = cx.svg_renderer();
+        cx.background_executor().spawn(async move {
+            let _span = fdl_core::perf::span("mermaid.fonts");
+            let _ = renderer.measure_text_width("M", &SvgTextFont { family: "sans-serif", size: 14., weight: "normal", style: "normal" });
+        }).detach();
+    });
+}
+
 /// A drawn diagram: the SVG sized in pixels (`pixels`; GPUI rasterizes an
 /// SVG `Image` once at that size, however small it shows) and its size in
 /// points.
 #[derive(Clone)]
 pub struct Diagram {
     pub image: Arc<Image>,
+    /// GPUI doubles SVG dimensions when decoding an Image. Keep that
+    /// adjustment local to the preview, away from exports and the clipboard.
+    preview: Arc<Image>,
     pub size: (f32, f32),
     /// The web: `image` as the browser drew it (`browser::raster`).
     #[cfg(target_family = "wasm")]
@@ -64,7 +100,7 @@ impl Diagram {
         let cached = self.raster.clone();
         #[cfg(not(target_family = "wasm"))]
         let cached: Option<Arc<RenderImage>> = None;
-        let preview = cached.or_else(|| self.image.clone().get_render_image(window, cx))?;
+        let preview = cached.or_else(|| self.preview.clone().get_render_image(window, cx))?;
         let actual = preview.size(0);
         if actual.width >= target.width || actual.height >= target.height { return None; }
         let image = self.image.clone();
@@ -104,7 +140,7 @@ impl Diagram {
     pub fn source(&self) -> ImageSource {
         #[cfg(target_family = "wasm")]
         if let Some(r) = &self.raster { return ImageSource::Render(r.clone()); }
-        ImageSource::Image(self.image.clone())
+        ImageSource::Image(self.preview.clone())
     }
 }
 
@@ -131,6 +167,13 @@ impl Frame {
     pub fn new(width: f32) -> Frame {
         let ms = fdl_core::time::now_ms() as f64;
         Frame { width: (width / WIDTH_STEP).floor().max(1.) * WIDTH_STEP, today: (ms / 86_400_000.).floor() * 86_400_000. }
+    }
+
+    // Mind maps keep their branches when the column shrinks. Use the same
+    // drawing across pane widths; the inline image already scales to fit.
+    fn inline(source: &str, width: f32) -> Frame {
+        let header = source.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("%%"));
+        Self::new(if header == Some("mindmap") { 960. } else { width })
     }
 
     /// As the renderer takes it; `split_emoji` where resvg draws the picture.
@@ -232,6 +275,8 @@ enum Done {
 #[derive(Default)]
 struct State {
     done: FxHashMap<u64, Done>,
+    #[cfg(not(target_family = "wasm"))]
+    widths: Arc<Widths>,
     /// Insertion order of `done`, to drop the oldest.
     order: VecDeque<u64>,
     /// The last diagram each block drew, kept while a new one draws or fails.
@@ -258,6 +303,13 @@ pub(crate) fn drawing() -> bool { STATE.with_borrow(|s| !s.drawing.is_empty()) }
 pub fn generation() -> u64 { GENERATION.load(std::sync::atomic::Ordering::Relaxed) }
 
 impl State {
+    // Other rows pick up the result on the same refresh, including errors.
+    fn begin(&mut self, block: u64, key: u64) -> bool {
+        if self.drawing.contains_key(&block) || self.drawing.values().any(|&k| k == key) { return false }
+        self.drawing.insert(block, key);
+        true
+    }
+
     fn remember(&mut self, block: u64, diagram: &Diagram, cx: &mut App) {
         if self.last.get(&block).is_some_and(|old| Arc::ptr_eq(&old.image, &diagram.image)) { return; }
         let Some(old) = self.last.insert(block, diagram.clone()) else { return };
@@ -284,7 +336,10 @@ impl State {
         }).detach();
     }
 
-    fn insert(&mut self, key: u64, d: Done) {
+    // A newer request may already have hit the cache. Only look() promotes the
+    // matching result to the block's fallback, never a background completion.
+    fn finish(&mut self, block: u64, key: u64, d: Done) {
+        if self.drawing.get(&block) == Some(&key) { self.drawing.remove(&block); }
         if self.done.insert(key, d).is_none() {
             self.order.push_back(key);
         }
@@ -321,11 +376,11 @@ fn release(d: Diagram, cx: &mut App) {
     #[cfg(target_family = "wasm")]
     if let Some(im) = d.raster { cx.drop_image(im, None); return; }
     if let Some(w) = cx.windows().first()
-        && let Ok(Some(im)) = w.update(cx, |_, window, cx| d.image.clone().get_render_image(window, cx))
+        && let Ok(Some(im)) = w.update(cx, |_, window, cx| d.preview.clone().get_render_image(window, cx))
     {
         cx.drop_image(im, None);
     }
-    d.image.remove_asset(cx);
+    d.preview.remove_asset(cx);
 }
 
 /// What block `block` (its id) shows for `source` in the current theme and
@@ -333,7 +388,7 @@ fn release(d: Diagram, cx: &mut App) {
 /// when nothing is known yet.
 pub fn look(block: u64, source: &str, width: f32, cx: &mut App) -> Look {
     let style = style();
-    let frame = Frame::new(width);
+    let frame = Frame::inline(source, width);
     let key = key(source, &style, frame);
     let start = STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -350,17 +405,22 @@ pub fn look(block: u64, source: &str, width: f32, cx: &mut App) -> Look {
             None => {}
         }
         // One drawing per block at a time; the row asks again when it lands.
-        if s.drawing.contains_key(&block) {
+        if !s.begin(block, key) {
             return Err(Look::Pending(last));
         }
-        s.drawing.insert(block, key);
         Ok(last)
     });
     match start {
         Err(look) => look,
         Ok(last) => {
             #[cfg(not(target_family = "wasm"))]
-            let task = { let (source, renderer) = (source.to_string(), cx.svg_renderer()); cx.background_executor().spawn(async move { fdl_core::perf::timed("mermaid.layout", || draw(&source, &style, frame, &renderer)) }) };
+            let task = {
+                let (source, renderer) = (source.to_string(), cx.svg_renderer());
+                let widths = STATE.with_borrow(|s| s.widths.clone());
+                cx.background_executor().spawn(async move {
+                    fdl_core::perf::timed("mermaid.layout", || inline(&source, &style, frame, &renderer, widths))
+                })
+            };
             // the web: the renderer's own module, fetched with the first diagram (crate::web_parts)
             #[cfg(target_family = "wasm")]
             let task = { let source = source.to_string(); async move { crate::web_parts::mermaid(&source, &style, frame.core(false)).await.map(drawn).map_err(message) } };
@@ -377,11 +437,7 @@ pub fn look(block: u64, source: &str, width: f32, cx: &mut App) -> Look {
                     Err(m) => Done::Failed(m),
                 };
                 cx.update(|cx| {
-                    STATE.with_borrow_mut(|s| {
-                        s.drawing.remove(&block);
-                        if let Done::Ready(d) = &done { s.remember(block, d, cx); }
-                        s.insert(key, done);
-                    });
+                    STATE.with_borrow_mut(|s| s.finish(block, key, done));
                     GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     fdl_core::perf::mark("mermaid.landed");
                     cx.refresh_windows();
@@ -393,22 +449,67 @@ pub fn look(block: u64, source: &str, width: f32, cx: &mut App) -> Look {
     }
 }
 
+// A label measurement parses a small SVG. Reuse unchanged labels across
+// edits, including when the executor switches worker threads. Never hold
+// the lock during font lookup or retain long text in this cache.
+#[cfg(not(target_family = "wasm"))]
+type WidthKey = (String, String, u64, bool, bool);
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct Widths(std::sync::Mutex<FxHashMap<WidthKey, f64>>);
+
+#[cfg(not(target_family = "wasm"))]
+impl Widths {
+    fn get(&self, text: &str, font: &fdl_core::diagram::TextFont, measure: impl FnOnce() -> f64) -> f64 {
+        if text.len() + font.family.len() > 512 { return measure() }
+        let key = (text.to_owned(), font.family.to_owned(), font.size.to_bits(), font.bold, font.italic);
+        if let Some(&width) = self.0.lock().unwrap().get(&key) { return width }
+        let width = measure();
+        if width > 0. && width.is_finite() {
+            let mut widths = self.0.lock().unwrap();
+            if widths.len() >= 2048 { widths.clear(); }
+            widths.insert(key, width);
+        }
+        width
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn inline(source: &str, style: &Style, frame: Frame, renderer: &SvgRenderer, widths: Arc<Widths>) -> Result<Diagram, String> {
+    let d = layout(source, style, frame, renderer, Some(widths))?;
+    let size = (d.width, d.height);
+    let scale = fdl_core::diagram::pixel_scale(size, frame.width as f64).min(8192. / d.width.max(d.height));
+    let svg = fdl_core::diagram::sized(&d.svg, size, scale / f64::from(SMOOTH_SVG_SCALE_FACTOR), &style.font);
+    let mut diagram = drawn(d);
+    if let Some(svg) = svg { diagram.preview = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes())); }
+    Ok(diagram)
+}
+
 /// `source` as a diagram (any thread), Pele's text measured by the resvg
 /// that draws it, in the same fonts.
 #[cfg(not(target_family = "wasm"))]
 pub fn draw(source: &str, style: &Style, frame: Frame, renderer: &SvgRenderer) -> Result<Diagram, String> {
+    layout(source, style, frame, renderer, None).map(drawn)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn layout(source: &str, style: &Style, frame: Frame, renderer: &SvgRenderer, widths: Option<Arc<Widths>>) -> Result<fdl_core::diagram::Drawn, String> {
     let renderer = renderer.clone();
     let measure: fdl_core::diagram::Measure = std::rc::Rc::new(move |text: &str, f: &fdl_core::diagram::TextFont| {
         let font = SvgTextFont { family: f.family, size: f.size as f32, weight: if f.bold { "bold" } else { "normal" }, style: if f.italic { "italic" } else { "normal" } };
-        renderer.measure_text_width(text, &font).map(f64::from).unwrap_or(0.)
+        let measure = || renderer.measure_text_width(text, &font).map(f64::from).unwrap_or(0.);
+        match &widths { Some(cache) => cache.get(text, f, measure), None => measure() }
     });
-    fdl_core::diagram::draw(source, style, frame.core(true), measure).map(drawn).map_err(message)
+    fdl_core::diagram::draw(source, style, frame.core(true), measure).map_err(message)
 }
 
 /// A drawing as the block shows it.
 fn drawn(d: fdl_core::diagram::Drawn) -> Diagram {
+    let image = Arc::new(Image::from_bytes(ImageFormat::Svg, d.svg.into_bytes()));
     Diagram {
-        image: Arc::new(Image::from_bytes(ImageFormat::Svg, d.svg.into_bytes())),
+        preview: image.clone(),
+        image,
         size: (d.width as f32, d.height as f32),
         #[cfg(target_family = "wasm")]
         raster: None,
@@ -497,6 +598,39 @@ mod tests {
     // Not `super::*`: that brings in gpui's own `test` attribute.
     use super::{Frame, cold, key, pixel_scale, sized};
 
+    #[gpui::test]
+    fn fullscreen_restores_only_a_transition_requested_from_the_viewer(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        cx.update(|window, _| {
+            let mut viewer = super::ViewerFullscreen::default();
+            assert!(!window.is_fullscreen());
+            viewer.toggle(window);
+            assert!(window.is_fullscreen());
+            viewer.close(window);
+            assert!(!window.is_fullscreen());
+            window.toggle_fullscreen();
+            viewer.close(window);
+            assert!(window.is_fullscreen());
+            viewer.toggle(window);
+            viewer.close(window);
+            assert!(!window.is_fullscreen());
+        });
+    }
+
+    #[test]
+    fn identical_diagrams_share_work_but_unrelated_blocks_do_not_wait() {
+        let mut state = super::State::default();
+        assert!(state.begin(1, 10));
+        assert!(!state.begin(2, 10));
+        assert!(!state.begin(1, 20));
+        assert!(state.begin(3, 30));
+        state.drawing.remove(&1);
+        assert!(state.begin(1, 20));
+        let src = "%% note\nmindmap\n  root((Quiet))";
+        assert_eq!(Frame::inline(src, 320.).width, Frame::inline(src, 880.).width);
+        assert_ne!(Frame::inline("flowchart LR", 320.).width, Frame::inline("flowchart LR", 880.).width);
+    }
+
     #[test]
     fn pixels_go_once_no_window_has_drawn_them_for_a_while() {
         // shown in a window's last frame: kept, however long that window has been still
@@ -540,6 +674,29 @@ mod tests {
         assert_eq!(pixel_scale((1360., 300.), 680.), 1.);
         let s = pixel_scale((568., 43924.), 680.);
         assert!(s < 1. && (568. * s) * (43924. * s) <= super::PIXELS + 1., "{s}");
+    }
+
+    #[test]
+    fn typing_reuses_only_matching_labels_and_preserves_export_resolution() {
+        let widths = std::sync::Arc::new(super::Widths::default());
+        let mut font = fdl_core::diagram::TextFont { family: "Arial", size: 14., bold: false, italic: false };
+        assert_eq!(widths.get("abc", &font, || 10.), 10.);
+        assert_eq!(widths.get("abc", &font, || unreachable!()), 10.);
+        font.bold = true;
+        assert_eq!(widths.get("abc", &font, || 11.), 11.);
+        assert_eq!(widths.get("abcd", &font, || 14.), 14.);
+        let r = renderer();
+        let style = super::style();
+        let mut src = String::from("mindmap\n  root((Quiet))");
+        for n in 0..120 { src.push_str(&format!("\n    Topic{n}")); }
+        for ch in ['a', 'b'] {
+            src.push(ch);
+            let d = super::inline(&src, &style, frame(), &r, widths.clone()).unwrap();
+            let reference = super::draw(&src, &style, frame(), &r).unwrap();
+            assert_eq!(d.image.bytes(), reference.image.bytes());
+            let size = resvg::usvg::Tree::from_data(d.preview.bytes(), &Default::default()).unwrap().size();
+            assert!(size.height().max(size.width()) * gpui::SMOOTH_SVG_SCALE_FACTOR <= 8192.);
+        }
     }
 
     /// One of each supported type: parsed, laid out, drawable by resvg, in both looks.
@@ -597,6 +754,22 @@ mod tests {
         assert!(svg.contains(&dark.palette.fg), "dark text colour is written out");
     }
 
+    #[test]
+    fn late_draw_does_not_replace_a_newer_cache_hit() {
+        use super::{Done, State};
+        let mut s = State::default();
+        let diagram = |name: &str| super::drawn(fdl_core::diagram::Drawn { svg: name.into(), width: 10., height: 10. });
+        s.drawing.extend([(1, 11), (2, 22)]);
+        s.last.insert(1, diagram("cached"));
+        s.finish(2, 22, Done::Ready(diagram("second")));
+        assert_eq!(s.drawing.get(&1), Some(&11));
+        s.finish(1, 11, Done::Ready(diagram("old")));
+        assert!(s.drawing.is_empty());
+        assert_eq!(s.last[&1].image.bytes(), b"cached");
+        assert!(matches!(s.done.get(&11), Some(Done::Ready(d)) if d.image.bytes() == b"old"));
+        assert!(matches!(s.done.get(&22), Some(Done::Ready(d)) if d.image.bytes() == b"second"));
+    }
+
     /// A flowchart running across turns to run down in a narrow column.
     #[test]
     fn narrow_columns_turn_wide_flowcharts() {
@@ -635,7 +808,7 @@ mod tests {
         assert!(e.starts_with("2:"), "{e}");
         assert!(e.contains('^'), "{e}");
         assert_eq!(super::draw("hello there", &style, frame(), &r).err().unwrap(), "Not a Mermaid diagram");
-        assert_eq!(super::draw("sankey-beta\n  A,B,10", &style, frame(), &r).err().unwrap(), "This kind of diagram isn't supported yet");
+        assert_eq!(super::draw("venn-beta\n  set A", &style, frame(), &r).err().unwrap(), "This kind of diagram isn't supported yet");
         assert!(super::draw("sequenceDiagram\n  A->>", &style, frame(), &r).is_err());
         // Token names become plain words.
         let first = |s: &str| super::draw(s, &style, frame(), &r).err().unwrap().lines().next().unwrap().to_string();
@@ -913,5 +1086,15 @@ mod tests {
         ("gitGraph", "gitGraph\n  commit\n  branch dev\n  commit\n  checkout main\n  merge dev"),
         ("quadrantChart", "quadrantChart\n  title Reach\n  x-axis Low --> High\n  y-axis Low --> High\n  A: [0.3, 0.6]\n  B: [0.45, 0.23]"),
         ("xychart", "xychart-beta\n  title \"Sales\"\n  x-axis [jan, feb, mar]\n  y-axis \"Revenue\" 0 --> 100\n  bar [30, 60, 90]\n  line [20, 50, 80]"),
+        ("sankey", "sankey-beta\nSource,Middle,10\nMiddle,End,10"),
+        ("kanban", "kanban\n  todo[Todo]\n    task[Write notes]\n  done[Done]\n    sent[Send]"),
+        ("packet", "packet-beta\n0-7: \"Type\"\n8-15: \"Length\""),
+        ("block", "block-beta\n  columns 2\n  a[\"Start\"] b[\"End\"]"),
+        ("architecture", "architecture-beta\nservice a(server)[A]\nservice b(server)[B]\na:R --> L:b"),
+        ("requirement", "requirementDiagram\nrequirement save {\n id: 1\n text: save notes\n risk: low\n verifymethod: test\n}"),
+        ("c4", "C4Context\nPerson(u, \"Reader\")\nSystem(s, \"Notes\")\nRel(u, s, \"Reads\")"),
+        ("radar", "radar-beta\n  axis A, B, C\n  curve a{1, 2, 3}"),
+        ("railroad", "railroad-ebnf-beta\nword ::= 'note' | 'page';"),
+        ("treemap", "treemap-beta\n\"Notes\"\n  \"Work\": 3\n  \"Home\": 2"),
     ];
 }

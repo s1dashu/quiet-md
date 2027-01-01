@@ -107,6 +107,12 @@ fn head_fits(w: f32, left: f32, count: usize) -> (bool, bool) {
 }
 const NOTE_MIN: f32 = 420.;
 
+// The glass is transparent. Move with the page so the sidebar never paints under the list.
+fn notes_pane(width: f32, slide: Option<f32>) -> Stateful<Div> {
+    div().id("notes-pane").flex_none().w(px(width)).h_full().flex().flex_col().overflow_hidden()
+        .when_some(slide, |d, x| d.relative().left(px(x)))
+}
+
 impl Workspace {
     fn note_rows(&mut self, root: String, direct: bool, cx: &App) {
         let page = self.folder_page.read(cx);
@@ -238,7 +244,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn render_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_notes(&mut self, slide: Option<f32>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (enabled, direct) = crate::prefs::note_layout();
         let previous = self.notes.width;
         self.notes.width = 0.;
@@ -334,7 +340,7 @@ impl Workspace {
         // The sidebar's own glass (`native_header` runs it under the column), no wash or shade of
         // its own: one device pixel of line parts it from the sidebar (the maintainer, 2026-12-22).
         let hair = px(1. / window.scale_factor());
-        Some(div().id("notes-pane").flex_none().w(px(n.width)).h_full().flex().flex_col().overflow_hidden()
+        Some(notes_pane(n.width, slide)
             .track_focus(&n.focus).text_color(Theme::sidebar_text())
 
             // a note carried out over the pages: where it would open there, as a sidebar row's
@@ -537,6 +543,37 @@ mod tests {
     fn entry(id: &str, parent: &str, folder: bool, place: u64) -> Entry {
         let meta = Meta { folder: folder.then(|| id.into()), parent: (!parent.is_empty()).then(|| parent.into()), order: place, top_order: Some(place), modified: place, ..Meta::default() };
         Entry { id: id.into(), meta, title: id.into(), icon: None, body: "".into(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] }
+    }
+
+    #[gpui::test]
+    fn notes_follow_the_sidebar_edge_in_both_directions(cx: &mut gpui::TestAppContext) {
+        use gpui::{canvas, div, point, px, size, prelude::*};
+        use std::{cell::Cell, rc::Rc};
+        let window = cx.add_empty_window();
+        for open in [false, true] {
+            for out in [0., 0.25, 0.5, 1.] {
+                let shift = crate::sidebar_slide::shift(open, out, 280.);
+                let left = Rc::new(Cell::new(px(-1.)));
+                let seen = left.clone();
+                window.draw(point(px(0.), px(0.)), size(px(1000.), px(600.)), |_, _| {
+                    div().size_full().flex().child(div().w(px(if open { 280. } else { 0. })))
+                        .child(super::notes_pane(260., Some(shift)).child(canvas(move |b, _, _| seen.set(b.left()), |_, _, _, _| {}).size_full()))
+                });
+                assert_eq!(left.get(), px(280. * out));
+            }
+        }
+    }
+
+    #[test]
+    fn gallery_cards_fit_beside_the_notes_column() {
+        use crate::masonry::{Look, SIDE, layout};
+        let look = Look::default();
+        for room in [639., 640., 700., 898., 1024.5, 1320.] {
+            let pane = room - width(room, 280.);
+            let cards = layout::layout(&[1., 0.6, 1.5, 1., 2., 1.], pane - 2. * SIDE, look.column(), look.spacing());
+            assert!(cards.rects.iter().all(|r| r[0] + r[2] + 2. * SIDE <= pane));
+            assert!(cards.width + 2. * SIDE > pane - 5.);
+        }
     }
 
     #[test]

@@ -115,8 +115,9 @@ impl Workspace {
 
     /// The folder pages' view and sort order are remembered (`settings.json`).
     pub(crate) fn load_page_view(&mut self, cx: &mut App) {
-        let s = self.store.settings();
-        self.folder_page.update(cx, |p, _| p.load_view(s));
+        let stamp = fdl_core::vfs::metadata(crate::store::Store::settings_dir().join("settings.json")).ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        self.folder_page.update(cx, |p, _| p.refresh_view(stamp, || self.store.settings()));
         let fp = self.folder_page.read(cx);
         self.store.set_new_order(fp.manual(), fp.new_first, fp.overrides().clone());
     }

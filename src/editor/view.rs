@@ -361,6 +361,7 @@ pub struct Editor {
     pub(super) tocs: (Option<u64>, Vec<BlockId>),
     /// The `core.generation` `cat_entries` was built from.
     pub(super) cat_generation: Option<u64>,
+    pub(super) cat_numbered: bool,
     /// The outline's measured width, and the UI font it was measured for (None: its labels changed).
     pub(super) cat_width: (Option<&'static str>, f32),
     /// Each outline label's semibold width as last measured, by label and size, for the UI font in
@@ -420,6 +421,7 @@ pub struct Editor {
     /// Code blocks' language buttons, window bounds as last drawn: the language menu hangs from them.
     pub(super) lang_btns: Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>,
     pub(super) img: super::image::ImageUi,
+    pub(super) chart: Option<super::chart::Session>,
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
     pub(super) datatables: super::datatable::DataTablesUi,
@@ -622,6 +624,8 @@ fn looks_like_url(q: &str) -> bool {
 
 impl Editor {
     pub fn new(doc: Document, modified: u64, page_width: Option<PageWidth>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        crate::mermaid::prepare_fonts(&doc, cx);
         let color_field = cx.new(|cx| TextField::new("#3370FF", cx));
         let link_field = cx.new(|cx| {
             let mut f = TextField::new("粘贴或输入链接", cx);
@@ -819,6 +823,7 @@ impl Editor {
             cat_stale: false,
             tocs: Default::default(),
             cat_generation: None,
+            cat_numbered: false,
             cat_width: (None, 0.),
             cat_text_w: Default::default(),
             cat_hover: None,
@@ -850,6 +855,7 @@ impl Editor {
             captions: HashMap::new(),
             caption_editing: None,
             lang_btns: Rc::default(),
+            chart: None,
             img: super::image::ImageUi::new(window.window_handle(), cx),
             file: super::file::FileUi::new(),
             heading_orders: Default::default(),
@@ -1109,8 +1115,16 @@ impl Editor {
         let reveal = intent == ScrollIntent::RevealCaret;
         // `$x$` typed delimiters first turns into an equation once the caret leaves it.
         self.core.equation_on_leave();
+        // (and `[[name]]` whose brackets came first, a link)
+        self.wiki_on_leave();
         self.keep_out_of_title();
         if reveal { self.core.reveal_caret(); }
+        // A diagram has no inline caret. Arrow navigation selects it as a unit.
+        if self.source_index.is_none() && !self.core.in_block_mode() && self.core.cell_sel.is_none()
+            && self.core.sel.is_collapsed() && self.core.block(self.core.sel.head.block).is_some_and(super::chart::is_chart)
+        {
+            self.core.select_block(self.core.sel.head.block);
+        }
         // A folded code block opens once the caret is inside it.
         if reveal && !self.core.in_block_mode() && self.core.set_code_folded(self.core.sel.head.block, false) {
             self.keep_read_only_fold();
@@ -1129,7 +1143,7 @@ impl Editor {
             self.refresh_find(false, cx);
         }
         self.sync_slash();
-        self.sync_mention();
+        self.sync_mention(cx);
         self.autoscroll = reveal;
         if !reveal && matches!(self.reveal, Some((super::render::Reveal::Caret, _))) {
             self.reveal = None;
@@ -1644,7 +1658,7 @@ impl Editor {
             SlashKind::Embed => {
                 let h = self.core.sel.head;
                 if !self.core.kind_of(h.block).is_some_and(|k| k.has_text()) || self.core.is_code(h.block) || h.block == TITLE { return }
-                self.mention = Some(super::links::Mention { block: h.block, trigger: h.offset, start: h.offset, selected: 0, embed: true });
+                self.mention = Some(super::links::Mention { block: h.block, trigger: h.offset, start: h.offset, selected: 0, embed: true, wiki: None });
                 return self.changed(window, cx);
             }
             // an empty 数据库 in a file of its own, shown in the page
@@ -1833,6 +1847,7 @@ impl Editor {
         self.last_lang = lang.to_string();
         self.close_menu_focus(window, cx);
         self.changed(window, cx);
+        if lang == crate::mermaid::LANG && self.core.len_of(block) == 0 { self.edit_chart(block, window, cx); }
     }
 
     pub fn open_lang_menu(&mut self, block: BlockId, window: &mut Window, cx: &mut Context<Self>) {
@@ -2609,6 +2624,11 @@ impl Editor {
             return self.save_crop(true, window, cx);
         }
         if self.core.in_block_mode() {
+            if let Some(sel) = self.core.block_sel && sel.anchor == sel.head && self.source_index.is_none()
+                && self.core.block(sel.head).is_some_and(super::chart::is_chart)
+            {
+                return self.edit_chart(sel.head, window, cx);
+            }
             self.core.enter_from_block_sel();
         } else if self.core.is_code(self.core.sel.head.block) && self.core.sel.is_collapsed() {
             // Newline keeps the current line's indentation.
@@ -3079,6 +3099,9 @@ impl Editor {
             self.slash = None;
             if over_blocks { self.core.end_group(); }
             return self.insert_files(&files, target, None, window, cx);
+        } else if rich_target && let Some(s) = text.as_deref().filter(|s| crate::paste::has_mermaid_fence(s)) {
+            // A browser may also put a syntax-highlighted <pre> on the clipboard.
+            self.core.paste_markdown(s);
         } else if let Some(b) = html.filter(|b| !restates(b)) {
             let remote = super::image::pasted_remote(&b);
             if fake.is_none() { super::image::note_pasted_page(&remote, crate::clipboard::clipboard_source_url(item.as_ref())); }
@@ -3615,7 +3638,7 @@ impl Editor {
         }
         self.touch_tap(was, ev.click_count, window, cx);
         // A click out of a `$x$` typed delimiters first makes it an equation.
-        if self.core.equation_on_leave() { self.changed_preserving_viewport(window, cx); }
+        if self.core.equation_on_leave() | self.wiki_on_leave() { self.changed_preserving_viewport(window, cx); }
         // A finger moving pans the page: a tap starts no text drag (the handles do that).
         self.dragging = ev.click_count == 1 && (!self.touch.on || self.touch.pinned);
         // Beside the text column a drag selects blocks instead (the caret above is a click's).
@@ -4207,7 +4230,7 @@ impl Editor {
         // 自动配对括号和引号: a closing one steps over the one already there, an opening one wraps a selection.
         if self.core.pair_before(&s) {
             self.vim.note_inserted_text(&s);
-            self.core.markdown_inline_shortcut();
+            if self.core.markdown_inline_shortcut() { self.wiki_to_mention(); }
             self.toolbar_hidden = true;
             self.goal_x = None;
             return self.changed(window, cx);
@@ -4218,17 +4241,20 @@ impl Editor {
         self.core.smart_typed(&s);
         self.core.calc_typed(&s);
         self.core.pair_typed(&s);
-        if s == " " {
+        // An IME can commit the marker and its space in one event.
+        if s.ends_with([' ', '　']) && !s.contains('\n') {
             let _ = self.core.markdown_block_shortcut() || self.core.markdown_divider() || self.core.autolink();
         } else if s == "-" {
             self.core.markdown_divider();
         }
-        self.core.markdown_inline_shortcut();
+        if self.core.markdown_inline_shortcut() { self.wiki_to_mention(); }
         // " /": the keyboard bar's 插入 after a word (touch.rs `insert_slash`)
         if s == "/" || s == "、" || s == " /" {
             self.maybe_open_slash(s.trim_start().len());
         } else if let Some(c) = s.chars().last().filter(|c| matches!(c, '@' | '＠')) {
             self.maybe_open_mention(c.len_utf8());
+        } else if s.ends_with(['[', '【']) {
+            self.maybe_open_wiki(cx);
         }
         self.toolbar_hidden = true;
         self.goal_x = None;
@@ -4508,7 +4534,7 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
     f: F,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(move |e, a: &A, w, cx| {
-        if e.cd.dialog.is_none() && !e.tables_focused(w, cx) && !e.html_focus.as_ref().is_some_and(|f| f.is_focused(w)) {
+        if e.chart.is_none() && e.cd.dialog.is_none() && !e.tables_focused(w, cx) && !e.html_focus.as_ref().is_some_and(|f| f.is_focused(w)) {
             e.restore_multi_ime();
             f(e, a, w, cx)
         } else {

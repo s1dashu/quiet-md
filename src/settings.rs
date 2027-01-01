@@ -39,6 +39,7 @@ fn effects(p: &crate::prefs::Preferences, resorted: bool) {
     themes::set_doc_font(&p.doc_family);
     themes::set_doc_size(&p.doc_size);
     themes::set_spacing(&p.line_height, &p.para_gap, p.first_line_indent);
+    themes::set_number_headings(p.number_headings);
     themes::set_code_font(&p.code_family);
     themes::set_fallback_font(&p.fallback_family);
     theme::set_ui_family(&p.ui_family);

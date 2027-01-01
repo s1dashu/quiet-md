@@ -96,9 +96,14 @@ $(cat packaging/macos/file-types.xml)
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
+# The Finder's space bar on a note, a board or code: the Quick Look extension, signed before the app around it.
+cargo build --profile dist --locked --target "$target" -p quiet_quicklook
+quicklook=(packaging/macos/quicklook/build.sh "$app" "${CARGO_TARGET_DIR:-target}/$target/dist/libquiet_quicklook.a" "$arch" "$SIGNING_IDENTITY")
 if [ "$SIGNING_IDENTITY" = - ]; then
+  "${quicklook[@]}"
   codesign --force --sign - "$app"
 else
+  "${quicklook[@]}" --options runtime --timestamp
   codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$app"
 fi
 codesign --verify --deep --strict --verbose=2 "$app"

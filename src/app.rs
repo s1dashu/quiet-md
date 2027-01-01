@@ -420,6 +420,8 @@ pub enum Confirm {
     HistoryOff,
     /// A link to a file that would run a program (`local_files::runs_program`): 运行 / 在访达中显示 / 取消.
     RunFile(std::path::PathBuf),
+    /// A `[[name]]` clicked that no page has: 新建 it beside this page?
+    NewLinked(String),
     ChooseLink { vault: std::path::PathBuf, paths: Vec<std::path::PathBuf>, anchor: String, how: crate::shell::OpenIn },
     /// Another app's link (`external_link`), its scheme not allowed yet: 打开, with 始终允许.
     OpenApp { url: String, scheme: String, always: bool },
@@ -1484,6 +1486,8 @@ impl Workspace {
         if !self.search_open && !cfg!(mobile) {
             { let f = editor.read(cx).focus.clone(); window.focus(&f, cx); }
         }
+        // Pasted images, 数据库 and 画板 belong to this document's top-level folder, and it has its own look.
+        if self.store.set_active(id) { cx.defer(crate::app::settings::top_switched); }
         // A 画板 opens straight into its board, over the whole window.
         editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_table_file(window, cx); });
         self.hold_visit(id, cx);
@@ -1499,8 +1503,6 @@ impl Workspace {
         // been written meanwhile, its change reported while another was open), and follows its folder
         // if it is outside the top-level folders.
         crate::disk_watch::look_again();
-        // Pasted images, 数据库 and 画板 belong to this document's top-level folder, and it has its own look.
-        if self.store.set_active(id) { cx.defer(crate::app::settings::top_switched); }
         // Web images pasted earlier whose download landed after it closed (#220).
         if let Some(e) = self.editor.clone() { e.update(cx, |e, cx| e.adopt_remote(cx)); }
         crate::quick_note::used(id, cx);
@@ -2148,7 +2150,7 @@ impl Workspace {
                 entry.title = core.doc.title.text.clone();
                 entry.body = core.doc.plain_text().into();
                 entry.reminders = core.doc.reminders();
-                entry.links = core.doc.doc_links();
+                entry.links = core.doc.page_links();
                 entry.tags = core.doc.tags();
                 entry.aliases = core.doc.aliases();
             }
@@ -2488,14 +2490,20 @@ impl Workspace {
             // A folder with a 正文 is mentioned as that document (#357).
             .filter(|(e, twin)| e.note.is_none() && !**twin)
             .map(|(e, _)| e)
-            .map(|e| crate::editor::links::DocRef { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), folder: e.meta.folder.is_some(), glyph: e.meta.named_by_file().then(|| crate::search::file_glyph(&e.meta)), modified: e.meta.modified, opened: e.meta.opened, aliases: e.aliases.clone(), path: crate::entries::path_line(&self.entries.folder_path(&e.id)), top: crate::shared_store::top_of_row(&e.id).is_some() || (e.meta.parent.is_none() && e.meta.folder.is_some()) })
+            .map(|e| crate::editor::links::DocRef { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone(), folder: e.meta.folder.is_some(), glyph: e.meta.named_by_file().then(|| crate::search::file_glyph(&e.meta)), modified: e.meta.modified, opened: e.meta.opened, aliases: e.aliases.clone(), path: crate::entries::path_line(&self.entries.folder_path(&e.id)), home: e.top.clone(), rel: e.meta.rel.clone(), top: crate::shared_store::top_of_row(&e.id).is_some() || (e.meta.parent.is_none() && e.meta.folder.is_some()) })
             .collect();
+        // `[[…]]` links to it are told among the pages listed, worked out only where there are any.
+        let wiki = self.entries.iter().find(|e| e.id == id).filter(|_| self.entries.iter().any(|e| e.links.iter().any(|l| l.target.starts_with("quiet-wiki:"))))
+            .map(|me| crate::markdown::WikiTo::new(me.wiki(), self.entries.iter().filter(|e| e.meta.folder.is_none()).map(|e| e.wiki())));
         let backlinks = self
             .entries
             .iter()
             .filter(|e| e.id != id)
             .filter_map(|e| {
-                let lines: Vec<_> = e.links.iter().filter(|l| l.target == id).cloned().collect();
+                let lines: Vec<_> = match &wiki {
+                    Some(to) => to.lines(&e.links, &e.wiki()),
+                    None => e.links.iter().filter(|l| l.target == id).cloned().collect(),
+                };
                 (!lines.is_empty()).then(|| crate::editor::links::Backlink { id: e.id.clone(), lines })
             })
             .collect();
@@ -3091,7 +3099,6 @@ impl Workspace {
         }
         // sliding (`sidebar_slide`): how much of it shows
         let slide = self.slide_out(window);
-        let glass = if (self.sidebar_open || slide.is_some()) && !crate::theme::fullscreen() { self.sidebar_w(window) * slide.unwrap_or(1.) } else { 0. };
         // The pane keeps its minimum beside the sidebar: opening the sidebar in
         // a narrow window widens the window rather than squeezing the note, and
         // narrowing the window below that (half-screen snapping) hides the
@@ -3138,10 +3145,11 @@ impl Workspace {
         if !crate::sidebar::drawer_stays(&mut self.drawer_from, drawer && self.sidebar_open, &(self.view, self.current.clone())) && drawer { self.sidebar_open = false; }
         // A phone's drawer is always the documents': 设置 lists its sections on its own page.
         let slide = slide.map(|out| crate::sidebar_slide::shift(self.sidebar_open, out, self.sidebar_w(window)));
-        let notes = self.render_notes(window, cx);
-        // The glass runs on under 三栏's middle column, which lays its own wash over it (`three_pane`).
+        let notes = self.render_notes(slide, window, cx);
+        // Use the same rounded offset as the page, so the glass stops moving when the page does.
+        let glass = if self.sidebar_open { self.sidebar_w(window) } else { 0. } + slide.unwrap_or(0.);
         self.native_sidebar.sync(if crate::theme::fullscreen() { 0. } else { glass + self.notes.width }, window);
-        let notes_handle = self.render_notes_handle(window, cx);
+        let notes_handle = if slide.is_none() { self.render_notes_handle(window, cx) } else { None };
         let notes_drag = self.render_notes_drag(window, cx);
         let sidebar = if self.sidebar_open || slide.is_some() { Some(if matches!(self.view, View::Settings | View::Trash) && !drawer { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
         let sidebar = sidebar.map(|s| if inset_top + inset_bottom + inset_sidebar_l > 0. { div().flex_none().h_full().pt(px(inset_top)).when(inset_sidebar_l > 0., |d| d.pl(px(inset_sidebar_l))).pb(px(if keyboard > 0. { 0. } else { inset_bottom })).child(s).into_any_element() } else { s });

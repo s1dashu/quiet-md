@@ -189,8 +189,9 @@ pub fn section_at<'a>(doc: &'a Document, path: &[usize]) -> &'a [Block] {
 }
 
 /// Markdown read in as blocks (blank lines separate paragraphs, as in a file).
-pub fn from_markdown(md: &str) -> Vec<Block> {
-    let off = fdl_core::api::convert::paste::Off { file: true, ..Default::default() };
+/// `alt`: for a Markdown file, which keeps a picture's alt text.
+pub fn from_markdown(md: &str, alt: bool) -> Vec<Block> {
+    let off = fdl_core::api::convert::paste::Off { file: true, alt, ..Default::default() };
     fdl_core::api::convert::paste::markdown_to_blocks(md, off)
 }
 
@@ -198,6 +199,22 @@ pub fn from_markdown(md: &str) -> Vec<Block> {
 /// rendered label and marks, including the URL, so edits to surrounding prose
 /// and added paragraphs don't break the match. Consume each occurrence once.
 pub fn keep_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
+    fn collect_tables<'a>(b: &'a Block, out: &mut Vec<&'a Table>) {
+        if let BlockKind::Table(t) = &b.kind { out.push(t); }
+        for child in &b.children { collect_tables(child, out); }
+    }
+    fn collect_tables_mut<'a>(b: &'a mut Block, out: &mut Vec<&'a mut Table>) {
+        if let BlockKind::Table(t) = &mut b.kind { out.push(t); }
+        for child in &mut b.children { collect_tables_mut(child, out); }
+    }
+    let (mut before, mut tables) = (vec![], vec![]);
+    for b in old { collect_tables(b, &mut before); }
+    for b in &mut *new { collect_tables_mut(b, &mut tables); }
+    keep_cell_files(&before, &mut tables, root);
+    keep_text_files(old, new, root);
+}
+
+fn keep_text_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
     use std::collections::{HashMap, VecDeque};
     enum Original { Card(Box<BlockKind>), Inline(RichText), Link }
     // The same file can be both a card and part of a sentence. Deleting one
@@ -248,9 +265,6 @@ pub fn keep_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
     }
     let mut links = Links::new();
     for b in old { collect(b, root, &mut links); }
-    let before: Vec<_> = old.iter().filter_map(|b| match &b.kind { BlockKind::Table(t) => Some(t), _ => None }).collect();
-    let mut tables: Vec<_> = new.iter_mut().filter_map(|b| match &mut b.kind { BlockKind::Table(t) => Some(t), _ => None }).collect();
-    keep_cell_files(&before, &mut tables, root);
     if !links.is_empty() { for b in new { restore(b, &mut links); } }
 }
 
@@ -338,9 +352,13 @@ fn column_positions(before: &Table, after: &Table, root: &std::path::Path) -> Ve
 /// A section may have gained paragraphs before a table. Match tables, then
 /// columns by header and rows by the visible text of their shared columns.
 /// A label only identifies a candidate: the link or picture itself must match.
+fn inline_file(b: &Block) -> bool {
+    b.text.runs.iter().any(|r| matches!(r.marks.inline.as_ref().map(|o| &o.kind), Some(InlineKind::File(_))))
+}
+
 fn keep_cell_files(old: &[&Table], new: &mut [&mut Table], root: &std::path::Path) {
     if !old.iter().flat_map(|t| t.rows.iter().flatten()).flat_map(cell_content)
-        .any(|b| matches!(b.kind, BlockKind::Image { .. } | BlockKind::File(_))) { return }
+        .any(|b| inline_file(b) || matches!(b.kind, BlockKind::Image { .. } | BlockKind::File(_))) { return }
     let tables = by_headers(old.iter().map(|t| headers(t)).collect(), new.iter().map(|t| headers(t)).collect(), |original, i| {
         let t = if original { old[i] } else { &*new[i] };
         t.rows.iter().flatten().flat_map(|cell| attachment_keys(cell, root)).collect()
@@ -405,6 +423,9 @@ fn keep_cell_files(old: &[&Table], new: &mut [&mut Table], root: &std::path::Pat
                     if cell.is_none_or(|c| !std::ptr::eq(c, source)) { items.push(block); }
                 }
                 if !items.is_empty() {
+                    if items.iter().any(|b| inline_file(b)) {
+                        keep_text_files(&items, &mut target.blocks, root);
+                    }
                     keep_attachments(&items, target, root);
                     if let Some(cell) = cell { keep_wrappers(cell, target); }
                 }
@@ -443,6 +464,7 @@ fn block_keys(b: &Block, root: &std::path::Path) -> Vec<String> {
     let text = match &b.kind {
         BlockKind::Image { .. } => return vec![render_attachment(b, root)],
         BlockKind::File(_) => { parsed = inline_text(render_attachment(b, root).trim_end(), false); &parsed }
+        _ if inline_file(b) => { parsed = inline_text(render_attachment(b, root).trim_end(), false); &parsed }
         _ => &b.text,
     };
     text.runs.iter().filter_map(|r| r.marks.link.clone()).collect()

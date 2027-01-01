@@ -1,6 +1,6 @@
-"""Mermaid diagrams in the app: one of each of the 13 types, light and dark, plus
-a syntax error, a type Quiet does not draw, the code shown under a diagram
-while the caret is in it, and a wide flowchart in a narrow window.
+"""Mermaid diagrams in the app: one of each of the 23 types, light and dark, plus
+a syntax error, a type Quiet does not draw, the diagram viewer
+and a wide flowchart in a narrow window.
 
 Build with --release --features devtools, then run this file. FDL_BIN selects
 another build; MERMAID_CASES selects comma-separated cases (light, dark,
@@ -33,10 +33,20 @@ DIAGRAMS = [
     ("Git graph", "gitGraph\n  commit\n  branch draft\n  commit\n  commit\n  checkout main\n  merge draft\n  commit"),
     ("Quadrant chart", "quadrantChart\n  title Ideas\n  x-axis Low effort --> High effort\n  y-axis Low value --> High value\n  Outline: [0.3, 0.8]\n  Rewrite: [0.8, 0.7]\n  Typos: [0.2, 0.3]"),
     ("XY chart", "xychart-beta\n  title \"Words per day\"\n  x-axis [Mon, Tue, Wed, Thu, Fri]\n  y-axis \"Words\" 0 --> 2000\n  bar [800, 1200, 600, 1500, 1800]\n  line [700, 1000, 900, 1300, 1600]"),
+    ("sankey", "sankey-beta\nSource,Middle,10\nMiddle,End,10"),
+    ("kanban", "kanban\n  todo[Todo]\n    task[Write notes]\n  done[Done]\n    sent[Send]"),
+    ("packet", "packet-beta\n0-7: \"Type\"\n8-15: \"Length\""),
+    ("block", "block-beta\n  columns 2\n  a[\"Start\"] b[\"End\"]"),
+    ("architecture", "architecture-beta\nservice a(server)[A]\nservice b(server)[B]\na:R --> L:b"),
+    ("requirement", "requirementDiagram\nrequirement save {\n id: 1\n text: save notes\n risk: low\n verifymethod: test\n}"),
+    ("c4", "C4Context\nPerson(u, \"Reader\")\nSystem(s, \"Notes\")\nRel(u, s, \"Reads\")"),
+    ("radar", "radar-beta\n  axis A, B, C\n  curve a{1, 2, 3}"),
+    ("railroad", "railroad-ebnf-beta\nword ::= 'note' | 'page';"),
+    ("treemap", "treemap-beta\n\"Notes\"\n  \"Work\": 3\n  \"Home\": 2"),
 ]
 EXTRA = [
     ("A syntax error", "flowchart TD\n  A --> B[[[ oops"),
-    ("A type Quiet does not draw", "sankey-beta\n  A,B,10"),
+    ("A type Quiet does not draw", "venn-beta\n  set A"),
     ("Only the header", "flowchart TD"),
     ("Emoji in labels", "flowchart LR\n  A[🖥️ 服务器] --> B[👩‍💻 开发者] --> C[🇨🇳 #️⃣ 完成 ✅]"),
     ("A long flowchart", "flowchart LR\n  " + " --> ".join(f"S{i}[Step number {i}]" for i in range(12))),
@@ -68,12 +78,12 @@ def doc(title, items):
 
 
 def pages(look):
-    """The 13 types over three tall pages, then the error cases with the caret in the first."""
-    groups = [DIAGRAMS[0:4], DIAGRAMS[4:8], DIAGRAMS[8:13]]
+    """The 23 types over tall pages, then the error cases with the caret in the first."""
+    groups = [DIAGRAMS[0:4], DIAGRAMS[4:8], DIAGRAMS[8:13], DIAGRAMS[13:16], DIAGRAMS[16:19], DIAGRAMS[19:23]]
     for i, g in enumerate(groups):
         f = run(f"{look}-{i + 1}", doc("Diagrams", g), "wait 2500\nshot diagrams\n", appearance=look)
         print("shot:", f / "diagrams.png")
-    # The caret in the flowchart: its code shows above the diagram.
+    # Finding source text must leave the diagram in reading mode.
     f = run(f"{look}-errors", doc("Diagrams", [DIAGRAMS[0]] + EXTRA), "wait 2500\nkey cmd-f\ntype Ready\nkey escape\nwait 1500\nshot errors\n", appearance=look, size=(1100, 1500))
     print("shot:", f / "errors.png")
 
@@ -95,7 +105,7 @@ def case_narrow():
 
 def case_viewer():
     """The diagram opened larger: hovered (the expand button), opened, zoomed in, then Esc."""
-    steps = ("wait 2500\nmove 600 330\nwait 400\nshot hover\nclick 1003 346\nwait 800\nshot open\n"
+    steps = ("wait 2500\nmove 600 330\nwait 400\nshot hover\nanchor diagram-expand\nwait 800\nshot open\n"
              + "key up\n" * 4 + "wait 600\nshot zoomed\ndown 550 400\ndragto 350 300\nup 350 300\nwait 400\nshot panned\n"
              + "key escape\nwait 600\nshot closed\n")
     f = run("viewer", doc("Diagrams", [DIAGRAMS[0]]), steps, size=(1100, 800))

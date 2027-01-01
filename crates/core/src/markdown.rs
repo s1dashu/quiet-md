@@ -241,7 +241,11 @@ pub fn keepable(blocks: Vec<Block>) -> Vec<Block> {
 /// Markdown text. Equations stay LaTeX; local images and attachments are
 /// linked by their absolute paths, nothing is copied.
 pub fn clipboard(title: Option<&str>, blocks: &[Block], library_dir: &Path, tables: Option<Tables>) -> String {
-    let opts = Options { in_place: true, absolute: true, library_dir: Some(library_dir), tables, ..Default::default() };
+    clipboard_in(title, blocks, library_dir, tables, None)
+}
+
+pub fn clipboard_in(title: Option<&str>, blocks: &[Block], library_dir: &Path, tables: Option<Tables>, base: Option<&Path>) -> String {
+    let opts = Options { in_place: true, absolute: base.is_none(), base, library_dir: Some(library_dir), tables, ..Default::default() };
     let mut w = Writer { opts: &opts, files: vec![], generated: vec![], missing: 0, nest: None };
     let mut out = title.map(str::trim).filter(|t| !t.is_empty()).map(|t| format!("# {}\n\n", escape(t))).unwrap_or_default();
     out.push_str(&w.blocks(blocks));
@@ -1483,6 +1487,85 @@ pub fn resolve_wiki_page(name: &str, from: &Path, vault: &Path) -> Option<PathBu
         if Path::new(name.trim()).extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) || name.trim().is_empty() { return None }
         ["xml", "excalidraw"].into_iter().find_map(|ext| resolve_wiki(&format!("{}.{ext}", name.trim()), from, vault))
     })
+}
+
+/// `path` without the ending of a file that is a page here; any other (`.pdf`, `v1.2`) stays.
+pub fn page_stem(path: &str) -> &str {
+    path.rsplit_once('.').filter(|(s, e)| !s.is_empty() && !s.ends_with('/') && ["md", "markdown", "mdown", "mdx", "xml", "excalidraw", "sqlite", "base"].iter().any(|x| e.eq_ignore_ascii_case(x))).map_or(path, |(s, _)| s)
+}
+
+/// A page of the library as `[[…]]` names it: its top-level folder, its path in there, its aliases.
+#[derive(Clone, Copy, Debug)]
+pub struct WikiPage<'a> { pub id: &'a str, pub home: &'a str, pub rel: &'a str, pub aliases: &'a [String] }
+
+/// The page `[[raw]]` in `from` means, by the rules of `resolve_wiki` but among the pages listed, of
+/// any kind (a Quiet document, a board), and by an alias when no file has the name.
+pub fn wiki_page<'a>(raw: &str, from: &WikiPage<'a>, pages: impl IntoIterator<Item = WikiPage<'a>> + Clone) -> Option<&'a str> {
+    let name = wiki_parts(raw).0.trim_start_matches('/');
+    if name.is_empty() { return Some(from.id) }
+    let dir = |rel: &'a str| rel.rsplit_once('/').map_or("", |(d, _)| d);
+    let exact = name.starts_with("./") || name.starts_with("../");
+    let want = if exact { crate::paths::resolve_href(dir(from.rel), name)? } else { name.to_string() }.to_lowercase();
+    // A title a file can't be named by is found by the name its file was given.
+    let safe = if want.contains('/') { want.clone() } else { crate::library_paths::file_name_for(&want).to_lowercase() };
+    let is = |path: &str| [&want, &safe].iter().any(|w| path == w.as_str() || !exact && path.strip_suffix(w.as_str()).is_some_and(|p| p.ends_with('/')));
+    let here = || pages.clone().into_iter().filter(|p| p.home == from.home);
+    here().filter(|p| { let rel = p.rel.to_lowercase(); is(&rel) || is(page_stem(&rel)) })
+        .min_by_key(|p| (dir(p.rel) != dir(from.rel), p.rel.matches('/').count(), !p.rel.to_lowercase().ends_with(".md"), p.rel.len(), p.rel))
+        .or_else(|| here().find(|p| p.aliases.iter().any(|a| a.to_lowercase() == want)))
+        .map(|p| p.id)
+}
+
+/// How `[[…]]` in `from` names `to`: its file's name where no other page has it, else with as many of
+/// its folders as tell them apart, else its whole file name. None when no link can: another top-level
+/// folder's page, a name with a mark of the link's own in it.
+pub fn wiki_name<'a>(to: &WikiPage<'a>, from: &WikiPage<'a>, pages: impl IntoIterator<Item = WikiPage<'a>> + Clone) -> Option<String> {
+    if to.home != from.home || to.rel.is_empty() || to.rel.contains(['[', ']', '|', '#', '^']) { return None }
+    let stem = page_stem(to.rel);
+    let leaf = |p: &str| page_stem(p).rsplit('/').next().unwrap_or_default().to_lowercase();
+    let same: Vec<WikiPage> = pages.into_iter().filter(|p| p.home == to.home && leaf(p.rel) == leaf(to.rel)).collect();
+    let mut cuts: Vec<usize> = stem.match_indices('/').map(|(i, _)| i + 1).collect();
+    cuts.reverse();
+    if same.len() < 2 { return Some(stem[cuts.first().copied().unwrap_or(0)..].to_string()) }
+    cuts.push(0);
+    cuts.into_iter().map(|i| &stem[i..]).skip_while(|n| !n.contains('/') && stem.contains('/'))
+        .chain([to.rel]).find(|n| wiki_page(n, from, same.iter().copied()) == Some(to.id)).map(str::to_string)
+}
+
+/// The `[[…]]` links that mean one page (反向引用).
+pub struct WikiTo<'a> { me: WikiPage<'a>, names: Vec<String>, rivals: Vec<WikiPage<'a>> }
+
+impl<'a> WikiTo<'a> {
+    /// `pages`: the library's, of which only those a link might take for `me` are kept.
+    pub fn new(me: WikiPage<'a>, pages: impl Iterator<Item = WikiPage<'a>>) -> Self {
+        let leaf = |rel: &str| page_stem(rel).rsplit('/').next().unwrap_or_default().to_lowercase();
+        let names: Vec<String> = std::iter::once(leaf(me.rel)).chain(me.aliases.iter().map(|a| a.to_lowercase())).collect();
+        let rivals = pages.filter(|p| p.home == me.home && names.contains(&leaf(p.rel))).chain([me]).collect();
+        WikiTo { me, names, rivals }
+    }
+
+    fn means(&self, raw: &str, from: &WikiPage<'a>) -> bool {
+        let name = wiki_parts(raw).0.to_lowercase();
+        let leaf = page_stem(&name).rsplit('/').next().unwrap_or_default();
+        !leaf.is_empty() && from.home == self.me.home && (self.names.iter().any(|n| n == leaf || *n == name) || self.names[0] == crate::library_paths::file_name_for(&name).to_lowercase())
+            && wiki_page(raw, from, self.rivals.iter().copied()) == Some(self.me.id)
+    }
+
+    /// `links` (`Document::page_links` of the page `from`) that point here, by mention or by `[[…]]`,
+    /// each line's `[[…]]` to this page being told by its id as a mention is.
+    pub fn lines(&self, links: &[DocLink], from: &WikiPage<'a>) -> Vec<DocLink> {
+        let mut out: Vec<DocLink> = vec![];
+        for l in links {
+            let wiki = l.target.strip_prefix("quiet-wiki:");
+            if !wiki.map_or(l.target == self.me.id, |raw| self.means(raw, from)) || out.iter().any(|o| o.block == l.block) { continue }
+            let line = l.line.iter().map(|(s, t)| (s.clone(), match t.as_deref().and_then(|t| t.strip_prefix("quiet-wiki:")) {
+                Some(raw) => self.means(raw, from).then(|| self.me.id.to_string()),
+                None => t.clone(),
+            })).collect();
+            out.push(DocLink { target: self.me.id.to_string(), block: l.block, line });
+        }
+        out
+    }
 }
 
 type Names = std::collections::HashMap<String, Vec<PathBuf>>;
@@ -5523,6 +5606,24 @@ mod html_blocks {
         assert!(xml.contains("<pre lang=\"html\" md-raw=\"true\">"), "{xml}");
         let kinds = |bs: &[Block]| bs.iter().map(|b| (b.kind.clone(), b.text.text.clone())).collect::<Vec<_>>();
         assert_eq!(kinds(&crate::docxml::parse(&xml).unwrap().blocks), kinds(&doc.blocks));
+    }
+
+    #[test]
+    fn wiki_names_and_the_pages_they_mean() {
+        let alias = ["路线".to_string()];
+        let page = |id: &'static str, home: &'static str, rel: &'static str| WikiPage { id, home, rel, aliases: if id == "d" { &alias } else { &[] } };
+        let all = [page("me", "", "工作/日志.md"), page("a", "", "工作/Plan.md"), page("b", "", "生活/Plan.xml"), page("c", "", "生活/旅行.xml"), page("d", "", "v1.2.md"), page("e", "别处", "旅行.md"), page("f", "", "生活/a#b.md"), page("g", "", "工作/旧/图.excalidraw")];
+        let me = all[0];
+        let means = |raw: &str| wiki_page(raw, &me, all);
+        assert_eq!([means("plan"), means("生活/Plan"), means("Plan.xml#x|y"), means("旅行"), means("v1.2"), means("路线"), means("./旧/图"), means("#本页"), means("没有")],
+            [Some("a"), Some("b"), Some("b"), Some("c"), Some("d"), Some("d"), Some("g"), Some("me"), None]);
+        let named = |i: usize| wiki_name(&all[i], &me, all);
+        assert_eq!([named(1), named(2), named(3), named(4), named(5), named(6)], [Some("工作/Plan".into()), Some("生活/Plan".into()), Some("旅行".into()), Some("v1.2".into()), None, None]);
+        // 反向引用: the lines that link here, by whichever name.
+        let doc = parse_file("见 [[旅行]] 和 [[Plan]]\n\n[[生活/旅行#行李|行李]]\n\n[[路线]]\n", "t", None);
+        let lines = |i: usize| WikiTo::new(all[i], all.iter().copied()).lines(&doc.page_links(), &me).into_iter().map(|l| (l.block, l.line)).collect::<Vec<_>>();
+        assert_eq!(lines(3), [(0, vec![("见 ".into(), None), ("旅行".into(), Some("c".into())), (" 和 ".into(), None), ("Plan".into(), None)]), (1, vec![("行李".into(), Some("c".into()))])]);
+        assert_eq!((lines(1).len(), lines(2).len(), lines(4).len(), lines(5).len()), (1, 0, 1, 0));
     }
 
     #[test]

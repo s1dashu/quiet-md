@@ -56,7 +56,9 @@
 | `[[Note\|别名]]` | 往返 | 显示别名 | 不变 | 同上 | 同上、`wiki_parts_split_page_heading_and_alias` |
 | `[[Note#标题]]`、`[[#标题]]` | 往返 | 链接；跳到标题 | 不变 | `heading_anchors`、`find_heading` | `heading_anchors_and_links` |
 | `[[Note#^块ID]]` | 往返（不跳转） | 链接，显示原文 `Note#^abc`，点击只打开笔记 | 不变 | `wiki_parts` | `compat_obsidian` |
-| `[[别名]]`（front matter `aliases`） | 缺失 | 解析不到 | — | `resolve_wiki` | — |
+| `[[别名]]`（front matter `aliases`） | 往返 | 没有同名文件时按别名找 | 不变 | `markdown::wiki_page` | `wiki_names_and_the_pages_they_mean` |
+| 手打 `[[Note]]`、`[[` 选页面 / 标题 / 新建 | 往返 | 成链接，写成 `[[…]]`（库设了 `useMarkdownLinks` 时写 `[]()`）；中文输入法的 `【【…】】` 同样 | — | `Core::markdown_inline_shortcut`、`wiki_on_leave`、`editor/links.rs` | `wiki_links_typed`、`tools/harness/wiki_typing.py` |
+| 反向引用里的 `[[…]]` | 往返 | 和 @ 提及一起列出 | — | `Document::page_links`、`markdown::WikiTo` | `wiki_names_and_the_pages_they_mean`、`store::tests::moves_rewrite_wiki_links_of_quiet_documents` |
 | 改名/移动后更新 `[[…]]` 和 `![[…]]` | 往返 | 改名时重写引用它的文件；Obsidian 库 `alwaysUpdateLinks: false` 时不重写（同 Obsidian） | — | `store.rs` 移动段、`markdown::retarget_wiki`、`retarget_embeds` | `store::tests::moves_rewrite_wiki_links`、`store::tests::moves_rewrite_wiki_embeds_unless_the_vault_says_not_to` |
 | 表格里的 `[[N\|别名]]` | 往返 | 链接 | 不变 | `pipe_table` | `compat_obsidian` |
 | `[x](<My Note.md>)` | 往返 | 链接 | 等价改写为 `My%20Note.md` | `link_at` | `compat_obsidian` |

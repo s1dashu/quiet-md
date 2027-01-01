@@ -800,6 +800,8 @@ pub struct Core {
     /// Where the caret last typed between a `$` / `$$` pair (#69): the pair
     /// becomes an equation once the caret leaves it (`equation_on_leave`).
     typed_in_equation: Option<Pos>,
+    /// The same between a `[[` `]]` typed first (`wiki_on_leave`).
+    typed_in_wiki: Option<Pos>,
     /// An open edit group (`begin_group`): its edits are one undo step.
     group: EditGroup,
     /// The blocks whose text alone changed since some generation (`text_edits_since`).
@@ -870,6 +872,26 @@ impl Typing {
 }
 
 /// Brackets and quotes `pair_typed` closes: the opening one, its closing one.
+/// The `[[…]]` around byte `at` of `t` (its closing brackets may end there) and what is in it, when
+/// that reads as a link to a page: not `![[…]]` (an embed), code, an object or a link already.
+/// `【【…】】` counts too, being what a Chinese input method types for the same keys.
+fn wiki_span(t: &RichText, at: usize) -> Option<(Range<usize>, String)> {
+    let text = &t.text;
+    ["[[]]", "【【】】"].into_iter().find_map(|pair| {
+        let (open, close) = pair.split_at(pair.len() / 2);
+        let start = text[..at].rfind(open)?;
+        let from = start + open.len();
+        let to = from + text[from..].find(close)?;
+        let end = to + close.len();
+        let inside = &text[from..to];
+        let (target, label) = inside.split_once('|').unwrap_or((inside, inside));
+        (end >= at && !text[..start].ends_with('!') && !target.trim().is_empty() && !label.is_empty()
+            && !inside.contains(['[', ']', '【', '】', '\n', '\u{fffc}'])
+            && t.slice(start..end).runs.iter().all(|r| !r.marks.code && r.marks.link.is_none() && r.marks.inline.is_none()))
+            .then(|| (start..end, inside.to_string()))
+    })
+}
+
 const PAIRS: [(char, char); 13] = [('(', ')'), ('[', ']'), ('{', '}'), ('"', '"'), ('\'', '\''), ('`', '`'), ('（', '）'), ('“', '”'), ('‘', '’'), ('「', '」'), ('『', '』'), ('《', '》'), ('【', '】')];
 
 /// Vim's undo unit (one command, or one Insert from the command that began it to Esc), however
@@ -910,6 +932,7 @@ impl Core {
             markdown: false,
             typing: Typing::default(),
             typed_in_equation: None,
+            typed_in_wiki: None,
             group: EditGroup(None),
             text_edits: TextEdits::default(),
             diff: DiffMemo::default(),
@@ -1171,6 +1194,7 @@ impl Core {
         self.break_coalescing();
         self.pending_marks = None;
         self.typed_in_equation = None;
+        self.typed_in_wiki = None;
         let start = if start.block == end.block {
             self.text_mut(start.block).unwrap().replace(start.offset..end.offset, &replacement);
             start
@@ -1523,6 +1547,7 @@ impl Core {
 
     pub fn undo(&mut self) -> bool {
         self.typed_in_equation = None;
+        self.typed_in_wiki = None;
         let Some(s) = self.undo.pop_back() else { return false };
         // An open group's step is gone (or redone): what it edits next records its own.
         if self.group.0.is_some() { self.group.0 = Some(false); }
@@ -1544,6 +1569,7 @@ impl Core {
 
     pub fn redo(&mut self) -> bool {
         self.typed_in_equation = None;
+        self.typed_in_wiki = None;
         let Some(s) = self.redo.pop() else { return false };
         if self.group.0.is_some() { self.group.0 = Some(false); }
         self.generation += 1;
@@ -5092,6 +5118,14 @@ impl Core {
             ("~", |m| m.underline = true, true),
             ("`", |m| m.code = true, false),
         ];
+        // `[[page]]` becomes a link to it.
+        let span = wiki_span(t, p.offset);
+        if let Some((r, raw)) = span.as_ref().filter(|(r, _)| r.end == p.offset) {
+            let (r, raw) = (r.clone(), raw.clone());
+            self.make_wiki(p.block, r, &raw);
+            return true;
+        }
+        let in_wiki = span.map(|_| p);
         // `$x$` and `$$x$$` become an inline equation.
         for delim in ["$$", "$"] {
             if !before.ends_with(delim) || t.slice(0..p.offset).runs.last().is_some_and(|r| r.marks.code) {
@@ -5157,7 +5191,60 @@ impl Core {
             return true;
         }
         if equation_around(t, p.offset).is_some() { self.typed_in_equation = Some(p); }
+        self.typed_in_wiki = in_wiki;
         false
+    }
+
+    /// The `[[…]]` (or `【【…】】`) at `r` of `block` as a link reading `raw`, as a Markdown file's is
+    /// read (`paste::md_inline`): its alias shown, else all of it. The caret goes after it, and what is
+    /// typed there is no part of it.
+    fn make_wiki(&mut self, block: BlockId, r: Range<usize>, raw: &str) {
+        let Some(mut marks) = self.text_of(block).map(|t| t.marks_at(r.end)) else { return };
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        marks.link = None;
+        let after = marks.clone();
+        marks.link = Some(format!("quiet-wiki:{raw}"));
+        let mut link = RichText::default();
+        link.push(raw.split_once('|').map_or(raw, |(_, label)| label), marks);
+        let end = r.start + link.len();
+        self.text_mut(block).unwrap().replace(r, &link);
+        self.sel = Selection::caret(Pos::new(block, end));
+        self.pending_marks = Some(after);
+    }
+
+    /// A page picked for a `[[`: the selection (what was typed for it) gives way to a link reading `raw`.
+    pub fn insert_wiki(&mut self, raw: &str) -> bool {
+        let (a, b) = self.ordered();
+        if a.block != b.block || a.block == TITLE || self.is_code(a.block) || self.text_of(a.block).is_none() { return false }
+        self.make_wiki(a.block, a.offset..b.offset, raw);
+        true
+    }
+
+    /// `[[page]]` whose brackets were there before the name (自动配对 puts them in): the caret has left
+    /// it, so it becomes the link a typed closing `]]` makes: where that is.
+    pub fn wiki_on_leave(&mut self) -> Option<(BlockId, Range<usize>)> {
+        let Pos { block, offset } = self.typed_in_wiki.take()?;
+        if !self.markdown_enabled(block) { return None }
+        let t = self.text_of(block)?;
+        let at = offset.min(t.len());
+        if !t.text.is_char_boundary(at) { return None }
+        let (r, raw) = wiki_span(t, at)?;
+        let sel = self.sel;
+        if sel.is_collapsed() && self.block_sel.is_none() && self.cell_sel.is_none() && sel.head.block == block && r.start < sel.head.offset && sel.head.offset < r.end {
+            self.typed_in_wiki = Some(sel.head);
+            return None;
+        }
+        self.make_wiki(block, r.clone(), &raw);
+        let end = self.sel.head.offset;
+        // The selection stays on the characters it was on.
+        self.sel = sel;
+        for p in [&mut self.sel.anchor, &mut self.sel.head] {
+            if p.block == block && p.offset >= r.end { p.offset -= r.end - end; }
+            else if p.block == block && p.offset > r.start { p.offset = end; }
+        }
+        if self.sel != Selection::caret(Pos::new(block, end)) { self.pending_marks = None; }
+        Some((block, r.start..end))
     }
 
     /// `$x$` / `$$x$$` typed delimiters first (#69): the caret typed between
@@ -5218,6 +5305,13 @@ impl Core {
         let p = self.delete_selection_inner();
         let mut blocks: Vec<Block> = blocks.iter().map(|b| b.fresh_ids()).collect();
         self.pasted_comments(&mut blocks);
+        // A pasted diagram is a single object. The following paragraph receives
+        // the trailing text and caret, just as it does after an image.
+        if p.block != TITLE && !self.is_code(p.block) && blocks.last().is_some_and(|b|
+            matches!(&b.kind, BlockKind::Code { lang, show_code: false, .. } if lang == "Mermaid"))
+        {
+            blocks.push(Block::text(""));
+        }
         let is_plain = |b: &Block| matches!(b.kind, BlockKind::Text) && b.children.is_empty();
         if p.block == TITLE {
             // Only the first block's text goes into the title; the rest
@@ -5434,7 +5528,20 @@ impl Core {
             let i = *pos.get(&id)?;
             (si..=ei).contains(&i).then_some((if i == si { s.offset } else { 0 })..(if i == ei { e.offset } else { len }))
         };
-        for id in self.selected_blocks() {
+        // A table has no unit of its own. When the selection passes over it, copy the
+        // table once in place of the consecutive units in its cells.
+        let scope = us[si].scope;
+        let mut ids = self.selected_blocks();
+        if scope == us[ei].scope {
+            for id in &mut ids {
+                if pos.get(id).is_some_and(|&i| us[i].scope != scope)
+                    && let Some(table) = self.enclosing_table_in(*id, scope) {
+                    *id = table;
+                }
+            }
+            ids.dedup();
+        }
+        for id in ids {
             let Some(b) = index.get(&id) else { continue };
             let mut b = (*b).clone();
             if let Some(r) = range(id, b.text.len()) {
@@ -5505,6 +5612,8 @@ fn ascii_marker(prefix: &str) -> String {
         '＞' => '>',
         '｜' => '|',
         '．' => '.',
+        '０'..='９' => (b'0' + (c as u32 - '０' as u32) as u8) as char,
+        '　' => ' ',
         c => c,
     };
     fence.chars().chain(rest.chars().map(ascii)).collect()
@@ -5646,11 +5755,15 @@ pub fn ordered_number(siblings: &[Block], index: usize) -> u32 {
 /// depth, "1.2.3" below. Each container (page, callout, grid column, table
 /// cell) counts on its own, and its depths are the heading levels it uses,
 /// in order, so h2 + h4 number 1. / 1.1.
-pub fn heading_orders(blocks: &[Block]) -> HashMap<BlockId, String> {
-    fn gather<'a>(list: &'a [Block], run: &mut Vec<(BlockId, u8)>, containers: &mut Vec<&'a [Block]>) {
+pub fn heading_orders(blocks: &[Block]) -> HashMap<BlockId, String> { heading_orders_shown(blocks, false) }
+
+/// `heading_orders`, or with `all` (the reader's 标题编号) a number for every heading of the page itself,
+/// those in callouts, columns and tables as before. A page's one h1, before any other heading, is its title and takes none.
+pub fn heading_orders_shown(blocks: &[Block], all: bool) -> HashMap<BlockId, String> {
+    fn gather<'a>(list: &'a [Block], all: bool, run: &mut Vec<(BlockId, u8)>, containers: &mut Vec<&'a [Block]>) {
         for b in list {
             match &b.kind {
-                BlockKind::Heading { level, seq_auto: true } => run.push((b.id, *level)),
+                BlockKind::Heading { level, seq_auto } if all || *seq_auto => run.push((b.id, *level)),
                 BlockKind::Callout { .. } | BlockKind::Column { .. } => {
                     containers.push(&b.children);
                     continue;
@@ -5658,14 +5771,16 @@ pub fn heading_orders(blocks: &[Block]) -> HashMap<BlockId, String> {
                 BlockKind::Table(t) => t.rows.iter().flatten().for_each(|c| containers.push(&c.blocks)),
                 _ => {}
             }
-            gather(&b.children, run, containers);
+            gather(&b.children, all, run, containers);
         }
     }
     let mut out = HashMap::default();
+    let mut all = all;
     let mut containers = vec![blocks];
     while let Some(list) = containers.pop() {
         let mut run = vec![];
-        gather(list, &mut run, &mut containers);
+        gather(list, all, &mut run, &mut containers);
+        if std::mem::take(&mut all) && run.len() > 1 && run[0].1 == 1 && run.iter().filter(|r| r.1 == 1).count() == 1 { run.remove(0); }
         let mut levels: Vec<u8> = run.iter().map(|r| r.1).collect();
         levels.sort_unstable();
         levels.dedup();
@@ -6651,6 +6766,35 @@ mod tests {
     }
 
     #[test]
+    fn copy_across_a_table_keeps_it_between_the_selected_words() {
+        let table = "<table><tr><th><p>A</p></th><th><p>B</p></th></tr><tr><td><p><b>C</b></p></td><td><p>D</p></td></tr></table>";
+        let mut c = doc(&format!("<title>T</title><p>before</p>{table}<p>after</p>"));
+        let (a, b) = (Pos::new(id(&c, 1), 2), Pos::new(id(&c, 6), 3));
+        for (anchor, head) in [(a, b), (b, a)] {
+            c.sel = Selection { anchor, head };
+            let (text, blocks) = c.copied().unwrap();
+            assert_eq!(text, "fore\nA\nB\nC\nD\naft");
+            // Through the internal clipboard, into a second page.
+            let clipboard = crate::docxml::serialize(&Document { blocks, ..Default::default() });
+            let mut dest = doc("<title>T</title><p></p>");
+            dest.sel = Selection::caret(Pos::new(id(&dest, 1), 0));
+            dest.paste_blocks(crate::docxml::parse(&clipboard).unwrap().blocks);
+            assert_eq!(xml(&dest), xml(&doc(&format!("<title>T</title><p>fore</p>{table}<p>aft</p>"))));
+        }
+    }
+
+    #[test]
+    fn copy_across_tables_keeps_each_once_and_leaves_cell_text_selections_alone() {
+        let table = "<table><tr><td><p>one</p><p>two</p></td><td><p>three</p></td></tr></table>";
+        let mut c = doc(&format!("<title>T</title><p>a</p>{table}{table}<p>b</p>"));
+        c.sel = Selection { anchor: Pos::new(id(&c, 1), 0), head: Pos::new(id(&c, 8), 1) };
+        assert_eq!(c.copied().unwrap().1, c.doc.blocks);
+        c.sel = Selection { anchor: Pos::new(id(&c, 2), 1), head: Pos::new(id(&c, 3), 2) };
+        let (_, blocks) = c.copied().unwrap();
+        assert_eq!(blocks.iter().map(|b| b.text.text.as_str()).collect::<Vec<_>>(), ["ne", "tw"]);
+    }
+
+    #[test]
     fn caret_on_picture_copies_and_cuts_it() {
         let mut c = doc("<title>T</title><p>a</p><img href=\"x.png\"/><p>b</p>");
         let us = c.units();
@@ -7170,6 +7314,50 @@ mod tests {
         assert_eq!(c.equation_source(Pos::new(b, 3)).as_deref(), Some("y"));
     }
 
+    /// `[[page]]` typed becomes a link, as a Markdown file's is read, and is written back as it was.
+    #[test]
+    fn wiki_links_typed() {
+        for (text, shown, raw) in [("x [[Other]]", "x Other", "Other"), ("[[工作/周报#小结|上周]]", "上周", "工作/周报#小结|上周"), ("见【【周报】】", "见周报", "周报"), ("[[[a]]", "[a", "a")] {
+            for auto_pair in [false, true] {
+                let mut c = doc("<title>T</title><p></p>");
+                c.typing.auto_pair = auto_pair;
+                let b = id(&c, 1);
+                c.sel = Selection::caret(Pos::new(b, 0));
+                for ch in text.chars().map(String::from) {
+                    if !c.pair_before(&ch) { c.insert_text(&ch); c.pair_typed(&ch); }
+                    c.markdown_inline_shortcut();
+                }
+                let t = c.text_of(b).unwrap();
+                assert!(t.text.starts_with(shown), "{text}: {}", t.text);
+                assert_eq!(t.runs.iter().filter_map(|r| r.marks.link.as_deref()).collect::<Vec<_>>(), [format!("quiet-wiki:{raw}")], "{text}");
+                let at = c.sel.head.offset;
+                c.insert_text("后");
+                assert!(c.text_of(b).unwrap().slice(at..at + 3).runs[0].marks.link.is_none(), "{text}: what follows is no part of it");
+            }
+        }
+        for text in ["![[pic.png]]", "[[ ]]", "[[a|]]", "[x]]", "[[a]b]]"] {
+            let mut c = doc("<title>T</title><p></p>");
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 0));
+            typed(&mut c, text);
+            assert_eq!(c.text_of(b).unwrap().text, text);
+        }
+        // The brackets first (自动配对): a link once the caret leaves, and the caret where it went.
+        for (to, at) in [(11, 7), (1, 1)] {
+            let mut c = doc("<title>T</title><p>ab [[]]</p>");
+            let b = id(&c, 1);
+            c.sel = Selection::caret(Pos::new(b, 5));
+            typed(&mut c, "Page");
+            assert_eq!(c.wiki_on_leave(), None, "still inside");
+            c.sel = Selection::caret(Pos::new(b, to));
+            assert_eq!(c.wiki_on_leave(), Some((b, 3..7)));
+            assert_eq!((c.text_of(b).unwrap().text.as_str(), c.sel.head.offset), ("ab Page", at));
+            assert_eq!(c.wiki_on_leave(), None, "once");
+            c.undo();
+            assert_eq!(c.text_of(b).unwrap().text, "ab [[Page]]");
+        }
+    }
+
     /// What the typed closing `$` leaves alone stays text this way too: an
     /// amount, no boundary, an empty pair, a pair nobody typed in.
     #[test]
@@ -7268,6 +7456,50 @@ mod tests {
         c.paste_text("1\n2\n3");
         assert_eq!(xml(&c), "<title>T</title>\n<p>x1</p>\n<p>2</p>\n<p>3y</p>\n");
         assert_eq!(c.sel.head.offset, 1);
+    }
+
+    #[test]
+    fn mermaid_paste_leaves_the_caret_outside_the_source() {
+        let fence = "```mermaid\nflowchart LR\n  A --> B\n```";
+        for (text, offset) in [("", 0), ("ab", 1)] {
+            let mut c = doc(&format!("<title>T</title><p>{text}</p>"));
+            c.sel = Selection::caret(Pos::new(id(&c, 1), offset));
+            let before = xml(&c);
+            c.paste_markdown(fence);
+            let chart = &c.doc.blocks[offset];
+            assert!(matches!(&chart.kind, BlockKind::Code { lang, show_code: false, .. } if lang == "Mermaid"));
+            assert_eq!(chart.text.text, "flowchart LR\n  A --> B");
+            assert_eq!(c.sel.head, Pos::new(c.doc.blocks[offset + 1].id, 0));
+            assert_eq!(c.doc.blocks[offset + 1].text.text, &text[offset..]);
+            c.undo();
+            assert_eq!(xml(&c), before);
+        }
+    }
+
+    #[test]
+    fn mermaid_paste_preserves_fences_and_surrounding_prose() {
+        let mut c = doc("<title>T</title><p></p>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+        c.paste_markdown("Before\n\n~~~Mermaid\nmindmap\n  root((Quiet))\n~~~\n\nAfter");
+        assert_eq!(c.doc.blocks.len(), 3);
+        assert_eq!(c.doc.blocks[0].text.text, "Before");
+        assert_eq!(c.doc.blocks[2].text.text, "After");
+        assert_eq!(c.sel.head, Pos::new(c.doc.blocks[2].id, 5));
+        let md = crate::markdown::to_markdown(&c.doc);
+        assert!(md.contains("```mermaid\nmindmap\n  root((Quiet))\n```"), "{md}");
+        let again = crate::markdown::parse_file(&md, "T", None);
+        assert!(again.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Code { lang, .. } if lang == "Mermaid")
+            && b.text.text == "mindmap\n  root((Quiet))"));
+    }
+
+    #[test]
+    fn mermaid_paste_inside_source_is_literal() {
+        let mut c = doc("<title>T</title><pre lang=\"rust\"><code>let</code></pre>");
+        c.sel = Selection::caret(Pos::new(id(&c, 1), 3));
+        let fence = "```mermaid\nflowchart LR\n A --> B\n```";
+        c.paste_markdown(fence);
+        assert_eq!(c.doc.blocks.len(), 1);
+        assert_eq!(c.doc.blocks[0].text.text, format!("let{fence}"));
     }
 
     #[test]
@@ -7409,6 +7641,19 @@ mod tests {
                 c.markdown_divider();
             }
             c.markdown_inline_shortcut();
+        }
+    }
+
+    #[test]
+    fn ordered_marker_committed_together_continues_on_enter() {
+        for marker in ["1. ", "１．　", "1。 "] {
+            let mut c = doc("<title>T</title><p></p>");
+            c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+            c.insert_text(marker);
+            assert!(c.markdown_block_shortcut());
+            c.insert_text("测试");
+            c.enter();
+            assert!(matches!(c.kind_of(c.sel.head.block), Some(BlockKind::Ordered { seq: None })));
         }
     }
 
@@ -7698,6 +7943,16 @@ mod tests {
         let o = heading_orders(&c.doc.blocks);
         let n = |i| o.get(&id(&c, i)).map(String::as_str);
         assert_eq!([n(1), n(2), n(3), n(4), n(5), n(6), n(7)], [Some("1."), Some("1.1"), Some("1.2"), Some("2."), None, Some("1."), Some("2.1")]);
+    }
+
+    /// 标题编号 on: every heading of the page, a lone leading h1 aside, and the ones numbered in the document as they were without it.
+    #[test]
+    fn heading_numbers_shown_for_all() {
+        let shown = |xml: &str| { let c = doc(xml); let o = heading_orders_shown(&c.doc.blocks, true); let mut v = vec![]; c.doc.for_each_block(|b| if matches!(b.kind, BlockKind::Heading { .. }) { v.push(o.get(&b.id).cloned().unwrap_or_default()) }); v };
+        assert_eq!(shown("<title>T</title><h1>a</h1><h2>b</h2><h3>c</h3><h3>d</h3><h2>e</h2>"), ["", "1.", "1.1", "1.2", "2."]);
+        assert_eq!(shown("<title>T</title><h1>a</h1><h2>b</h2><h1>c</h1><h2>d</h2>"), ["1.", "1.1", "2.", "2.1"]);
+        assert_eq!(shown("<title>T</title><h2>a</h2><callout><h3>b</h3></callout><h2>c</h2>"), ["1.", "", "2."]);
+        assert_eq!(shown("<title>T</title><h1>only</h1>"), ["1."]);
     }
 
     #[test]

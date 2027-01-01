@@ -200,6 +200,7 @@ struct Lightbox {
     /// A Mermaid block's diagram shown instead of the images (`ids` is that block
     /// alone): no turning, no other pictures, 下载 saves the SVG.
     diagram: Option<crate::mermaid::Diagram>,
+    fullscreen: crate::mermaid::ViewerFullscreen,
     diagram_full: Option<(Arc<RenderImage>, Subscription)>,
 }
 
@@ -1496,6 +1497,7 @@ impl Editor {
             // away, left it popping up on the way back).
             refocus: !crate::design::touch() || self.focus.is_focused(window) && window.insets().ime.bottom > px(0.),
             diagram,
+            fullscreen: Default::default(),
             diagram_full: None,
         });
         // (a picture has nothing to type into: the keyboard goes while it shows, back after if it was up)
@@ -1513,6 +1515,7 @@ impl Editor {
         let Some(lb) = &mut self.img.lightbox else { return };
         if lb.closing.is_none() {
             lb.closing = Some(Instant::now());
+            lb.fullscreen.close(window);
             if lb.refocus { window.focus(&self.focus, cx); } else { self.img.quiet.set(true); window.blur(cx); }
             cx.notify();
         }
@@ -1822,6 +1825,7 @@ impl Editor {
                 && lb.closing.is_none()
             {
                 lb.closing = Some(Instant::now());
+                lb.fullscreen.close(window);
                 window.focus(&self.focus, cx);
             }
             window.request_animation_frame();
@@ -1973,6 +1977,8 @@ impl Editor {
         let tool = |key: &'static str, ic: &'static str, tip: &'static str, enabled: bool, f: fn(&mut Editor, &mut Window, &mut Context<Editor>)| {
             div()
                 .id(key)
+                .relative()
+                .children(crate::devtools::anchor_probe(key))
                 .size(px(28.))
                 .mx(px(4.))
                 .rounded(px(ROW_RADIUS))
@@ -2030,6 +2036,16 @@ impl Editor {
                 tool("lb-size", "one-to-one", crate::l10n::text("原始尺寸"), true, |e, _, cx| e.lb_toggle(cx))
             })
             .child(sep())
+            .when(lb.diagram.is_some() && !touch && cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux")), |d| {
+                let full = window.is_fullscreen();
+                let tip = if full { crate::l10n::tr("退出全屏", "Exit full screen") } else { crate::l10n::tr("全屏", "Full screen") };
+                d.child(tool("lb-fullscreen", if full { "restore" } else { "expand" }, tip, true, |e, window, cx| {
+                    if let Some(lb) = &mut e.img.lightbox {
+                        lb.fullscreen.toggle(window);
+                        cx.notify();
+                    }
+                }))
+            })
             .when(lb.diagram.is_none(), |d| d.child(tool("lb-rotate", "rotate-ccw-square", crate::l10n::text("旋转"), true, |e, _, cx| e.lb_rotate(cx))))
             .child(tool("lb-download", "download", crate::l10n::text("下载"), true, |e, _, cx| e.lb_download(cx)));
         // Touch: fingers zoom; the pill keeps to pointers.
@@ -2898,11 +2914,21 @@ mod tests {
                 encoder.encode_frame(image::Frame::from_parts(image::RgbaImage::from_pixel(40, 20, image::Rgba([c, 0, 0, 255])), 0, 0, image::Delay::from_numer_denom_ms(ms, 1))).unwrap();
             }
         }
-        std::fs::write(&file, bytes).unwrap();
+        assert!(super::downloaded_picture(&bytes));
+        std::fs::write(&file, &bytes).unwrap();
         let im = decode_kept(&file, 10).unwrap();
         assert_eq!((im.frame_count(), im.size(0).width.0), (2, 10));
         assert_eq!([0, 1].map(|i| { let (n, d) = im.delay(i).numer_denom_ms(); n / d }), [80, 200]);
         assert_ne!(im.as_bytes(0), im.as_bytes(1));
+
+        // A pasted picture outlives the remote cache as an animated, full-size asset.
+        let copy = super::adopt_file(&file, &dir.join("Report.assets")).unwrap();
+        assert_eq!(copy.extension().and_then(|e| e.to_str()), Some("gif"));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), bytes);
+        let full = decode_kept(&copy, 0).unwrap();
+        assert_eq!((full.frame_count(), full.size(0).width.0), (2, 40));
+        for i in 0..2 { assert_eq!(full.delay(i).numer_denom_ms(), im.delay(i).numer_denom_ms()); }
     }
 
     /// #674: an animated WebP keeps its frames and their times, shrunk like a still; a still one is one frame.

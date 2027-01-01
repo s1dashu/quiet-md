@@ -1,0 +1,68 @@
+# What the extension previews: the types macOS or a common app declares, then, for extensions nothing declares, the
+# name macOS makes up for them (UTType(filenameExtension:)). Plain text stays the system's; .ts is video to macOS.
+net.daringfireball.markdown
+public.xml
+public.json
+public.yaml
+public.toml
+public.css
+com.netscape.javascript-source
+com.microsoft.typescript
+public.python-script
+public.ruby-script
+public.php-script
+public.perl-script
+com.sun.java-source
+public.swift-source
+public.c-source
+public.c-header
+public.c-plus-plus-source
+public.c-plus-plus-header
+public.objective-c-source
+public.objective-c-plus-plus-source
+public.shell-script
+public.bash-script
+public.zsh-script
+public.make-source
+public.patch-file
+public.protobuf-source
+org.iso.sql
+com.microsoft.ini
+dyn.ah62d4rv4ge81e62 .rs
+dyn.ah62d4rv4ge80s52 .go
+dyn.ah62d4rv4ge8007a .kt
+dyn.ah62d4rv4ge8007dx .kts
+dyn.ah62d4rv4ge8027pb .lua
+dyn.ah62d4rv4ge80k2pwsu .dart
+dyn.ah62d4rv4ge81g25brvuu .scala
+dyn.ah62d4rv4ge8023pxsq .less
+dyn.ah62d4rv4ge81g25xsq .scss
+dyn.ah62d4rv4ge81g2pxsq .sass
+dyn.ah62d4rv4ge81q7pf .vue
+dyn.ah62d4rv4ge81g7xfrv4gn .svelte
+dyn.ah62d4rv4ge80y652 .jsx
+dyn.ah62d4rv4ge81k652 .tsx
+dyn.ah62d4rv4ge80g4xx .cjs
+dyn.ah62d4rv4ge80y65tr3vu .jsonc
+dyn.ah62d4rv4ge80y65tr30a .jsonl
+dyn.ah62d4rv4ge80g55sq2 .conf
+dyn.ah62d4rv4ge80w5xm .ini
+dyn.ah62d4rv4ge81k55rru .toml
+dyn.ah62d4rv4ge81a6xtsbw1e7dmqz3u .properties
+dyn.ah62d4rv4ge80255drq .lock
+dyn.ah62d4rv4ge80s6xbsbyhc5a .graphql
+dyn.ah62d4rv4ge81k3p2 .tex
+dyn.ah62d4rv4ge81a63v .ps1
+dyn.ah62d4rv4ge80e2py .bat
+dyn.ah62d4rv4ge80g62 .cs
+dyn.ah62d4rv4ge80s6xbqv0gn .gradle
+dyn.ah62d4rv4ge80s6xtr75hw .groovy
+dyn.ah62d4rv4ge80y5a .jl
+dyn.ah62d4rv4ge80u62 .hs
+dyn.ah62d4rv4ge81g55q .sol
+dyn.ah62d4rv4ge81a6xtsv1u .proto
+dyn.ah62d4rv4ge80k4pgq2 .diff
+dyn.ah62d4rv4ge81g6pq .sql
+dyn.ah62d4rv4ge81w5pq .yml
+dyn.ah62d4rv4ge8043d2 .mdx
+dyn.ah62d4rv4ge80n8ddqf0gw3dwqf5u .excalidraw

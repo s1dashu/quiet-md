@@ -2,7 +2,7 @@
 //! imports from other apps (思源), item by item.
 
 pub mod docxml { pub use crate::docxml::{parse, raw_summary, serialize, to_inline}; }
-pub mod markdown { pub use crate::markdown::{EXPORT_ASSETS, export, Loss, clipboard, export_to, front_matter, front_matter_times, losses, parse_file, wiki_images, wiki_parts}; }
+pub mod markdown { pub use crate::markdown::{EXPORT_ASSETS, export, Loss, clipboard, clipboard_in, resolve_present, export_to, front_matter, front_matter_times, losses, parse_file, wiki_images, wiki_parts}; }
 pub mod paste { pub use crate::paste::{Off, markdown_to_blocks, md_inline}; }
 pub mod siyuan {
     pub use crate::siyuan::{DataTables, Labels, Ref, Report, import, markdown_text, markdown_times, open, recognizes};

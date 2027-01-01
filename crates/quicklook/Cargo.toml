@@ -1,0 +1,18 @@
+# The Finder's space bar on a note, a board or code (macOS Quick Look): the file as a page of HTML. A static library the
+# preview extension in packaging/macos/quicklook links; no GPUI, so it stays small and starts quickly.
+[package]
+name = "quiet_quicklook"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+fdl_core = { path = "../core", default-features = false }
+
+[lints]
+workspace = true

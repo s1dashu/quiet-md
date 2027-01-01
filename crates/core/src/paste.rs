@@ -9,6 +9,57 @@ use crate::model::*;
 use html5ever::tendril::TendrilSink;
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
+/// A text-only HTML row in Markdown (#1076). Keep the raw block for editing.
+/// Accept only a single container of labels, never executable or external content.
+#[derive(Default)]
+pub struct HtmlLabel {
+    pub text: String,
+    pub background: Option<u32>,
+    pub color: Option<u32>,
+    pub padding: f32,
+    pub right: bool,
+    pub bold: bool,
+}
+
+pub fn html_label_row(src: &str) -> Option<(HtmlLabel, Vec<HtmlLabel>)> {
+    if src.len() > 8192 || !src.trim_start().starts_with("<div") { return None }
+    fn label(n: &Handle) -> HtmlLabel {
+        let mut l = HtmlLabel::default();
+        for (key, v) in style(n) {
+            let color = || parse_color(&v).map(|(r, g, b, a)| u32::from_be_bytes([r, g, b, (255. * a) as u8]));
+            match key.as_str() {
+                "background" | "background-color" => l.background = color(),
+                "color" => l.color = color(),
+                "float" => l.right = v == "right",
+                "padding" => l.padding = v.strip_suffix("px").and_then(|s| s.parse::<u16>().ok()).unwrap_or(0).min(48) as f32,
+                _ => {}
+            }
+        }
+        l
+    }
+    let dom = html5ever::parse_document(RcDom::default(), Default::default()).one(src);
+    let body = find(&dom.document, "body")?;
+    let blank = |n: &Handle| matches!(&n.data, NodeData::Text { contents } if contents.borrow().trim().is_empty());
+    let nodes = body.children.borrow();
+    let mut rows = nodes.iter().filter(|n| !blank(n));
+    let row = rows.next()?;
+    if rows.next().is_some() || tag(row)? != "div" { return None }
+    let mut labels = vec![];
+    for n in row.children.borrow().iter().filter(|n| !blank(n)) {
+        if !matches!(tag(n)?.as_str(), "dt" | "span") { return None }
+        let mut l = label(n);
+        for c in n.children.borrow().iter() {
+            if matches!(&c.data, NodeData::Text { .. }) { continue }
+            if !matches!(tag(c)?.as_str(), "b" | "strong") || !c.children.borrow().iter().all(|t| matches!(&t.data, NodeData::Text { .. })) { return None }
+            l.bold = true;
+        }
+        raw_text(n, &mut l.text);
+        if l.text.trim().is_empty() { return None }
+        labels.push(l);
+    }
+    (labels.len() >= 2).then(|| (label(row), labels))
+}
+
 pub fn html_to_blocks(html: &str) -> Vec<Block> {
     let Ok(dom) = html5ever::parse_document(RcDom::default(), Default::default()).from_utf8().read_from(&mut html.as_bytes()) else {
         return vec![];
@@ -426,6 +477,7 @@ fn inline_ctx(n: &Handle, t: &str, st: &[(String, String)], ctx: &Ctx) -> Ctx {
 fn parse_color(v: &str) -> Option<(u8, u8, u8, f32)> {
     let v = v.trim().trim_end_matches("!important").trim();
     if let Some(h) = v.strip_prefix('#') {
+        if !h.is_ascii() { return None }
         let x = |s: &str| u8::from_str_radix(s, 16).ok();
         return match h.len() {
             3 => {
@@ -1979,6 +2031,12 @@ fn divider(line: &str) -> bool {
     n == 3 || (first == '-' && n > 3)
 }
 
+/// Prefer a Mermaid fence to the syntax-highlighted HTML a browser copies with it.
+pub fn has_mermaid_fence(text: &str) -> bool {
+    text.lines().any(|line| fence(line).is_some_and(|(_, _, info)|
+        info.split_whitespace().next().is_some_and(|lang| lang.eq_ignore_ascii_case("mermaid"))))
+}
+
 fn fence(line: &str) -> Option<(char, usize, &str)> {
     let t = line.trim_start();
     let c = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
@@ -2688,6 +2746,17 @@ pub fn rich_paste(html: Option<Vec<Block>>, text: Option<&str>, has_image: bool)
     // HTML that lost the formulas its text keeps (a chat app's that drops them, Markdown with
     // `$…$` in it beside): the text, read as Markdown. HTML that kept them (KaTeX's TeX) wins.
     let lost_math = |b: &[Block]| text.is_some_and(|t| has_math(t) && tsv_table(t).is_none()) && !has_equation(b);
+    // Editors often supply the raw Markdown twice, adding syntax colours in HTML.
+    // Only fall back when the visible lines agree and the HTML has no semantic objects.
+    if !has_image && let (Some(b), Some(t)) = (&html, text)
+        && t.lines().any(|l| {
+            let rest = l.trim_start_matches('#');
+            (1..=6).contains(&(l.len() - rest.len())) && rest.starts_with(' ')
+        })
+        && b.iter().all(|p| p.kind == BlockKind::Text && p.children.is_empty() && p.comments.is_empty()
+            && p.text.runs.iter().all(|r| r.marks.inline.is_none() && r.marks.link.is_none()))
+        && b.iter().flat_map(|p| p.text.text.lines()).filter(|s| !s.is_empty()).eq(t.lines().filter(|s| !s.is_empty()))
+    { return None }
     match html {
         Some(mut b) if !b.is_empty() && !(has_image && pictures(&b)) && !lost_math(&b) => {
             // Some chat clients insert spacer paragraphs in the HTML alone (#916).
@@ -3329,7 +3398,7 @@ fn cjk_link_at(s: &str) -> Option<(&str, &str, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::html_to_blocks;
+    use super::{BlockKind, Off, html_label_row, html_to_blocks, markdown_to_blocks, parse_color, rich_paste};
 
     fn table_of(b: &[super::Block]) -> Option<&super::Table> {
         match b { [one] => match &one.kind { super::BlockKind::Table(t) => Some(t), _ => None }, _ => None }
@@ -3845,6 +3914,31 @@ mod tests {
         assert_eq!(x, "<title></title>\n<p>次数为：</p>\n<p align=\"center\"><latex>\\lfloor \\log_2n\\rfloor +1</latex></p>\n");
         let x = xml("<p><span class=\"katex\"><math><mrow><mi>A</mi><mo>=</mo><mi>P</mi><mo>×</mo><msup><mrow><mo>(</mo><mn>1</mn><mo>+</mo><mi>r</mi><mo>)</mo></mrow><mi>n</mi></msup><mo>,</mo><mfrac><mi>a</mi><msqrt><mi>b</mi></msqrt></mfrac><mo>≤</mo><mi>α</mi></mrow></math></span></p>");
         assert_eq!(x, "<title></title>\n<p><latex>A=P\\times {(1+r)}^n,\\frac{a}{\\sqrt{b}}\\le \\alpha</latex></p>\n");
+    }
+
+    #[test]
+    fn raw_html_labels_are_static_and_keep_their_source() {
+        let src = "<div style='background:#113362;padding:12px'>\n<dt>Readme</dt>\n<dt>&gt;_Web Terminal</dt>\n<dt style='float:right'><b>参考答案</b></dt>";
+        let (row, labels) = html_label_row(src).unwrap();
+        assert_eq!(row.background, Some(0x113362ff));
+        assert_eq!(labels[1].text, ">_Web Terminal");
+        assert!(labels[2].right && labels[2].bold);
+        let doc = crate::markdown::parse_file(src, "test", None);
+        assert_eq!(doc.blocks[0].text.text, src);
+        assert_eq!(crate::markdown::write_file(&doc, "", None).trim_end(), src);
+        assert!(html_label_row("<div><dt>A</dt><dt><script>bad()</script></dt></div>").is_none());
+        assert!(parse_color("#中文").is_none());
+    }
+
+    #[test]
+    fn editor_html_repeating_markdown_uses_the_source() {
+        let t = "# 测试\n## 测试1\n\n- 1\n- 2\n\n1. 测试\n2. 测试\n\n> 测试";
+        let b = html_to_blocks("<p><span style='color:red'># 测试</span></p><p>## 测试1</p><p>- 1</p><p>- 2</p><p>1. 测试</p><p>2. 测试</p><p>&gt; 测试</p>");
+        assert!(rich_paste(Some(b), Some(t), false).is_none());
+        let md = markdown_to_blocks(t, Off::default());
+        assert!(matches!(md[0].kind, BlockKind::Heading { level: 1, .. }));
+        assert!(md.iter().any(|b| matches!(b.kind, BlockKind::Ordered { .. })));
+        assert!(rich_paste(Some(html_to_blocks("<p><a href='https://example.org'># 测试</a></p>")), Some("# 测试"), false).is_some());
     }
 
     #[test]

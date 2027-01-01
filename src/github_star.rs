@@ -1,7 +1,6 @@
 //! The Star button, on the last line of the update card (changelog.rs) and in 设置 › 关于: a click stars Quiet on GitHub
 //! through the `gh` signed in on this computer, without a browser; without one it opens the
-//! repository's page. The card offers it with the cards of `OFFERS` versions at most, and never again once
-//! starred or opened. gh is asked only when a card offers it or 关于 opens, not at every launch.
+//! repository's page. One update card offers it, once and for all, clicked or not (the user, 2027-01-01); 关于 always has it. gh is asked only when a card offers it or 关于 opens, not at every launch.
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use gpui::prelude::*;
@@ -12,7 +11,6 @@ use crate::l10n::tr;
 
 /// The source repository (关于 › 项目主页).
 pub(crate) const REPO: &str = "https://github.com/s1dashu/quiet-md";
-const OFFERS: u32 = 3;
 /// The sidebar's width from which the line and the longer button fit side by side: 43 of paddings, about 125 and 83, and a gap.
 const ROOMY: f32 = 260.;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
@@ -33,7 +31,7 @@ static CARD: AtomicBool = AtomicBool::new(false);
 
 /// This version's card shows: offer the button with it, and count it (the caller saves `p`).
 pub fn offer(p: &mut crate::prefs::Preferences) {
-    if p.star_done || p.star_offers >= OFFERS { return }
+    if p.star_done || p.star_offers > 0 { return }
     p.star_offers += 1;
     CARD.store(true, Ordering::Relaxed);
 }

@@ -1,6 +1,5 @@
-//! The sidebar sliding open and shut (#583): with 外观 › 动画 on 丰富 only, and never when the system asks for
-//! less motion; 克制, the default, shows and hides it at once. The page takes its new width in the first frame
-//! and then glides to its place with the sidebar's edge, so a long document is laid out once, not every frame.
+//! The sidebar slides in both motion modes unless the system requests reduced motion.
+//! Lay out the page at its final width once, then move it with the sidebar edge.
 
 use std::time::Duration;
 use web_time::Instant;
@@ -12,6 +11,12 @@ const SLIDE: Duration = Duration::from_millis(180);
 pub struct Slide { pub(crate) open: bool, pub(crate) from: f32, pub(crate) since: Instant }
 
 impl Slide {
+    pub(crate) fn start(open: bool, previous: Option<Self>, now: Instant, reduced: bool) -> Option<Self> {
+        if reduced { return None }
+        let from = previous.and_then(|s| s.out(now - s.since)).unwrap_or(if open { 0. } else { 1. });
+        Some(Self { open, from, since: now })
+    }
+
     /// How much of the sidebar shows (0 to 1) `t` after it began; None once it is there.
     pub(crate) fn out(&self, t: Duration) -> Option<f32> {
         if t >= SLIDE { return None }
@@ -25,33 +30,23 @@ impl Slide {
 /// page has the whole window already and starts `w` to the right; opening, it starts where it was without it.
 pub fn shift(open: bool, out: f32, w: f32) -> f32 { (w * (out - if open { 1. } else { 0. })).round() }
 
-/// The system's 减弱动态效果 (macOS 辅助功能, Windows' 动画效果 turned off, a browser's prefers-reduced-motion).
-/// Linux desktops have no one place for it: false there.
-pub fn reduce_motion() -> bool {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        use objc::runtime::{BOOL, Class, NO, Object};
-        use objc::{msg_send, sel, sel_impl};
-        let Some(c) = Class::get("NSWorkspace") else { return false };
-        let ws: *mut Object = msg_send![c, sharedWorkspace];
-        let on: BOOL = msg_send![ws, accessibilityDisplayShouldReduceMotion];
-        on != NO
-    }
-    #[cfg(target_os = "windows")]
-    unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
-        let mut on = windows::core::BOOL(1);
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() && !on.as_bool()
-    }
-    #[cfg(target_family = "wasm")]
-    { web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten()).is_some_and(|m| m.matches()) }
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_family = "wasm")))]
-    crate::platform::system().reduce_motion
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_motion_slides_and_reverses_without_a_jump() {
+        let now = Instant::now();
+        let opening = Slide::start(true, None, now, false).unwrap();
+        let elapsed = Duration::from_millis(60);
+        let visible = opening.out(elapsed).unwrap();
+        let closing = Slide::start(false, Some(opening), now + elapsed, false).unwrap();
+        assert_eq!(closing.out(Duration::ZERO), Some(visible));
+        assert_eq!(280. + shift(true, visible, 280.), shift(false, closing.from, 280.));
+        for open in [true, false] {
+            assert!(Slide::start(open, Some(opening), now + elapsed, true).is_none());
+        }
+    }
 
     #[test]
     fn slides_from_where_it_is_to_where_it_goes() {

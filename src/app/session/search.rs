@@ -25,7 +25,9 @@ impl Workspace {
                 self.close_search(window, cx);
                 let opened = self.open_in(id, *how, window, cx);
                 let target = self.note_or(id);
-                if opened || self.opening.as_ref() == Some(&target) || self.downloading.as_ref() == Some(&target) {
+                // A split returns false from open_in even when its new pane took focus.
+                let in_split = *how == crate::shell::OpenIn::Side && self.target_now().as_ref() == Some(&target);
+                if opened || in_split || self.opening.as_ref() == Some(&target) || self.downloading.as_ref() == Some(&target) {
                     self.reveal_sidebar_row(self.row_of(&target), window, cx);
                 }
                 if let Some(ed) = &self.editor && let Some((term, line, nth)) = anchor && self.current.as_deref() == Some(id.as_str()) {

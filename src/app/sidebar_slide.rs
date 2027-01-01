@@ -8,15 +8,13 @@ use crate::sidebar::{LIST_TOP, SB_X, TOUCH_BUTTON_X, toggle_glyph};
 use crate::{shell::View, sidebar::SNAP_FOOT};
 use gpui::{prelude::FluentBuilder, *};
 use web_time::Instant;
-use crate::sidebar_slide::{Slide, reduce_motion};
+use crate::sidebar_slide::Slide;
 
 impl Workspace {
     /// The sidebar is about to be shown or hidden by hand (`set_sidebar`).
     pub(crate) fn begin_slide(&mut self, open: bool) {
         if open == self.sidebar_open { return }
-        let now = Instant::now();
-        let from = self.slide.and_then(|s| s.out(now - s.since)).unwrap_or(if open { 0. } else { 1. });
-        self.slide = (crate::prefs::motion_high() && !cfg!(mobile) && !reduce_motion()).then_some(Slide { open, from, since: now });
+        self.slide = Slide::start(open, self.slide, Instant::now(), cfg!(mobile) || crate::reduce_motion::on());
     }
 
     /// Each frame: how much of the sidebar shows while it slides; None at rest, in a phone-sized window (its drawer
@@ -31,9 +29,10 @@ impl Workspace {
     /// The sidebar shown or hidden by hand: new main windows open as it was left (#510). A window
     /// too narrow for it, 专注模式 and a rename revealing a row change it for the moment only.
     pub(crate) fn set_sidebar(&mut self, open: bool, cx: &mut Context<Self>) {
+        // Saving preferences syncs the file. Start the slide clock after that wait.
+        if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
         self.begin_slide(open);
         self.sidebar_open = open;
-        if crate::prefs::prefs().sidebar_closed == open { self.set_pref(|p| p.sidebar_closed = !open, cx) } else { cx.notify() }
     }
 
     /// Sidebar width for the current window: the dragged width, kept between

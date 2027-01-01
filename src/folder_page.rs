@@ -507,6 +507,7 @@ pub(crate) fn in_sort_sub(p: Point<Pixels>) -> bool { SORT_SUB.with(|s| s.get())
 type UsedPictures = HashMap<Vec<std::path::PathBuf>, std::sync::Arc<std::collections::HashSet<std::path::PathBuf>>>;
 
 pub struct FolderPage {
+    view_stamp: Option<(web_time::SystemTime, u64)>,
     picture_refs: Rc<RefCell<UsedPictures>>,
     pub grid: bool,
     /// The list's time columns turned off (#536: a list of titles alone).
@@ -568,6 +569,7 @@ pub(crate) struct Level { pub(crate) key: (u64, u64), pub(crate) parent: Option<
 impl Default for FolderPage {
     fn default() -> Self {
         FolderPage {
+            view_stamp: None,
             grid: true,
             hidden_cols: vec![],
             picture_refs: Default::default(),
@@ -628,8 +630,17 @@ impl FolderPage {
         self.masonry.scroll.set_offset(point(px(0.), px(0.)));
     }
 
+    /// A tab keeps its view while parked. Avoid decoding the entire session again
+    /// on each switch, but notice settings saved by another window.
+    pub(crate) fn refresh_view(&mut self, stamp: Option<(web_time::SystemTime, u64)>, read: impl FnOnce() -> crate::store::Settings) {
+        if stamp.is_some() && stamp == self.view_stamp { release_visits(None); return }
+        self.load_view(read());
+        self.view_stamp = stamp;
+    }
+
     /// The view and sort order as remembered (`settings.json`).
     pub(crate) fn load_view(&mut self, s: crate::store::Settings) {
+        self.view_stamp = None;
         self.grid = grid_of(&s);
         self.hidden_cols = COLS.into_iter().filter(|c| s.page_hidden_cols.iter().any(|k| k == c.key())).collect();
         self.folders_first = s.page_folders_first.unwrap_or(true);
@@ -1261,6 +1272,18 @@ mod sort_tests {
         // A cycle in the parent chain ends at the cap and falls back, rather than hanging.
         let cyc = vec![child("x", "X", Some("y"), true, 0, 0, 0), child("y", "Y", Some("x"), true, 0, 0, 0)];
         assert_eq!(fp.effective_order(Some("x"), &cyc).field, PageSort::Title);
+    }
+
+    #[test]
+    fn parked_tab_reuses_only_unchanged_view_settings() {
+        let mut page = FolderPage::default();
+        let stamp = Some((web_time::UNIX_EPOCH, 20));
+        page.refresh_view(stamp, Default::default);
+        page.refresh_view(stamp, || panic!("unchanged settings reread"));
+        page.refresh_view(Some((web_time::UNIX_EPOCH, 21)), || crate::store::Settings { page_list: true, ..Default::default() });
+        assert!(!page.grid);
+        page.refresh_view(None, Default::default);
+        assert!(page.grid);
     }
 
     #[test]

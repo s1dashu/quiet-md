@@ -6798,6 +6798,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "quiet_quicklook"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "fdl_core",
+]
+
+[[package]]
 name = "quiet_web_parts"
 version = "0.2.9"
 dependencies = [

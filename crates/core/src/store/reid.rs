@@ -57,4 +57,26 @@ mod tests {
         s.save(&new, &again).unwrap();
         let _ = crate::vfs::remove_dir_all(&root);
     }
+
+    /// A page another copy of the app deleted, or whose entry was never written, is no longer in
+    /// the index `rekey` reads again before it writes: passed over (it panicked), and said to have changed.
+    #[test]
+    fn an_entry_gone_from_the_disk_is_passed_over() {
+        let root = crate::vfs::TestDir::new("fdl-reid-gone");
+        crate::vfs::create_dir_all(&root).unwrap();
+        let mut s = Store::open_top_folder(&root).unwrap();
+        let page = |s: &mut Store, t: &str| s.create_from_in(&Document { title: crate::model::RichText::plain(t), ..Default::default() }, None).unwrap();
+        let (gone, kept) = (page(&mut s, "甲"), page(&mut s, "乙"));
+        let mut other = Store::open_top_folder(&root).unwrap();
+        other.delete(&gone, None).unwrap();
+        assert!(s.has(&gone), "not read again yet");
+        assert!(s.rekey(&[gone.clone(), kept.clone()].into_iter().collect()).unwrap());
+        assert!(!s.has(&gone) && !s.has(&kept));
+        let titles: Vec<String> = s.list().iter().map(|e| e.title.clone()).collect();
+        assert_eq!(titles, ["乙"], "the other took its new id, the deleted one stays deleted");
+        let id = s.list()[0].id.clone();
+        other.delete(&id, None).unwrap();
+        assert!(s.rekey(&[id.clone()].into_iter().collect()).unwrap(), "gone from memory: listed again");
+        assert!(!s.rekey(&[id].into_iter().collect()).unwrap(), "and only once");
+    }
 }

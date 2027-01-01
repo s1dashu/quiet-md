@@ -320,6 +320,15 @@ fn closing_quote(s: &str) -> Option<usize> {
 
 /// The value after a key's `:` (`rest`, its line break included) and its further lines; None: Raw.
 fn value_of(rest: &str, more: &[&str]) -> Option<Value> {
+    // A YAML comment keeps the scalar null for other readers until a value is entered.
+    if more.is_empty() {
+        match rest.trim() {
+            "# quiet:number" => return Some(Value::Number(String::new())),
+            "# quiet:date" => return Some(Value::Date(String::new())),
+            "# quiet:datetime" => return Some(Value::DateTime(String::new())),
+            _ => {}
+        }
+    }
     let first = uncomment(rest.trim());
     if !more.is_empty() {
         if !first.is_empty() { return None }
@@ -440,7 +449,10 @@ fn entry(keyed: &str, value: &Value, nl: &str) -> String {
         // `[]`: an empty `key:` reads back as an empty text
         Value::List(v) if v.is_empty() => format!("{keyed}: []{nl}"),
         Value::List(v) => format!("{keyed}:{nl}{}", v.iter().map(|i| format!("  - {}{nl}", item_text(i))).collect::<String>()),
-        Value::Text(s) | Value::Number(s) | Value::Date(s) | Value::DateTime(s) if s.is_empty() => format!("{keyed}:{nl}"),
+        Value::Date(s) if s.is_empty() => format!("{keyed}: # quiet:date{nl}"),
+        Value::DateTime(s) if s.is_empty() => format!("{keyed}: # quiet:datetime{nl}"),
+        Value::Number(s) if s.is_empty() => format!("{keyed}: # quiet:number{nl}"),
+        Value::Text(s) if s.is_empty() => format!("{keyed}:{nl}"),
         Value::Number(s) if is_number(s) => format!("{keyed}: {s}{nl}"),
         Value::Date(s) if is_date(s) => format!("{keyed}: {s}{nl}"),
         Value::DateTime(s) if is_datetime(s) => format!("{keyed}: {s}{nl}"),
@@ -477,6 +489,31 @@ fn quoted(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_numbers_keep_their_kind_when_renamed_and_cleared() {
+        let empty = Value::Text(String::new()).convert(Kind::Number);
+        let yaml = rename(&set("", "金额", &empty), "金额", "费用");
+        assert_eq!(get(&yaml, "费用").unwrap().value, empty);
+        let filled = set(&yaml, "费用", &Value::typed(Kind::Number, "-1.25"));
+        assert_eq!(filled, "费用: -1.25\n");
+        assert_eq!(set(&filled, "费用", &Value::typed(Kind::Number, "")), yaml);
+        assert_eq!(get("费用: # ordinary comment\n", "费用").unwrap().value, Value::Text(String::new()));
+    }
+
+    #[test]
+    fn empty_dates_keep_their_kind_until_filled_or_converted_back() {
+        for (kind, day) in [(Kind::Date, "2026-12-31"), (Kind::DateTime, "2026-12-31T12:00")] {
+            let src = "日期:\r\nother: 1\r\n";
+            let empty = get(src, "日期").unwrap().value.convert(kind);
+            let yaml = set(src, "日期", &empty);
+            assert_eq!(get(&yaml, "日期").unwrap().value, empty);
+            assert_eq!(set(&yaml, "日期", &empty.convert(Kind::Text)), src);
+            let filled = set(&yaml, "日期", &Value::typed(kind, day));
+            assert_eq!(filled, format!("日期: {day}\r\nother: 1\r\n"));
+            assert_eq!(set(&filled, "日期", &empty), yaml);
+        }
+    }
 
     const SRC: &str = "title: 三体\n# 评论\nrating: 5\ndone: false\ndate: 2026-12-05\nstart: 2026-12-05T14:30\ntags:\n  - 小说\n  - \"科幻\"\naliases: [a, 'b c']\nnested:\n  x: 1\nbody: |\n  text\nlink: \"[[某篇]]\"\nempty:\n";
 

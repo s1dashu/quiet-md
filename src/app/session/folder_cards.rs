@@ -88,7 +88,7 @@ impl Workspace {
     pub(crate) fn render_masonry(&self, folder: &str, entries: &Rc<Vec<Entry>>, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let env = self.cards_env(cx);
         let gallery = self.is_gallery(folder);
-        let main_w = f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. };
+        let main_w = self.pane_w(window);
         self.folder_page.update(cx, |p, cx| p.masonry_page(folder, gallery, entries, main_w, &env, window, cx))
     }
 
