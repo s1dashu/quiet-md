@@ -52,7 +52,7 @@ impl Workspace {
             Confirm::RotateKey => crate::cloud::Cloud::rotate_key(cx),
             Confirm::Import { what, target } => self.import_dropped(what, target, window, cx),
             Confirm::Convert { id, markdown, .. } => self.convert_doc(&id, markdown, window, cx),
-            Confirm::AddFolder(ask) => self.add_asked_folder(ask, window, cx),
+            Confirm::AddFolder { ask, adopt, .. } => self.add_asked_folder(ask, adopt, window, cx),
             Confirm::NewFolder(f) => { let name = f.read(cx).text.clone(); self.make_top_folder(&name) }
             Confirm::LibraryFailed { .. } => self.pick_library(window, cx),
         }
@@ -311,13 +311,22 @@ impl Workspace {
                     false,
                 )
             }
-            Confirm::AddFolder(ask) => {
+            Confirm::AddFolder { ask, has_internal, .. } => {
                 let name = ask[0].0.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let why = crate::localized_format!("这个文件夹里有 {} 多个文件。", "This folder holds more than {} files. ", crate::loading::grouped(fdl_core::shown::SURVEY_LIMIT));
+                let body = if ask[0].1 == fdl_core::shown::Survey::Big {
+                    crate::localized_format!("这个文件夹里有 {} 多个文件。", "This folder holds more than {} files. ", crate::loading::grouped(fdl_core::shown::SURVEY_LIMIT))
+                        + crate::l10n::tr("Quiet 只列出笔记和支持的文件，会跳过依赖、构建产物和 .gitignore 忽略的内容；添加后会在里面建一个隐藏的 .quiet 文件夹。",
+                            "Quiet lists only your notes and supported files, skipping dependencies, build output and what .gitignore leaves out, and puts a hidden .quiet folder inside.")
+                } else if *has_internal {
+                    crate::l10n::tr("文件夹会留在原处，不复制也不改动原有文件。",
+                        "The folder stays where it is; nothing is copied or changed.").to_string()
+                } else {
+                    crate::l10n::tr("文件夹会留在原处，不复制也不改动原有文件。只在里面建一个隐藏的 .quiet 文件夹，用来放索引和历史版本。",
+                        "The folder stays where it is; nothing is copied or changed. Quiet only puts a hidden .quiet folder inside for its index and version history.").to_string()
+                };
                 (
-                    crate::localized_format!("添加「{}」？", "Add “{}”?", name),
-                    why + crate::l10n::tr("Quiet 只显示其中的 Markdown 文件和 Quiet 文档，不进入依赖、构建产物和 .gitignore 忽略的文件夹；添加后，文件夹里会多一个隐藏的 .quiet 文件夹。",
-                        "Quiet shows only its Markdown files and Quiet documents, and skips dependencies, build output and what .gitignore leaves out. Adding it puts a hidden .quiet folder inside."),
+                    crate::localized_format!("把「{}」添加到侧栏？", "Add “{}” to the sidebar?", name),
+                    body,
                     crate::l10n::tr("添加", "Add"),
                     false,
                 )

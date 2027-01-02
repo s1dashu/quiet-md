@@ -170,7 +170,7 @@ pub fn ask(a: Ask, cx: &mut App) -> bool { ANSWER.get().is_some_and(|f| f(a, cx)
 pub fn init(cx: &mut App) {
     let fake = std::env::var("QUIET_CLOUD_FAKE").ok();
     let status = fake.as_deref().map(fake_status).unwrap_or_default();
-    let off = cfg!(target_family = "wasm") && !crate::platform::web_client();
+    let off = cfg!(test) || cfg!(target_family = "wasm") && !crate::platform::web_client();
     cx.set_global(Cloud { status, fake: fake.is_some(), conflicts: HashMap::new(), conflicted: Default::default(), off, view: Default::default(), pairs: Default::default(), pop: None });
     if fake.is_none() && !off { backend::init(cx) }
 }

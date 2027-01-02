@@ -27,8 +27,10 @@ pub(crate) struct CreateNav {
     pub(crate) back: Option<FocusHandle>,
 }
 
-/// Where a breadcrumb goes: the default page (None), or a page or folder by id.
-pub(crate) type Crumb = (String, Option<String>);
+/// The full path and its folded menu offer the same actions.
+#[derive(Clone)]
+pub(crate) enum CrumbTarget { Page(Option<String>), AddParent(String) }
+pub(crate) type Crumb = (String, CrumbTarget);
 
 pub(crate) mod row_menu;
 

@@ -294,6 +294,18 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// Change how the same file is addressed, including tabs that will open it later.
+    pub(crate) fn replace_id(&mut self, old: &str, new: &str) {
+        let replace = |slot: &mut Option<String>| { if slot.as_deref() == Some(old) { *slot = Some(new.to_string()); } };
+        self.visits.replace_id(old, new);
+        for c in &mut self.closed { replace(&mut c.target); }
+        for s in self.panes.iter_mut().flat_map(|p| &mut p.tabs).filter_map(|t| t.state.as_mut()) {
+            replace(&mut s.current);
+            replace(&mut s.pending);
+            s.nav.replace_id(old, new);
+        }
+    }
+
     // Clicking the current page cancels a pending read without another visit.
     // Don't let a later, ordinary click finish that abandoned Back or Forward.
     pub(crate) fn cancel_other_read(&mut self, tab: &mut crate::nav_history::NavHistory, read: &mut Option<String>, id: &str) -> bool {
@@ -455,6 +467,10 @@ pub use crate::shell::OpenIn;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Landing { Front, Showing(u64), NewTab { front: bool }, Side, Window }
 
+pub(crate) fn sidebar_open(view: View, current: Option<&str>, reading: Option<&str>, local: impl Fn(&str) -> bool) -> OpenIn {
+    if view == View::Doc && current.into_iter().chain(reading).any(local) { OpenIn::Tab } else { OpenIn::Here }
+}
+
 /// Where `how` puts page `id`: the tabs drawn or not (a phone's width has one page), the tab in
 /// front keeping its page or not (pinned, or 总是在新标签页打开文档) and what it shows, the tab
 /// already showing `id` if any. `jump`: a plain click goes to that one too, so a page is not open twice.
@@ -576,6 +592,51 @@ pub(crate) fn drop_bar() -> Hsla { crate::design::color::muted_foreground() }
 #[cfg(test)]
 mod tests {
     use super::{Anchors, Axis, Landing, Layout, OpenIn, Pane, SETTINGS, SavedNode, SavedTab, TRASH, Tab, View, landing, non_settings, saved_target_of, target_of};
+
+    #[test]
+    fn sidebar_keeps_a_standalone_file_even_while_reading_it() {
+        for (front, reading) in [(Some("local"), None), (None, Some("local")), (Some("other"), Some("local"))] {
+            let how = super::sidebar_open(View::Doc, front, reading, |id| id == "local");
+            let click = |tabs, showing| landing(how, tabs, false, true, front, showing, "page");
+            assert_eq!(click(true, None), Landing::NewTab { front: true });
+            assert_eq!(click(true, Some(8)), Landing::Showing(8));
+            assert_eq!(click(false, None), Landing::Front);
+        }
+        assert_eq!(super::sidebar_open(View::Doc, Some("ordinary"), None, |_| false), OpenIn::Here);
+        assert_eq!(super::sidebar_open(View::Settings, Some("local"), None, |_| true), OpenIn::Here);
+    }
+
+    #[gpui::test]
+    fn adopting_a_file_keeps_parked_edits_pending_reads_and_history(cx: &mut gpui::TestAppContext) {
+        use crate::nav_history::Dir;
+        cx.update(|cx| {
+            let mut layout = Layout::default();
+            let mut s = super::TabState::new(Some("next".into()), cx);
+            s.current = Some("local".into());
+            s.view = View::Doc;
+            s.unsaved = true;
+            s.status = crate::shell::SaveStatus::Saving;
+            for id in ["prev", "local", "next"] { s.nav.visit(id); layout.visits.visit(id); }
+            s.nav.target(Dir::Back, |_| true);
+            s.nav.visit("local");
+            layout.visits.target(Dir::Back, |_| true);
+            layout.panes[0].tabs.push(Tab { id: 3, pinned: true, state: Some(Box::new(s)) });
+            layout.panes[0].tabs.push(Tab { id: 4, pinned: false, state: Some(Box::new(super::TabState::new(Some("local".into()), cx))) });
+            layout.closed.push(super::Closed { target: Some("local".into()), pane: 1, index: 0, pinned: false });
+            layout.replace_id("local", "listed");
+            let s = layout.panes[0].tabs[1].state.as_mut().unwrap();
+            assert!(s.view == View::Doc && s.unsaved && matches!(s.status, crate::shell::SaveStatus::Saving));
+            assert_eq!(s.current.as_deref(), Some("listed"));
+            assert_eq!(s.target().as_deref(), Some("next"));
+            assert_eq!(s.nav.at.as_deref(), Some("listed"));
+            assert_eq!(s.nav.target(Dir::Forward, |_| true).as_deref(), Some("next"));
+            assert_eq!(layout.visits.going, Some((Dir::Back, "listed".into())));
+            layout.visits.visit("listed");
+            assert_eq!(layout.visits.target(Dir::Back, |_| true).as_deref(), Some("prev"));
+            assert_eq!(layout.panes[0].tabs[2].state.as_ref().unwrap().target().as_deref(), Some("listed"));
+            assert_eq!(layout.closed[0].target.as_deref(), Some("listed"));
+        });
+    }
 
     #[gpui::test]
     fn parked_tab_restores_the_page_being_read_instead_of_its_predecessor(cx: &mut gpui::TestAppContext) {

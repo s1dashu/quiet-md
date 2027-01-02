@@ -25,7 +25,7 @@ impl Workspace {
     /// The press let go without moving: the click a 置顶 row always was.
     pub(crate) fn finish_pin_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.sidebar.update(cx, |s, _| s.drag.pins.click()) else { return };
-        self.open(&id, window, cx);
+        self.open_in(&id, self.sidebar_open_in(&id), window, cx);
     }
 
     /// Let go (or Esc): the pin takes its new place, written and remembered for ⌘Z, and the row

@@ -116,6 +116,10 @@ impl Workspace {
     /// Hand the open document its child pages (for 子页面列表 blocks).
     pub(crate) fn sync_sub_pages(&mut self, cx: &mut Context<Self>) {
         let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) else { return };
+        self.sync_editor_pages(id, ed, cx);
+    }
+
+    pub(crate) fn sync_editor_pages(&self, id: String, ed: Entity<crate::editor::view::Editor>, cx: &mut Context<Self>) {
         let pages = Tree::new(&self.entries)
             .children(self.entries.iter().find(|e| e.id == id).and_then(|e| e.meta.parent.as_deref()))
             .iter()
@@ -123,7 +127,7 @@ impl Workspace {
             .map(|e| SubPage { id: e.id.clone(), title: e.title.clone(), icon: e.icon.clone() })
             .collect();
         ed.update(cx, |e, cx| e.set_sub_pages(pages, cx));
-        self.sync_links(cx);
+        self.sync_editor_links(id, ed, cx);
     }
 
     /// A new page under `parent`, opened: in a folder (the folder's "+" →

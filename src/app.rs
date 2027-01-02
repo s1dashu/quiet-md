@@ -413,8 +413,9 @@ pub enum Confirm {
     Convert { id: String, markdown: bool, losses: Vec<crate::markdown::Loss> },
     /// Dropped on the sidebar from outside: import it into the library there?
     Import { what: DropImport, target: crate::sidebar_drop::SidebarDropAt },
-    /// 添加文件夹… on a very big folder: add it? The first one is asked about.
-    AddFolder(Vec<(std::path::PathBuf, fdl_core::shown::Survey)>),
+    /// 添加文件夹… on a very big folder, or clicking a standalone file's parent breadcrumb: add it?
+    /// The first one is asked about; `adopt` transitions the open standalone file once listed.
+    AddFolder { ask: Vec<(std::path::PathBuf, fdl_core::shown::Survey)>, adopt: Option<String>, has_internal: bool },
     /// 设置 › 版本历史's 保存本机历史版本 turned off (#611): what that means, then off.
     HistoryOff,
     /// A link to a file that would run a program (`local_files::runs_program`): 运行 / 在访达中显示 / 取消.
@@ -582,6 +583,7 @@ pub struct Workspace {
     pub status: SaveStatus,
     pub row_menu: Option<RowMenu>,
     picking_folders: bool,
+    parent_survey: Option<Task<()>>,
     /// The document and its folder's count of conflict records the editor's bars were read for.
     pub conflicts_for: Option<(String, usize)>,
     pub rename: Option<Rename>,
@@ -916,6 +918,7 @@ impl Workspace {
             status: SaveStatus::Idle,
             row_menu: None,
             picking_folders: false,
+            parent_survey: None,
             conflicts_for: None,
             rename: None,
             file_history: Default::default(),
@@ -1237,13 +1240,16 @@ impl Workspace {
     }
 
     /// A page opened from its first part (`MarkdownRest`): the rest goes in once it is parsed.
-    fn take_rest_later(&mut self, id: &str, editor: &Entity<Editor>, rest: crate::store::MarkdownRest, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_rest_later(&mut self, editor: &Entity<Editor>, rest: crate::store::MarkdownRest, window: &mut Window, cx: &mut Context<Self>) {
         let first = editor.read(cx).core.doc.blocks.clone();
         editor.update(cx, |e, _| e.rest = Some((rest, first)));
-        let (id, ed) = (id.to_string(), editor.downgrade());
+        let ed = editor.downgrade();
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(15)).await;
-            let Ok(done) = this.update(cx, |w, cx| match ed.upgrade() { Some(ed) => w.take_rest(&id, &ed, false, cx), None => true }) else { return };
+            let Ok(done) = this.update(cx, |w, cx| match ed.upgrade() {
+                Some(ed) => { let id = ed.read(cx).doc_id.clone(); w.take_rest(&id, &ed, false, cx) }
+                None => true,
+            }) else { return };
             if done { return }
         }).detach();
     }
@@ -1407,7 +1413,7 @@ impl Workspace {
             let core = peer.read(cx).core.clone();
             editor.update(cx, |e, cx| e.receive_document(&core, cx));
         }
-        if let Some(rest) = rest { self.take_rest_later(id, &editor, rest, window, cx); }
+        if let Some(rest) = rest { self.take_rest_later(&editor, rest, window, cx); }
         // 阅读位置: back to where this document was left, on its first frame.
         let caret = self.saved_caret(id);
         editor.update(cx, |e, _| { e.restore_top = top; if let Some(c) = caret { e.put_caret(c) } });
@@ -2476,6 +2482,10 @@ impl Workspace {
     /// linking to it (双向链接).
     pub(crate) fn sync_links(&mut self, cx: &mut Context<Self>) {
         let (Some(id), Some(ed)) = (self.current.clone(), self.editor.clone()) else { return };
+        self.sync_editor_links(id, ed, cx);
+    }
+
+    fn sync_editor_links(&self, id: String, ed: Entity<Editor>, cx: &mut Context<Self>) {
         // A file in two nested top-level folders is offered once, as the open document's top-level folder has it.
         let twins = self.store.twins(&self.entries, &self.store.top_of(&id).unwrap_or_default());
         let docs = self
@@ -2582,31 +2592,31 @@ impl Workspace {
         let mut crumbs: Vec<AnyElement> = vec![];
         let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", 12., crate::ui::crumb_ink())).into_any_element();
         // Every path starts at the library, as a folder page's does; a file opened on its
-        // own starts at the folder holding it on disk, which has no page here.
-        let local = self.current.as_ref().and_then(|id| self.entries.iter().find(|e| &e.id == id)).is_some_and(|e| e.meta.local());
-        let start = if local { self.current.as_deref().and_then(|id| self.store.local_path(id)).and_then(|p| p.parent().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned())).unwrap_or_default() } else {
-            let root = self.current.as_ref().and_then(|id| self.entries.iter().find(|e| &e.id == id)).map(|e| e.top.clone()).unwrap_or_default();
-            self.folder_name(&root)
-        };
-        let top_key = self.current.as_ref().and_then(|id| self.entries.iter().find(|e| &e.id == id)).map(|e| e.top.clone()).unwrap_or_default();
-        let top_target = if local { None } else { self.top_crumb(&top_key) };
-        // A path starts at its top-level folder.
-        if self.current.is_some() {
-            let target = top_target.clone();
+        // own starts at the folder holding it on disk, which can be added to the sidebar.
+        use crate::folders::CrumbTarget;
+        let first = self.current.as_ref().and_then(|id| self.entries.iter().find(|e| &e.id == id)).and_then(|e| {
+            if !e.meta.local() { return Some((self.folder_name(&e.top), CrumbTarget::Page(self.top_crumb(&e.top)))) }
+            let file = self.store.local_path(&e.id)?;
+            let name = file.parent()?.file_name()?.to_string_lossy().into_owned();
+            Some((name, CrumbTarget::AddParent(e.id.clone())))
+        });
+        if let Some((name, target)) = &first {
+            let local = matches!(target, CrumbTarget::AddParent(_));
+            let disabled = local && cfg!(target_family = "wasm");
+            let target = target.clone();
             crumbs.push(crate::design::focus::focusable(div().id("crumb-library").no_drag().flex_none().px(px(4.)).rounded(px(4.))
                 .whitespace_nowrap().text_color(crate::ui::crumb_ink())
-                .when(!local, |d| d.cursor_control().hover(|s| s.text_color(crate::ui::crumb_page())).on_click(cx.listener(move |w, _, window, cx| match &target {
-                    Some(t) => w.open(t, window, cx),
-                    None => w.show_view(View::Default, cx),
-                })))
-                .child(ui_text(start.to_string()).optical()), 4.).disabled(local)
+                .when(!disabled, |d| d.cursor_control().hover(|s| s.text_color(crate::ui::crumb_page()))
+                    .on_click(cx.listener(move |w, _, window, cx| w.follow_crumb(&target, window, cx))))
+                .when(local && !disabled, |d| d.tip(crate::l10n::tr("添加到侧栏", "Add to Sidebar"), None))
+                .child(ui_text(name.clone()).optical()), 4.).disabled(disabled)
                 .into_any_element());
             crumbs.push(sep());
         }
         for (i, (id, name, em)) in chain.iter().enumerate() {
             if chain.len() > 2 && i > 0 && i < chain.len() - 1 {
                 if i == 1 {
-                    let hidden: Vec<crate::folders::Crumb> = chain[1..chain.len() - 1].iter().map(|c| (c.1.clone(), Some(c.0.clone()))).collect();
+                    let hidden: Vec<crate::folders::Crumb> = chain[1..chain.len() - 1].iter().map(|c| (c.1.clone(), CrumbTarget::Page(Some(c.0.clone())))).collect();
                     crumbs.push(self.crumb_more("crumb-more", hidden, cx).into_any_element());
                     crumbs.push(sep());
                 }
@@ -2670,8 +2680,8 @@ impl Workspace {
         let extra = if html.is_some() { 2. * (HEADER_ACTIONS_H + HEADER_ACTIONS_GAP) } else { 0. };
         let room = pane_w - left - crate::ui::header_right_inset() - 4. * HEADER_ACTIONS_H - 8. - 16. - extra;
         if room < 360. && !crumbs.is_empty() {
-            let path: Vec<crate::folders::Crumb> = [(start.clone(), top_target.clone())].into_iter()
-                .chain(chain.iter().map(|c| (c.1.clone(), Some(c.0.clone())))).collect();
+            let path: Vec<crate::folders::Crumb> = first.into_iter()
+                .chain(chain.iter().map(|c| (c.1.clone(), CrumbTarget::Page(Some(c.0.clone()))))).collect();
             crumbs = vec![self.crumb_more("crumb-more", path, cx).into_any_element(), sep()];
         }
         // A phone: no path, only the title, after the sidebar's button.

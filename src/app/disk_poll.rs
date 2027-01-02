@@ -10,7 +10,8 @@ use crate::disk_poll::{ChangedFolder, Changes, RUNNING, on_external_change};
 
 /// With each window; the look runs while one is open and stops with the last.
 pub fn start(cx: &mut App) {
-    if RUNNING.replace(true) { return }
+    // A real file watcher wakes the loop from outside GPUI's deterministic test scheduler.
+    if cx.is_test() || RUNNING.replace(true) { return }
     cx.spawn(async |cx: &mut AsyncApp| { run(cx).await; RUNNING.set(false); }).detach();
 }
 

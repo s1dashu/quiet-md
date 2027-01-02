@@ -8,7 +8,7 @@ use crate::l10n::{display_title, tr};
 use crate::ui::{TipExt, TitleBarExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::rc::Rc;
-use crate::folders::Crumb;
+use crate::folders::{Crumb, CrumbTarget};
 
 impl Workspace {
 
@@ -90,7 +90,7 @@ impl Workspace {
         let (from, to) = if fold { (0, path.len()) } else { (1, path.len().saturating_sub(1)) };
         let folds = if fold { !path.is_empty() } else { path.len() > 2 };
         let mut more = folds.then(|| {
-            let hidden: Vec<Crumb> = path[from..to].iter().map(|e| (display_title(&e.title), Some(e.id.clone()))).collect();
+            let hidden: Vec<Crumb> = path[from..to].iter().map(|e| (display_title(&e.title), CrumbTarget::Page(Some(e.id.clone())))).collect();
             self.crumb_more("folder-crumb-more", hidden, cx)
         });
         let link = |key: String, label: String, target: Option<String>| {
@@ -257,6 +257,14 @@ impl Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn follow_crumb(&mut self, target: &CrumbTarget, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            CrumbTarget::Page(Some(t)) => self.open(t, window, cx),
+            CrumbTarget::Page(None) => self.show_view(View::Default, cx),
+            CrumbTarget::AddParent(id) => self.ask_add_local_parent(id, window, cx),
+        }
+    }
+
     /// A breadcrumb's "…" for the crumbs it folds (shadcn's BreadcrumbEllipsis): a click opens them
     /// as a menu hung from it; hovering shows the path.
     pub(crate) fn crumb_more(&self, key: &'static str, hidden: Vec<Crumb>, cx: &mut Context<Self>) -> crate::design::focus::Focusable {
@@ -283,9 +291,10 @@ impl Workspace {
             .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.crumb_menu = None; cx.notify(); }))
             .keyboard(crate::app::docmenu::on_ws(cx, |w, cx| { w.crumb_menu = None; cx.notify(); }))
             .children(items.into_iter().enumerate().map(|(i, (label, target))| crate::design::MenuItem::new(("crumb-item", i)).label(label)
+                .disabled(cfg!(target_family = "wasm") && matches!(target, CrumbTarget::AddParent(_)))
                 .on_click(cx.listener(move |w, _, window, cx| {
                     w.crumb_menu = None;
-                    match &target { Some(t) => { w.open(t, window, cx); } None => w.show_view(View::Default, cx) }
+                    w.follow_crumb(&target, window, cx);
                     cx.notify();
                 }))));
         Some(deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(crate::design::menu::margin()).child(menu)).with_priority(crate::design::layer::DIALOG).into_any_element())

@@ -11,6 +11,73 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use crate::local_folders::pick;
 
+/// Follows the listing even if the originating window closes. The other views and
+/// 最近浏览 still need the new id.
+#[derive(Clone)]
+struct PendingAdopt { id: String, path: PathBuf, key: String, source: WindowId }
+
+impl PendingAdopt {
+    fn start(self, store: crate::shared_store::SharedStore, cx: &mut App) {
+        cx.spawn(async move |cx| {
+            while let Some(done) = store.when_listed() { let _ = done.await; }
+            cx.update(|cx| self.finish_pending_adopt(store, cx));
+        }).detach();
+    }
+
+    fn finish_pending_adopt(mut self, mut store: crate::shared_store::SharedStore, cx: &mut App) {
+        let windows = crate::app::workspaces(cx);
+        let Ok(views) = windows.iter().map(|h| h.entity(cx)).collect::<anyhow::Result<Vec<_>>>() else { return };
+        // Leave a competing read or a save dialog's pending action alone.
+        if store.file_task_busy() || views.iter().any(|v| {
+            let w = v.read(cx);
+            w.opening.as_ref() == Some(&self.id) || w.downloading.as_ref() == Some(&self.id)
+                || (w.current.as_ref() == Some(&self.id) && (w.after_save.is_some() || w.confirm.is_some()))
+        }) { return }
+        let mut saved = None;
+        for view in &views {
+            let w = view.read(cx);
+            if w.current.as_ref() != Some(&self.id) { continue }
+            let dirty = w.unsaved;
+            let retry = self.clone();
+            if !view.update(cx, |w, cx| w.save_before(cx, move |w, _, cx| retry.start(w.store.clone(), cx))) { return }
+            if dirty { saved = view.read(cx).entries.iter().find(|e| e.id == self.id).cloned(); }
+        }
+        let Some(path) = store.local_path(&self.id) else { return };
+        if path.parent() != self.path.parent() { return }
+        if path != self.path {
+            // Saving the title renamed the file while this folder's writer was walking it.
+            self.path = path;
+            if let Some(rows) = crate::app::loading::begin_added(&mut store, &self.key, cx) { crate::app::session::share_with_all(cx, rows); }
+            return self.start(store, cx)
+        }
+        let new = match store.adopt_local(&self.id, &self.key) {
+            Ok(Some(new)) => new,
+            Ok(None) => return, // not listed, e.g. .gitignore
+            Err(e) => {
+                crate::logging::write(&format!("could not release standalone file: {e:#}"));
+                if let Some(view) = views.iter().find(|v| v.read(cx).window.window_id() == self.source).or(views.first()) {
+                    view.update(cx, |w, cx| w.show_toast_kind(ToastKind::Error, &crate::l10n::diagnostic(&e.to_string()), cx));
+                }
+                return
+            }
+        };
+        // A save after the directory scan updated the old row. Keep its latest search text.
+        if let Some(s) = saved {
+            store.update_listed(&new, |e| {
+                e.body = s.body; e.links = s.links; e.tags = s.tags; e.aliases = s.aliases;
+                e.reminders = s.reminders; e.meta.modified = s.meta.modified;
+            });
+        }
+        // One main-thread turn: install the rows everywhere before looking up the new page.
+        let rows = store.listed_rows();
+        for view in &views { view.update(cx, |w, cx| { w.entries.set(rows.clone()); w.sort(cx); }); }
+        for view in views { view.update(cx, |w, cx| w.replace_tab_target(&self.id, &new, cx)); }
+        #[cfg(target_os = "macos")]
+        if cx.try_global::<crate::quick_note::LastDocument>().and_then(|d| d.0.as_ref()) == Some(&self.id) { crate::quick_note::used(&new, cx); }
+        crate::disk_watch::look_again();
+    }
+}
+
 /// The dialog for a library that couldn't be made at `at` (#660).
 pub(crate) fn library_failed(at: PathBuf, err: &anyhow::Error) -> crate::app::Confirm {
     let denied = err.chain().any(|e| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied));
@@ -96,46 +163,96 @@ impl Workspace {
         });
         cx.spawn_in(window, async move |this, cx| {
             let looked = task.await;
-            let _ = this.update_in(cx, |w, window, cx| {
+            let _ = this.update_in(cx, |w, _, cx| {
                 let (plain, ask): (Vec<_>, Vec<_>) = looked.into_iter().partition(|(_, s)| *s == Survey::Plain);
-                w.add_folders_now(&plain.into_iter().map(|(d, _)| d).collect::<Vec<_>>(), window, cx);
-                if !ask.is_empty() { w.confirm = Some(crate::app::Confirm::AddFolder(ask)); cx.notify(); }
+                w.add_folders_now(&plain.into_iter().map(|(d, _)| d).collect::<Vec<_>>(), cx);
+                if !ask.is_empty() { w.confirm = Some(crate::app::Confirm::AddFolder { ask, adopt: None, has_internal: false }); cx.notify(); }
             });
         }).detach();
     }
 
-    /// 添加 in `Confirm::AddFolder`: the first folder asked about is added, then the next is asked about.
-    pub(crate) fn add_asked_folder(&mut self, mut ask: Vec<(PathBuf, Survey)>, window: &mut Window, cx: &mut Context<Self>) {
-        if ask.is_empty() { return }
-        let (dir, _) = ask.remove(0);
-        self.add_folders_now(&[dir], window, cx);
-        if !ask.is_empty() { self.confirm = Some(crate::app::Confirm::AddFolder(ask)); }
+    /// A file opened on its own: even a small folder needs confirmation before creating .quiet.
+    pub(crate) fn ask_add_local_parent(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.as_deref() != Some(id) || self.view != View::Doc { return }
+        let Some(path) = self.store.local_path(id) else { return };
+        let Some(dir) = path.parent() else { return };
+        self.parent_survey = None;
+        let id = id.to_string();
+        match self.store.check_folder(dir) {
+            Err(AddError::Open(_)) => self.add_local_parent(id, dir.to_path_buf(), window, cx),
+            Err(e) => self.add_failed(e, cx),
+            Ok(dir) => {
+                let tab = self.tabs.front();
+                let task = cx.background_executor().spawn(async move {
+                    let has_internal = dir.join(fdl_core::library_paths::INTERNAL).exists();
+                    let s = if has_internal { Survey::Plain } else { fdl_core::shown::survey(&dir) };
+                    (dir, s, has_internal)
+                });
+                self.parent_survey = Some(cx.spawn_in(window, async move |this, cx| {
+                    let (dir, survey, has_internal) = task.await;
+                    let _ = this.update_in(cx, |w, _, cx| {
+                        if w.confirm.is_some() || w.tabs.front() != tab || w.view != View::Doc || w.current.as_ref() != Some(&id) { return }
+                        w.confirm = Some(crate::app::Confirm::AddFolder { ask: vec![(dir, survey)], adopt: Some(id), has_internal });
+                        cx.notify();
+                    });
+                }));
+            }
+        }
     }
 
-    fn add_folders_now(&mut self, dirs: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+    /// The code editor has its own dirty flag. A Markdown save can change the file name.
+    fn add_local_parent(&mut self, id: String, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current.as_ref() != Some(&id) { return }
+        let (retry, at) = (id.clone(), dir.clone());
+        if !self.save_before(cx, move |w, window, cx| w.add_local_parent(retry, at, window, cx)) { return }
+        let Some(path) = self.store.local_path(&id).filter(|p| p.parent() == Some(dir.as_path())) else { return };
+        let key = match self.store.add_folder(&dir) {
+            Ok(key) => { self.added_in_place(&key, cx); key }
+            Err(AddError::Open(key)) => key,
+            Err(e) => return self.add_failed(e, cx),
+        };
+        let row = crate::shared_store::top_row(&key);
+        self.sidebar.update(cx, |s, _| { s.expanded.insert(row); });
+        if !self.sidebar_open && !cfg!(mobile) && !self.focus_mode.on() { self.begin_slide(true); self.sidebar_open = true; }
+        PendingAdopt { id, path, key, source: window.window_handle().window_id() }.start(self.store.clone(), cx);
+        cx.notify();
+    }
+
+    /// 添加 in `Confirm::AddFolder`: the first folder asked about is added, then the next is asked about.
+    pub(crate) fn add_asked_folder(&mut self, mut ask: Vec<(PathBuf, Survey)>, adopt: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if ask.is_empty() { return }
+        let (dir, _) = ask.remove(0);
+        if let Some(id) = adopt { return self.add_local_parent(id, dir, window, cx) }
+        self.add_folders_now(&[dir], cx);
+        if !ask.is_empty() { self.confirm = Some(crate::app::Confirm::AddFolder { ask, adopt: None, has_internal: false }); }
+    }
+
+    fn add_folders_now(&mut self, dirs: &[PathBuf], cx: &mut Context<Self>) {
         for d in dirs {
             match self.store.add_folder(d) {
-                Ok(key) => {
-                    self.folder_added(&key, window, cx);
-                    // 打开 is not 导入: say that nothing was copied.
-                    let msg = crate::localized_format!("已原位打开「{}」", "Opened “{}” in place", self.folder_name(&key));
-                    self.show_toast(&msg, cx);
-                }
+                Ok(key) => self.added_in_place(&key, cx),
                 Err(e) => self.add_failed(e, cx),
             }
         }
     }
 
+    fn added_in_place(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.folder_added(key, cx);
+        // 打开 is not 导入: say that nothing was copied.
+        let msg = crate::localized_format!("已原位打开「{}」", "Opened “{}” in place", self.folder_name(key));
+        self.show_toast(&msg, cx);
+    }
+
     /// A cloud folder being downloaded into `dir` (`Cloud::download`): added as it is, without
     /// the look-through (it is new and empty) or 已原位打开 (nothing was opened in place).
-    pub(crate) fn add_download_folder(&mut self, dir: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn add_download_folder(&mut self, dir: &std::path::Path, _window: &mut Window, cx: &mut Context<Self>) {
         match self.store.add_folder(dir) {
-            Ok(key) => self.folder_added(&key, window, cx),
+            Ok(key) => self.folder_added(&key, cx),
             Err(e) => self.add_failed(e, cx),
         }
     }
 
-    fn folder_added(&mut self, key: &str, _window: &mut Window, cx: &mut Context<Self>) {
+    fn folder_added(&mut self, key: &str, cx: &mut Context<Self>) {
         self.sidebar.update(cx, |s, _| s.folded_tops.remove(key));
         if self.store.set_active_top(key) { cx.defer(crate::app::settings::top_switched); }
         // Listed off the main thread, as a big library is at launch (`loading`): here at
@@ -143,6 +260,7 @@ impl Workspace {
         if let Some(entries) = crate::app::loading::begin_added(&mut self.store, key, cx) {
             self.entries.set(entries);
             self.sort(cx);
+            crate::app::session::share_with_all(cx, self.entries.shared());
         }
         self.show_store_warnings_from(&self.store.take_warnings(), cx);
         cx.notify();
@@ -489,4 +607,63 @@ pub(crate) fn follow_folder_list(cx: &mut App) {
             crate::app::settings::top_switched(cx);
         });
     }).detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PendingAdopt, View, Workspace};
+    use crate::shared_store::SharedStore;
+    use fdl_core::{top_folders::TopFolders, vfs};
+    use gpui::{AppContext, TestAppContext};
+
+    #[gpui::test]
+    fn local_parent_rekeys_live_editors_in_both_windows(cx: &mut TestAppContext) {
+        let home = vfs::TestDir::new("quiet-adopt-home");
+        let dir = vfs::TestDir::new("quiet-adopt-peer").canonical();
+        let path = dir.join("Note.md");
+        vfs::write(&path, "first\n").unwrap();
+        let mut store = SharedStore::with_top_folders(TopFolders::transient());
+        store.add_folder(&home).unwrap();
+        let old = store.open_local(&path).unwrap();
+        store.list();
+        cx.update(|cx| { cx.set_global(store.clone()); crate::cloud::init(cx); });
+        let open = |cx: &mut TestAppContext| {
+            let id = old.clone();
+            crate::design::kit::test_window(cx, move |window, cx| cx.new(|cx| Workspace::new_document_window(Some(id), None, window, cx)))
+        };
+        let (a, _a) = open(cx);
+        let (b, _b) = open(cx);
+        cx.update(|cx| {
+            let editors = [&a, &b].map(|v| v.read(cx).editor.clone().unwrap());
+            let key = store.add_folder(&dir).unwrap();
+            let rows = store.list();
+            let new = rows.iter().find(|e| e.top == key && e.meta.markdown).unwrap().id.clone();
+            // A took the list first. B still has its old rows, its editor behind Settings.
+            a.update(cx, |w, _| w.entries.set(rows));
+            b.update(cx, |w, cx| w.show_view(View::Settings, cx));
+            assert!(!b.read(cx).entries.iter().any(|e| e.id == new));
+            let source = a.read(cx).window.window_id();
+            let pending = PendingAdopt { id: old.clone(), path: path.clone(), key, source };
+            // A write failure while the new row exists must leave both views retryable.
+            let moved = dir.join("away");
+            vfs::rename(&path, &moved).unwrap();
+            a.update(cx, |w, _| w.unsaved = true);
+            pending.clone().finish_pending_adopt(store.clone(), cx);
+            assert!(a.read(cx).unsaved && matches!(a.read(cx).confirm, Some(crate::app::Confirm::SaveFailed)));
+            assert_eq!(store.local_path(&old).as_ref(), Some(&path));
+            assert!([&a, &b].iter().all(|v| v.read(cx).current.as_ref() == Some(&old)));
+            vfs::rename(&moved, &path).unwrap();
+            a.update(cx, |w, cx| w.dismiss_confirm(cx));
+            pending.finish_pending_adopt(store.clone(), cx);
+            for (v, ed) in [&a, &b].into_iter().zip(editors) {
+                let w = v.read(cx);
+                assert_eq!(w.current.as_ref(), Some(&new));
+                assert_eq!(w.editor.as_ref(), Some(&ed));
+                assert!(ed.read(cx).markdown && ed.read(cx).core.markdown && ed.read(cx).doc_id == new);
+                assert!(w.entries.iter().any(|e| e.id == new) && !w.entries.iter().any(|e| e.id == old));
+                assert_eq!(w.tabs.count(), 1);
+            }
+            assert_eq!(b.read(cx).view, View::Settings);
+        });
+    }
 }

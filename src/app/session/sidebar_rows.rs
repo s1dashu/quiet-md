@@ -292,13 +292,13 @@ impl Workspace {
             if on_icon {
                 self.sidebar.update(cx, |s, _| if !s.expanded.remove(id) { s.expanded.insert(id.to_string()); });
                 cx.notify();
-            } else { self.open(&note, window, cx); }
+            } else { self.open_in(&note, self.sidebar_open_in(&note), window, cx); }
             return;
         }
         if self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some()) {
             let shown = self.view == crate::shell::View::Folder && self.folder_current.as_deref() == Some(id);
             let (open_page, fold) = folder_click(on_icon, shown, self.sidebar.read(cx).expanded.contains(id), crate::prefs::prefs().folder_name_unfolds);
-            if open_page && !self.open_in(id, crate::shell::OpenIn::Here, window, cx) { return; }
+            if open_page && !self.open_in(id, self.sidebar_open_in(id), window, cx) { return; }
             let Some(opening) = fold else { cx.notify(); return };
             let folders: Vec<String> = if on_icon && alt {
                 crate::tree::Tree::new(&self.entries).subtree(id).into_iter()
@@ -310,7 +310,7 @@ impl Workspace {
                 s.drag.kick(id, 3.5);
             });
             cx.notify();
-        } else { self.open(id, window, cx); }
+        } else { self.open_in(id, self.sidebar_open_in(id), window, cx); }
     }
 
     pub(crate) fn track_sidebar_press(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
