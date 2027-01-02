@@ -2175,6 +2175,12 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         // (`<Note>`) and `import` / `export` lines: its lines as they are, written back so.
         // (a picture alone on its line stays the picture it is read as below)
         let para = i > 0 && !lines[i - 1].trim().is_empty() && !lines[i - 1].trim_start().starts_with('#');
+        if off.file && let Some(b) = simple_html_paragraph(body) {
+            out.push(b);
+            i += 1;
+            last_list = false;
+            continue
+        }
         if off.file && let Some(n) = html_block_len(&lines[i..], para).filter(|&n| !(n == 1 && html_image_line(body).is_some())) {
             let lang = if esm_line(body) { "JavaScript" } else { "HTML" };
             let text = lines[i..i + n].join("\n");
@@ -2312,7 +2318,8 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             // In a Markdown file edited as itself too: the callout keeps its `[!type]` (`md`) to be written back.
             if let Some(b) = md_callout(&sub, off) { out.push(b); continue; }
             // A file's `> >` is a quote in the quote (a paste's stays words).
-            let kids = md_blocks(&sub, Off { quote: !off.file, ..off }, None);
+            let mut kids = md_blocks(&sub, Off { quote: !off.file, ..off }, None);
+            if off.file && kids.is_empty() && sub.iter().all(|line| line.trim().is_empty()) { kids.push(Block::text("")); }
             if !kids.is_empty() {
                 out.push(Block::new(BlockKind::Quote, RichText::default()).with_children(kids));
             }
@@ -2338,6 +2345,37 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
         i += 1;
     }
     out
+}
+
+// Only complete, single-line paragraphs with native text formatting.
+// Leave other markup (including MDX and active content) in its source block.
+pub(crate) fn simple_html_paragraph(line: &str) -> Option<Block> {
+    if !line.starts_with("<p") || !line.ends_with("</p>") { return None }
+    let (open, rest) = line.split_once('>')?;
+    let align = match open {
+        "<p" | "<p align=\"left\"" | "<p align='left'" => Align::Left,
+        "<p align=\"center\"" | "<p align='center'" => Align::Center,
+        "<p align=\"right\"" | "<p align='right'" => Align::Right,
+        _ => return None,
+    };
+    let body = rest.strip_suffix("</p>")?;
+    let mut stack = vec![];
+    for part in body.split('<').skip(1) {
+        let tag = part.split_once('>')?.0;
+        match tag {
+            "strong" | "b" | "i" | "em" | "code" => stack.push(tag),
+            "br" | "br/" | "br /" => {}
+            _ if tag.starts_with('/') && stack.pop() == Some(&tag[1..]) => {}
+            _ => return None,
+        }
+    }
+    if !stack.is_empty() { return None }
+    let mut blocks = html_to_blocks(line);
+    if blocks.len() != 1 { return None }
+    let mut b = blocks.pop()?;
+    if b.kind != BlockKind::Text || b.text.is_empty() { return None }
+    b.align = align;
+    Some(b)
 }
 
 /// How an HTML block a line opens ends: at the first line holding this (CommonMark's kinds 1–5),
