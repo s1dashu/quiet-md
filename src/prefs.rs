@@ -50,7 +50,14 @@ pub(crate) fn page_width_of(pref: &str) -> u8 { match pref { "wide" => 1, "full"
 /// 外观 › 文档信息: the row under a title with when it was made and last changed (`editor/reading.rs`).
 pub fn doc_info() -> bool { DOC_INFO.load(Ordering::Relaxed) }
 /// 外观 › 文档属性: a document shows its properties (front matter) under the title (editor/props.rs).
-pub fn doc_props() -> bool { DOC_PROPS.load(Ordering::Relaxed) }
+pub fn doc_props() -> bool {
+    #[cfg(test)]
+    if TEST_PROPS.with(|p| p.get()) { return true }
+    DOC_PROPS.load(Ordering::Relaxed)
+}
+// Tests: 文档属性 on for this thread alone.
+#[cfg(test)]
+thread_local! { pub(crate) static TEST_PROPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 /// 段落聚焦 is on (typewriter.rs).
 pub fn paragraph_focus() -> bool { PARAGRAPH_FOCUS.load(Ordering::Relaxed) }
 /// 编辑 › 插入菜单样式 › 平铺: the menus that list the blocks to insert (「/」, the "+" left of a

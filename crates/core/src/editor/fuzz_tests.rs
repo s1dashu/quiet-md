@@ -532,15 +532,14 @@ fn more_step(c: &mut Core, rng: &mut Rng, base: &mut Core) -> String {
             let src = c.doc.props.clone().unwrap_or_default();
             let keys = ["a", "tags", "评分", "x y"];
             let key = *rng.pick(&keys);
-            let values = [Value::Text("v: #".into()), Value::List(vec!["p".into(), "q r".into()]), Value::Number("5".into()), Value::Checkbox(true), Value::Date("2026-12-05".into()), Value::Text(String::new())];
-            let yaml = match rng.below(5) {
-                0 => props::rename(&src, key, rng.pick(&keys)),
-                1 => props::move_to(&src, key, rng.below(4)),
-                2 => props::remove(&src, key),
-                3 => rng.pick(&["", "a: 1\n# c\nn:\n  m: 1\n", "bad: [x\n"]).to_string(),
-                _ => props::set(&src, key, rng.pick(&values)),
-            };
-            c.set_props(yaml);
+            let values = [Value::Text("v: #".into()), Value::List(vec!["p".into(), "q r".into()]), Value::Number("5".into()), Value::Checkbox(true), Value::Date("2026-12-05".into()), Value::Text(String::new()), Value::Date(String::new())];
+            match rng.below(5) {
+                0 => c.rename_prop(key, rng.pick(&keys)),
+                1 => c.set_props(props::move_to(&src, key, rng.below(4))),
+                2 => c.set_props(props::remove(&src, key)),
+                3 => c.set_props(rng.pick(&["", "a: 1\n# c\nn:\n  m: 1\n", "bad: [x\n"]).to_string()),
+                _ => c.set_prop(key, rng.pick(&values)),
+            }
             format!("set_props({key:?})")
         }
         0 => {
