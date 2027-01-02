@@ -185,7 +185,8 @@ Merci à toutes les personnes qui ont contribué à construire Quiet. Les issues
 
 ## Dernières mises à jour
 
-- **0.2.20** (1er janv.) Sur Mac avec puce Apple et Windows x64, tapez `[[` pour créer un lien vers une page, l’un de ses titres ou une nouvelle page créée sur-le-champ. En Markdown, le lien reste écrit `[[page]]` et figure parmi les rétroliens. Sur Mac, appuyez sur Espace dans le Finder pour voir le Markdown, les pages Quiet, les tableaux blancs et le code mis en forme. La saisie n’attend plus l’enregistrement sur un disque lent ou un espace cloud, modifier une ligne de Markdown laisse le reste intact et les images restent visibles après le renommage d’un dossier parent. Autres nouveautés : numérotation facultative des titres, style des tableaux dans les thèmes de document et ouverture directe des pages HTML et des tableaux Excalidraw.
+- **0.2.21** (2 janv.) Collez un bloc Mermaid pour afficher un diagramme et double-cliquez pour le modifier avec un aperçu en direct. La barre latérale coulisse, la copie conserve les tableaux et les paquets Linux x64 sont de retour.
+- **0.2.20** (1er janv.) Liens wiki, Coup d’œil sur Mac et numérotation facultative des titres.
 - **0.2.19** (28 déc.) Images de la bibliothèque retrouvées après le déplacement d’une note Markdown, dossiers de pièces jointes toujours visibles et corrections des onglets épinglés, de la corbeille et du collage dans des cellules fusionnées.
 - **0.2.18** (28 déc.) Annotation et signature de PDF, édition directe de code et de texte et dossiers de cartes pour les notes Markdown.
 - **0.2.17** (25 déc.) Vue à trois colonnes en option et améliorations du collage d’images, des tableaux Markdown et de l’importation depuis SiYuan.
