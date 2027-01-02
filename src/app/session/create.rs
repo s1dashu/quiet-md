@@ -184,7 +184,7 @@ impl Workspace {
         self.shut_create_menu(cx);
         if self.still_loading(cx) || crate::lock_ui::refuse_folder(&self.store, parent.as_deref(), self.window, cx) { return cx.notify() }
         let Some(id) = self.make_kind(untitled_wall(), parent, tr("新建卡片笔记夹", "New card folder"), |m| m.wall = true, cx).map(|m| m.0) else { return };
-        if self.open_in(&id, OpenIn::Here, window, cx) { self.card_wall.update(cx, |w, _| w.wait()); self.start_rename(&id, window, cx); }
+        if self.open_in(&id, OpenIn::Here, window, cx) { self.card_wall.update(cx, |w, _| w.wait()); self.rename_at(&id, crate::app::RenameAt::Crumb, window, cx); }
     }
 
     /// 新建 › 图库: one in `parent`, opened with its name to be typed.

@@ -116,7 +116,7 @@ impl Workspace {
             crumbs = crumbs.child(sep()).child(link(e.id.clone(), display_title(&e.title), Some(e.id.clone())));
         }
         if let Some(r) = self.rename.as_ref().filter(|r| r.at == crate::app::RenameAt::Crumb && r.id == id) {
-            return crumbs.when(!own, |d| d.child(sep())).child(div().relative().min_w(px(72.)).w(px(180.)).px(px(4.)).h(px(20.)).overflow_hidden()
+            return crumbs.when(!own, |d| d.child(sep())).child(div().no_drag().relative().min_w(px(72.)).w(px(180.)).px(px(4.)).h(px(20.)).overflow_hidden()
                 .children(crate::devtools::anchor_probe("rename-crumb")).child(r.field.clone()));
         }
         // the folder's own pictures open: its name leads back to its page

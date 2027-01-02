@@ -44,6 +44,21 @@ anchor rename-crumb
 key enter
 wait 1800
 shot named
+anchor create-folder
+wait 350
+row Card Folder
+wait 650
+shot card-folder-crumb
+type Ideas
+wait 300
+shot editing-ideas
+anchor rename-crumb
+wait 250
+key cmd-a
+type FinalIdeas
+key enter
+wait 4500
+shot card-folder-named
 """)
 out = work / "out"
 print(work, flush=True)
@@ -52,3 +67,4 @@ lib = out / "lib"
 assert not (lib / "Cancelled").exists()
 assert (lib / "Named").is_dir()
 assert (lib / "Replaced/Alpha.md").read_text() == "Body"
+assert (lib / "Named/FinalIdeas").is_dir()
