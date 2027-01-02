@@ -2719,6 +2719,7 @@ impl Workspace {
                 .when_some(pill, |d, p| d.child(div().ml(px(HEADER_ACTIONS_GAP)).flex().child(p)))
                 .child(div().mx(px(12.)).child(divider()))
             })
+            .children(self.history_buttons(pane_w, cx))
             .child(
                 div()
                     .min_w_0()

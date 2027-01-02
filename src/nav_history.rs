@@ -56,6 +56,19 @@ mod tests {
     fn all(_: &str) -> bool { true }
 
     #[test]
+    fn header_buttons_follow_the_current_visit() {
+        let mut h = NavHistory::default();
+        let enabled = |h: &NavHistory| (h.can_go(Dir::Back), h.can_go(Dir::Forward));
+        h.visit("folder");
+        assert_eq!(enabled(&h), (false, false));
+        h.visit("note");
+        assert_eq!(enabled(&h), (true, false));
+        h.target(Dir::Back, all);
+        h.visit("folder");
+        assert_eq!(enabled(&h), (false, true));
+    }
+
+    #[test]
     fn back_and_forward_walk_the_visits() {
         let mut h = NavHistory::default();
         for id in ["a", "b", "c"] { h.visit(id); }

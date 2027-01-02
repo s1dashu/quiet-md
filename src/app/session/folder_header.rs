@@ -27,7 +27,7 @@ impl Workspace {
         }
         // the clip leaves room for a crumb's focus ring, in where it stood
         let ring = crate::design::focus::RING_W;
-        let left = div().relative().min_w_0().m(px(-ring)).p(px(ring)).overflow_hidden().flex().items_center().child(self.folder_crumbs(folder, main < 640., cx));
+        let left = div().relative().min_w_0().m(px(-ring)).p(px(ring)).overflow_hidden().flex().items_center().children(self.history_buttons(main, cx)).child(self.folder_crumbs(folder, main < 640., cx));
         let shown = self.page_view(folder, &self.level_entries(Some(folder), cx), cx).unwrap_or(crate::masonry::PageView::Masonry);
         let open = Open {
             view: self.folder_page.read(cx).view_menu,

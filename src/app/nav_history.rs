@@ -1,6 +1,7 @@
 //! The window's side of `nav_history` (its `impl Workspace`): moved here from src/nav_history.rs,
 //! which keeps the feature's own types and logic.
 use crate::app::Workspace;
+use crate::ui::TipExt;
 use gpui::*;
 use crate::nav_history::{Dir, LAYERS, MAX, NavHistory};
 use crate::shell::{GoBack, GoForward, GoUp, View};
@@ -154,7 +155,6 @@ impl NavHistory {
         true
     }
 
-    #[cfg(test)]
     pub fn can_go(&self, dir: Dir) -> bool {
         !match dir { Dir::Back => &self.back, Dir::Forward => &self.forward }.is_empty()
     }
@@ -186,6 +186,18 @@ impl Workspace {
     pub(crate) fn visit_folder(&mut self, id: &str) {
         if cfg!(any(mobile, target_family = "wasm")) { return }
         self.tabs.visit_folder(&mut self.nav, id);
+    }
+
+    pub(crate) fn history_buttons(&self, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        if cfg!(any(mobile, target_family = "wasm")) || width < 640. || crate::theme::compact(width) { return None }
+        let history = if self.window_history() { &self.tabs.visits } else { &self.nav };
+        let button = |id, icon, label, dir| crate::ui::header_icon(id, icon)
+            .tip(label, None).disabled(!history.can_go(dir) || self.pin_blocks_history())
+            .on_click(cx.listener(move |w, _, window, cx| w.go(dir, window, cx)));
+        Some(div().flex().flex_none().items_center()
+            .child(button("history-back", "chevron-left", crate::l10n::tr("后退", "Back"), Dir::Back))
+            .child(button("history-forward", "chevron-right", crate::l10n::tr("前进", "Forward"), Dir::Forward))
+            .into_any_element())
     }
 
     /// 后退 / 前进: skip pages gone from the library or converted to notes. On the web the
