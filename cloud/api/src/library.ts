@@ -60,7 +60,7 @@ export class Library extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);`);
     const cols = new Set(this.sql.exec("PRAGMA table_info(log)").toArray().map((r) => r.name as string));
     if (!cols.has("bytes")) this.sql.exec("ALTER TABLE log ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0; ALTER TABLE log ADD COLUMN files INTEGER NOT NULL DEFAULT 0;");
-    this.sql.exec("CREATE INDEX IF NOT EXISTS log_commit ON log(commit_sha)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS log_commit ON log(commit_sha); CREATE INDEX IF NOT EXISTS log_at ON log(at);");
     versions.create(this.sql);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(JSON.stringify({ type: "ping" }), JSON.stringify({ type: "pong" })));
   }

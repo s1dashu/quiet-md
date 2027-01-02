@@ -53,8 +53,6 @@ export function jobTables(sql: SqlStorage) {
     CREATE TABLE IF NOT EXISTS ex_carry (i INTEGER PRIMARY KEY, bytes BLOB NOT NULL);`);
 }
 
-const inList = (n: number) => Array(n).fill("?").join(",");
-
 /** A folder of the account being encrypted (cloud-e2ee.md §8): a key made in the last week, still plaintext. Its encrypted copy goes up as 未完成的上传. */
 export async function migrating(env: Env, user: string): Promise<boolean> {
   return !!(await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none' AND l.decrypted_at IS NULL
@@ -128,9 +126,15 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
       if (hist <= 0) return { state: s };
       // History: what older versions alone reach, and what nothing reaches (uploaded and never committed,
       // or let go of) until it is swept; not current files. Written since the run began: current.
-      a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
-      // Of it, what no commit reaches at all (an encryption's copy on its way up, an upload cut short): shown apart, not as older versions.
-      a.set("pending", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND (epoch IS NULL OR epoch != ?)", s.started, s.epoch).one().n);
+      // Pending: of it, what no commit reaches at all (an encryption's copy on its way up, an upload cut short).
+      const stats = a.sql.exec(
+        `SELECT COALESCE(SUM(CASE WHEN created < ?1 AND NOT (epoch IS ?2 AND cur IS 1) THEN size ELSE 0 END), 0) AS history,
+                COALESCE(SUM(CASE WHEN created < ?1 AND (epoch IS NULL OR epoch != ?2) THEN size ELSE 0 END), 0) AS pending
+         FROM objects`,
+        s.started, s.epoch,
+      ).one();
+      a.set("history", stats.history);
+      a.set("pending", stats.pending);
       return { state: { ...s, phase: "sweep" } };
     }
     case "sweep": {
@@ -147,13 +151,7 @@ async function gc(a: Account, user: string, s: any): Promise<Step> {
           // A small blob kept in the account has nothing in R2.
           const keys = rows.filter((r) => r.kind === "blob" && r.r2).map((r) => blobKey(user, r.sha as string));
           if (keys.length) { try { await env.OBJECTS.delete(keys); } catch (e) { console.error(e); return -1; } }
-          for (let i = 0; i < rows.length; i += 90) {
-            const part = rows.slice(i, i + 90).map((r) => r.sha as string);
-            a.sql.exec(`DELETE FROM objects WHERE sha IN (${inList(part.length)})`, ...part);
-          }
-          // Booked as history when marking ended (written before the run): no longer there.
-          const freed = rows.reduce((n, r) => n + ((r.created as number) < s.started ? (r.size as number) : 0), 0);
-          if (freed) { a.set("history", Math.max(0, (a.get("history") ?? 0) - freed)); a.set("pending", Math.max(0, (a.get("pending") ?? 0) - freed)); }
+          a.sweepObjects(rows as { sha: string; size: number; created: number }[], s.started);
           return rows.length;
         });
         if (n < 0) throw new Error("couldn't delete from R2");
@@ -263,6 +261,7 @@ function mark(a: Account, sha: string, epoch: number, cur: number): number {
 async function finishGc(a: Account, user: string, s: any): Promise<Step> {
   const t = Date.now();
   if (s) {
+    a.reconcileUsed();
     a.set("gc_epoch", s.epoch);
     a.set("gc_full", t);
     a.sql.exec(CLEAR_GC);

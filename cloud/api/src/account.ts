@@ -51,6 +51,7 @@ export class Account extends DurableObject<Env> {
   gone = false;
   private running = false;
   private gcKnown = false;
+  private usedBytes: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -83,7 +84,59 @@ export class Account extends DurableObject<Env> {
   quota(): number { return this.get("quota") ?? (selfhost(this.env) ? selfQuota(this.env) : P.quota_bytes); }
   setQuota(bytes: number) { this.set("quota", bytes); }
 
-  used(): number { return this.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects").one().n as number; }
+  private readUsed(): { value: number; persisted: boolean } {
+    if (this.usedBytes !== null) return { value: this.usedBytes, persisted: true };
+    const stored = this.get("used");
+    if (typeof stored === "number") return { value: Math.max(0, stored), persisted: true };
+    return { value: this.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects").one().n as number, persisted: false };
+  }
+
+  private saveUsed(next: number, persisted: boolean): number {
+    const clamped = Math.max(0, next);
+    if (persisted) {
+      const c = this.sql.exec("UPDATE meta SET v = ? WHERE k = 'used'", clamped);
+      if (c.rowsWritten) return clamped;
+    }
+    this.set("used", clamped);
+    return clamped;
+  }
+
+  used(): number {
+    if (this.gone) return 0;
+    const { value, persisted } = this.readUsed();
+    if (!persisted) this.set("used", value);
+    return (this.usedBytes = value);
+  }
+
+  /** Deletes swept objects and updates incremental usage and history counters atomically. */
+  sweepObjects(rows: { sha: string; size: number; created: number }[], started: number) {
+    if (!rows.length) return;
+    const swept = rows.reduce((n, r) => n + r.size, 0);
+    const freed = rows.reduce((n, r) => n + (r.created < started ? r.size : 0), 0);
+    let nextUsed: number | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = swept ? this.readUsed() : null;
+      for (let i = 0; i < rows.length; i += 90) {
+        const part = rows.slice(i, i + 90).map((r) => r.sha);
+        this.sql.exec(`DELETE FROM objects WHERE sha IN (${part.map(() => "?").join(",")})`, ...part);
+      }
+      if (base) nextUsed = this.saveUsed(base.value - swept, base.persisted);
+      if (freed) {
+        this.set("history", Math.max(0, (this.get("history") ?? 0) - freed));
+        this.set("pending", Math.max(0, (this.get("pending") ?? 0) - freed));
+      }
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
+  }
+
+  /** Recomputes `used` from `objects` after a full GC so any drift heals automatically. */
+  reconcileUsed(): number {
+    if (this.gone) return 0;
+    const actual = this.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects").one().n as number;
+    const stored = this.get("used");
+    if (stored !== actual) this.saveUsed(actual, typeof stored === "number");
+    return (this.usedBytes = actual);
+  }
 
   /** `history`: bytes only older versions reach, as of the last garbage collection; the rest is `current`. */
   usage() {
@@ -121,18 +174,42 @@ export class Account extends DurableObject<Env> {
     const row = this.sql.exec("SELECT state FROM objects WHERE sha = ?", sha).toArray()[0];
     if (row) { this.touch([sha]); return true; }
     if (this.used() + size > this.quota() + extra) return false;
-    this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", sha, size, Date.now());
+    let nextUsed: number | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = this.readUsed();
+      this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", sha, size, Date.now());
+      nextUsed = this.saveUsed(base.value + size, base.persisted);
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
     return true;
   }
 
   stored(sha: string) { this.sql.exec("UPDATE objects SET state = 1 WHERE sha = ?", sha); }
-  release(sha: string) { this.sql.exec("DELETE FROM objects WHERE sha = ? AND state = 0", sha); }
+  release(sha: string) {
+    const row = this.sql.exec("SELECT size FROM objects WHERE sha = ? AND state = 0", sha).toArray()[0];
+    if (!row) return;
+    let nextUsed: number | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = this.readUsed();
+      const del = this.sql.exec("DELETE FROM objects WHERE sha = ? AND state = 0", sha);
+      if (del.rowsWritten) nextUsed = this.saveUsed(base.value - (row.size as number), base.persisted);
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
+  }
 
   /** A tree, commit or chunk list, already checked against its id. False when the space is full. */
   putSmall(sha: string, kind: Kind, bytes: ArrayBuffer, extra = 0): boolean {
-    if (this.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", sha).toArray().length) { this.touch([sha]); return true; }
-    if (this.used() + bytes.byteLength > this.quota() + extra) return false;
-    this.sql.exec("INSERT OR REPLACE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", sha, kind, bytes.byteLength, bytes, Date.now());
+    const row = this.sql.exec("SELECT state, size FROM objects WHERE sha = ?", sha).toArray()[0];
+    if (row?.state === 1) { this.touch([sha]); return true; }
+    const delta = bytes.byteLength - ((row?.size as number) ?? 0);
+    if (delta > 0 && this.used() + delta > this.quota() + extra) return false;
+    let nextUsed: number | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = this.readUsed();
+      this.sql.exec("INSERT OR REPLACE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", sha, kind, bytes.byteLength, bytes, Date.now());
+      if (delta || !base.persisted) nextUsed = this.saveUsed(base.value + delta, base.persisted);
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
     return true;
   }
 
@@ -148,16 +225,23 @@ export class Account extends DurableObject<Env> {
       const part = objs.slice(i, i + 90).map((o) => o.sha);
       for (const r of this.sql.exec(`SELECT sha, state FROM objects WHERE sha IN (${part.map(() => "?").join(",")})`, ...part)) have.set(r.sha as string, r.state as number);
     }
-    const fresh = objs.filter((o) => !have.has(o.sha));
+    const seen = new Set<string>();
+    const fresh = objs.filter((o) => { if (have.has(o.sha) || seen.has(o.sha)) return false; seen.add(o.sha); return true; });
     const adding = fresh.reduce((n, o) => n + o.size, 0);
     if (adding && this.used() + adding > this.quota() + extra) return { ok: false, put: [] };
     const t = Date.now();
-    for (const o of fresh) {
-      if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
-      else this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", o.sha, o.kind, o.size, o.bytes!, t);
-    }
-    // A small blob reserved before but never confirmed (an upload cut short) is kept here now.
-    for (const o of objs) if (o.kind === "blob" && o.bytes && have.get(o.sha) === 0) this.sql.exec("UPDATE objects SET state = 1, bytes = ? WHERE sha = ?", o.bytes, o.sha);
+    let nextUsed: number | null = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = adding ? this.readUsed() : null;
+      for (const o of fresh) {
+        if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
+        else this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", o.sha, o.kind, o.size, o.bytes!, t);
+      }
+      // A small blob reserved before but never confirmed (an upload cut short) is kept here now.
+      for (const o of objs) if (o.kind === "blob" && o.bytes && have.get(o.sha) === 0) this.sql.exec("UPDATE objects SET state = 1, bytes = ? WHERE sha = ?", o.bytes, o.sha);
+      if (base) nextUsed = this.saveUsed(base.value + adding, base.persisted);
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
     this.touch([...have.keys()]);
     // Blobs for R2 reserved before but never confirmed are put again.
     return { ok: true, put: objs.filter((o) => o.kind === "blob" && !o.bytes && have.get(o.sha) !== 1).map((o) => o.sha) };
@@ -426,7 +510,15 @@ export class Account extends DurableObject<Env> {
       }
       const bytes = encodeCommit({ v: OBJECT_VERSION, tree: t.tree, parent, device, device_name: deviceName, time: Date.now(), message: `Restored the version of ${new Date(t.time).toISOString()}`, enc: t.enc, format: t.format, app: "quiet-cloud" });
       const sha = await objectSha("commit", bytes);
-      this.sql.exec("INSERT OR IGNORE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, 'commit', ?, 1, ?, ?)", sha, bytes.length, bytes, Date.now());
+      let nextUsed: number | null = null;
+      this.ctx.storage.transactionSync(() => {
+        if (!this.sql.exec("SELECT 1 FROM objects WHERE sha = ?", sha).toArray().length) {
+          const base = this.readUsed();
+          this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, 'commit', ?, 1, ?, ?)", sha, bytes.length, bytes, Date.now());
+          nextUsed = this.saveUsed(base.value + bytes.length, base.persisted);
+        }
+      });
+      if (nextUsed !== null) this.usedBytes = nextUsed;
       this.touch([t.tree]);
       return { ok: true, sha };
     } catch (e) {
@@ -592,6 +684,7 @@ export class Account extends DurableObject<Env> {
   /** The last step of deleting the account: this object's own storage. */
   private async wipe() {
     this.gone = true;
+    this.usedBytes = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }

@@ -3603,7 +3603,6 @@ function jobTables(sql) {
     CREATE TABLE IF NOT EXISTS ex_carry (i INTEGER PRIMARY KEY, bytes BLOB NOT NULL);`);
 }
 __name(jobTables, "jobTables");
-var inList = /* @__PURE__ */ __name((n) => Array(n).fill("?").join(","), "inList");
 async function migrating(env, user) {
   return !!await env.DB.prepare(`SELECT 1 FROM libraries l WHERE l.user_id = ? AND l.deleted_at IS NULL AND l.enc = 'none' AND l.decrypted_at IS NULL
       AND EXISTS (SELECT 1 FROM library_keys k WHERE k.library_id = l.id AND k.created_at > ?)`).bind(user, Date.now() - 7 * DAY2).first();
@@ -3662,8 +3661,15 @@ async function gc(a, user, s) {
         }
       }
       if (hist <= 0) return { state: s };
-      a.set("history", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND NOT (epoch IS ? AND cur IS 1)", s.started, s.epoch).one().n);
-      a.set("pending", a.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects WHERE created < ? AND (epoch IS NULL OR epoch != ?)", s.started, s.epoch).one().n);
+      const stats = a.sql.exec(
+        `SELECT COALESCE(SUM(CASE WHEN created < ?1 AND NOT (epoch IS ?2 AND cur IS 1) THEN size ELSE 0 END), 0) AS history,
+                COALESCE(SUM(CASE WHEN created < ?1 AND (epoch IS NULL OR epoch != ?2) THEN size ELSE 0 END), 0) AS pending
+         FROM objects`,
+        s.started,
+        s.epoch
+      ).one();
+      a.set("history", stats.history);
+      a.set("pending", stats.pending);
       return { state: { ...s, phase: "sweep" } };
     }
     case "sweep": {
@@ -3681,15 +3687,7 @@ async function gc(a, user, s) {
               return -1;
             }
           }
-          for (let i = 0; i < rows.length; i += 90) {
-            const part = rows.slice(i, i + 90).map((r) => r.sha);
-            a.sql.exec(`DELETE FROM objects WHERE sha IN (${inList(part.length)})`, ...part);
-          }
-          const freed = rows.reduce((n2, r) => n2 + (r.created < s.started ? r.size : 0), 0);
-          if (freed) {
-            a.set("history", Math.max(0, (a.get("history") ?? 0) - freed));
-            a.set("pending", Math.max(0, (a.get("pending") ?? 0) - freed));
-          }
+          a.sweepObjects(rows, s.started);
           return rows.length;
         });
         if (n < 0) throw new Error("couldn't delete from R2");
@@ -3814,6 +3812,7 @@ __name(mark, "mark");
 async function finishGc(a, user, s) {
   const t = Date.now();
   if (s) {
+    a.reconcileUsed();
     a.set("gc_epoch", s.epoch);
     a.set("gc_full", t);
     a.sql.exec(CLEAR_GC);
@@ -4178,6 +4177,7 @@ var Account = class extends DurableObject3 {
   gone = false;
   running = false;
   gcKnown = false;
+  usedBytes = null;
   constructor(ctx, env) {
     super(ctx, env);
     withObjects(env);
@@ -4216,8 +4216,54 @@ var Account = class extends DurableObject3 {
   setQuota(bytes) {
     this.set("quota", bytes);
   }
+  readUsed() {
+    if (this.usedBytes !== null) return { value: this.usedBytes, persisted: true };
+    const stored2 = this.get("used");
+    if (typeof stored2 === "number") return { value: Math.max(0, stored2), persisted: true };
+    return { value: this.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects").one().n, persisted: false };
+  }
+  saveUsed(next, persisted) {
+    const clamped = Math.max(0, next);
+    if (persisted) {
+      const c = this.sql.exec("UPDATE meta SET v = ? WHERE k = 'used'", clamped);
+      if (c.rowsWritten) return clamped;
+    }
+    this.set("used", clamped);
+    return clamped;
+  }
   used() {
-    return this.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects").one().n;
+    if (this.gone) return 0;
+    const { value, persisted } = this.readUsed();
+    if (!persisted) this.set("used", value);
+    return this.usedBytes = value;
+  }
+  /** Deletes swept objects and updates incremental usage and history counters atomically. */
+  sweepObjects(rows, started) {
+    if (!rows.length) return;
+    const swept = rows.reduce((n, r) => n + r.size, 0);
+    const freed = rows.reduce((n, r) => n + (r.created < started ? r.size : 0), 0);
+    let nextUsed = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = swept ? this.readUsed() : null;
+      for (let i = 0; i < rows.length; i += 90) {
+        const part = rows.slice(i, i + 90).map((r) => r.sha);
+        this.sql.exec(`DELETE FROM objects WHERE sha IN (${part.map(() => "?").join(",")})`, ...part);
+      }
+      if (base) nextUsed = this.saveUsed(base.value - swept, base.persisted);
+      if (freed) {
+        this.set("history", Math.max(0, (this.get("history") ?? 0) - freed));
+        this.set("pending", Math.max(0, (this.get("pending") ?? 0) - freed));
+      }
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
+  }
+  /** Recomputes `used` from `objects` after a full GC so any drift heals automatically. */
+  reconcileUsed() {
+    if (this.gone) return 0;
+    const actual = this.sql.exec("SELECT COALESCE(SUM(size), 0) AS n FROM objects").one().n;
+    const stored2 = this.get("used");
+    if (stored2 !== actual) this.saveUsed(actual, typeof stored2 === "number");
+    return this.usedBytes = actual;
   }
   /** `history`: bytes only older versions reach, as of the last garbage collection; the rest is `current`. */
   usage() {
@@ -4255,23 +4301,45 @@ var Account = class extends DurableObject3 {
       return true;
     }
     if (this.used() + size > this.quota() + extra) return false;
-    this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", sha, size, Date.now());
+    let nextUsed = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = this.readUsed();
+      this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", sha, size, Date.now());
+      nextUsed = this.saveUsed(base.value + size, base.persisted);
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
     return true;
   }
   stored(sha) {
     this.sql.exec("UPDATE objects SET state = 1 WHERE sha = ?", sha);
   }
   release(sha) {
-    this.sql.exec("DELETE FROM objects WHERE sha = ? AND state = 0", sha);
+    const row = this.sql.exec("SELECT size FROM objects WHERE sha = ? AND state = 0", sha).toArray()[0];
+    if (!row) return;
+    let nextUsed = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = this.readUsed();
+      const del = this.sql.exec("DELETE FROM objects WHERE sha = ? AND state = 0", sha);
+      if (del.rowsWritten) nextUsed = this.saveUsed(base.value - row.size, base.persisted);
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
   }
   /** A tree, commit or chunk list, already checked against its id. False when the space is full. */
   putSmall(sha, kind, bytes, extra = 0) {
-    if (this.sql.exec("SELECT 1 FROM objects WHERE sha = ? AND state = 1", sha).toArray().length) {
+    const row = this.sql.exec("SELECT state, size FROM objects WHERE sha = ?", sha).toArray()[0];
+    if (row?.state === 1) {
       this.touch([sha]);
       return true;
     }
-    if (this.used() + bytes.byteLength > this.quota() + extra) return false;
-    this.sql.exec("INSERT OR REPLACE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", sha, kind, bytes.byteLength, bytes, Date.now());
+    const delta = bytes.byteLength - (row?.size ?? 0);
+    if (delta > 0 && this.used() + delta > this.quota() + extra) return false;
+    let nextUsed = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = this.readUsed();
+      this.sql.exec("INSERT OR REPLACE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", sha, kind, bytes.byteLength, bytes, Date.now());
+      if (delta || !base.persisted) nextUsed = this.saveUsed(base.value + delta, base.persisted);
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
     return true;
   }
   /**
@@ -4285,15 +4353,26 @@ var Account = class extends DurableObject3 {
       const part = objs.slice(i, i + 90).map((o) => o.sha);
       for (const r of this.sql.exec(`SELECT sha, state FROM objects WHERE sha IN (${part.map(() => "?").join(",")})`, ...part)) have.set(r.sha, r.state);
     }
-    const fresh = objs.filter((o) => !have.has(o.sha));
+    const seen = /* @__PURE__ */ new Set();
+    const fresh = objs.filter((o) => {
+      if (have.has(o.sha) || seen.has(o.sha)) return false;
+      seen.add(o.sha);
+      return true;
+    });
     const adding = fresh.reduce((n, o) => n + o.size, 0);
     if (adding && this.used() + adding > this.quota() + extra) return { ok: false, put: [] };
     const t = Date.now();
-    for (const o of fresh) {
-      if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
-      else this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", o.sha, o.kind, o.size, o.bytes, t);
-    }
-    for (const o of objs) if (o.kind === "blob" && o.bytes && have.get(o.sha) === 0) this.sql.exec("UPDATE objects SET state = 1, bytes = ? WHERE sha = ?", o.bytes, o.sha);
+    let nextUsed = null;
+    this.ctx.storage.transactionSync(() => {
+      const base = adding ? this.readUsed() : null;
+      for (const o of fresh) {
+        if (o.kind === "blob" && !o.bytes) this.sql.exec("INSERT INTO objects (sha, kind, size, state, created) VALUES (?, 'blob', ?, 0, ?)", o.sha, o.size, t);
+        else this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, ?, ?, 1, ?, ?)", o.sha, o.kind, o.size, o.bytes, t);
+      }
+      for (const o of objs) if (o.kind === "blob" && o.bytes && have.get(o.sha) === 0) this.sql.exec("UPDATE objects SET state = 1, bytes = ? WHERE sha = ?", o.bytes, o.sha);
+      if (base) nextUsed = this.saveUsed(base.value + adding, base.persisted);
+    });
+    if (nextUsed !== null) this.usedBytes = nextUsed;
     this.touch([...have.keys()]);
     return { ok: true, put: objs.filter((o) => o.kind === "blob" && !o.bytes && have.get(o.sha) !== 1).map((o) => o.sha) };
   }
@@ -4563,7 +4642,15 @@ var Account = class extends DurableObject3 {
       }
       const bytes = encodeCommit({ v: OBJECT_VERSION, tree: t.tree, parent, device, device_name: deviceName, time: Date.now(), message: `Restored the version of ${new Date(t.time).toISOString()}`, enc: t.enc, format: t.format, app: "quiet-cloud" });
       const sha = await objectSha("commit", bytes);
-      this.sql.exec("INSERT OR IGNORE INTO objects (sha, kind, size, state, bytes, created) VALUES (?, 'commit', ?, 1, ?, ?)", sha, bytes.length, bytes, Date.now());
+      let nextUsed = null;
+      this.ctx.storage.transactionSync(() => {
+        if (!this.sql.exec("SELECT 1 FROM objects WHERE sha = ?", sha).toArray().length) {
+          const base = this.readUsed();
+          this.sql.exec("INSERT INTO objects (sha, kind, size, state, bytes, created) VALUES (?, 'commit', ?, 1, ?, ?)", sha, bytes.length, bytes, Date.now());
+          nextUsed = this.saveUsed(base.value + bytes.length, base.persisted);
+        }
+      });
+      if (nextUsed !== null) this.usedBytes = nextUsed;
       this.touch([t.tree]);
       return { ok: true, sha };
     } catch (e) {
@@ -4736,6 +4823,7 @@ var Account = class extends DurableObject3 {
   /** The last step of deleting the account: this object's own storage. */
   async wipe() {
     this.gone = true;
+    this.usedBytes = null;
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
   }
@@ -5330,7 +5418,7 @@ var Library = class extends DurableObject4 {
       CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v);`);
     const cols = new Set(this.sql.exec("PRAGMA table_info(log)").toArray().map((r) => r.name));
     if (!cols.has("bytes")) this.sql.exec("ALTER TABLE log ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0; ALTER TABLE log ADD COLUMN files INTEGER NOT NULL DEFAULT 0;");
-    this.sql.exec("CREATE INDEX IF NOT EXISTS log_commit ON log(commit_sha)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS log_commit ON log(commit_sha); CREATE INDEX IF NOT EXISTS log_at ON log(at);");
     create(this.sql);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(JSON.stringify({ type: "ping" }), JSON.stringify({ type: "pong" })));
   }
