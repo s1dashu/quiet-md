@@ -39,6 +39,7 @@ fdl_core = { path = "crates/core", default-features = false }
 anyhow = "1.0.104"
 async-lock = "3.4"
 dirs = "7.0.0"
+futures = "0.3"
 gpui = "=0.3.0"
 # GPUI Kit's base (longbridge/gpui-component v1.0.0's gpui-base, Apache-2.0): Base UI's primitives for
 # GPUI, unstyled, under Quiet's shadcn styles; pinned, and only `crate::design` (`design::kit`) names it
@@ -132,7 +133,6 @@ keyring-core = "=1.1.0"
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_platform = { version = "=0.3.0", default-features = false }
 gpui_platform_web = { version = "=0.3.0", default-features = false }
-futures = "0.3"
 uuid = { version = "1.28.0", features = ["v4", "js"] }
 sys-locale = { version = "0.3.2", features = ["js"] }
 wasm-bindgen = "0.2"
@@ -143,7 +143,6 @@ wasm-bindgen-futures = "0.4"
 # The status bar's colour follows the look (`gpui_platform_ios::ios::set_status_bar_style`).
 [target.'cfg(target_os = "ios")'.dependencies]
 gpui_platform_ios = "=0.3.0"
-futures = "0.3"
 # Font downloads without curl (src/url_session.rs).
 objc2 = "0.6"
 block2 = "0.6"
@@ -156,7 +155,6 @@ subsecond = { version = "0.7.10", optional = true }
 dioxus-devtools = { version = "0.7.10", optional = true }
 core-foundation = "=0.10.0"
 objc = "0.2"
-futures = "0.3"
 block2 = "0.6"
 
 [[test]]

@@ -912,7 +912,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let h = to_html(&doc, &Options { sub_pages: &["子页".into()], style: crate::themes::active() });
+        let h = to_html(&doc, &Options { sub_pages: &["子页".into()], style: &Style::plain(false) });
         assert!(h.contains("a <b><span style=\"color:#cb0424;\">b</span></b>"));
         assert!(h.contains(">2.</span>"));
         assert!(h.contains("📄 子页"));
