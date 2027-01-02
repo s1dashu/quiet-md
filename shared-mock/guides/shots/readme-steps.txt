@@ -1,12 +1,12 @@
 # The README's folder page, long note and board, in Han Meimei's notes (shots.sh with HM=).
-# The folder page is shot wider, 1104pt beside the sidebar for four columns, on a canvas
-# grown to match (no resampling); the rest at 1000×625.
-resize 1344 840
+# Every window is 4:3. The folder page is shot wider, 1120×840 for three columns, on a canvas
+# grown to match (no resampling); the rest at 1000×750.
+resize 1120 840
 wait 2500
-move 1334 815
+move 1110 815
 wait 400
 shot readme-home
-resize 1000 625
+resize 1000 750
 wait 1500
 row Signals & Clocks
 wait 800
@@ -14,7 +14,7 @@ wait 800
 click 377 200
 wait 1500
 move 990 600
-wheel 600 400 540
+wheel 600 400 490
 wait 800
 move 990 600
 wait 400

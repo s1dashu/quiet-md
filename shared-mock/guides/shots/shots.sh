@@ -28,21 +28,24 @@ for n in toolbar slash; do
 done
 if [ -n "$HM" ]; then
   hm="$work/hm/Han Meimei"; mkdir -p "$work/hm"; cp -R "$HM" "$hm"; prefs "$hm" ',"start_folder":true'
+  # Two folders wear a cover, the first two of the picker's (src/folder_cover.rs, ARTS); the rest stay plain.
+  find "$hm" -name .cover.json -delete
+  printf '{"color":"","picture":"art:silk"}\n' > "$hm/Blue/.cover.json"; printf '{"color":"","picture":"art:marble"}\n' > "$hm/Seeing/.cover.json"
   # The sidebar and the folder page list her folders newest first: these lead, the rest follow.
   python3 -c 'import os,sys,time; r=sys.argv[1]; t=time.time()-86400; o=sys.argv[2:]; o+=sorted(f for f in os.listdir(r) if f not in o and not f.startswith(".") and os.path.isdir(os.path.join(r,f))); [os.utime(os.path.join(r,f),(t-i*3600,)*2) for i,f in enumerate(o)]' "$hm" \
-    Index Blue "Signals & Clocks" "Old Medicine" "Manuscripts & Murals" "Maps & Cities" Seeing "Natural History" Journal
+    Index Blue "Manuscripts & Murals" "Maps & Cities" "Signals & Clocks" Seeing "Natural History" Journal
   FDL_LIB_NAME="Han Meimei" python3 tools/harness/run.py $here/readme-steps.txt "$hm" "$work/hm-run" >/dev/null 2>&1 || true
   for n in home write board; do
     [ -f "$work/hm-run/readme-$n.png" ] || { echo "shots.sh: readme-$n.png missing (see $work/hm-run/log)" >&2; exit 1; }
   done
-  # shot at 1344pt wide (four columns) and kept at its own 2x pixels: the canvas grows with it
-  # (the 2400×1500 frame's margins ×1.344), so no text is resampled
-  compose "$work/hm-run/readme-home.png" "$work/readme-home.png" --sidebar 480 --canvas 3226 2016 --at 269 181
-  compose "$work/hm-run/readme-write.png" "$work/readme-write.png" --sidebar 480
-  compose "$work/hm-run/readme-board.png" "$work/readme-board.png" --sidebar 480
+  # 4:3 windows; the folder page is shot at 1120pt wide (three columns) and kept at its own 2x pixels: the canvas grows with it
+  # (the others' margins ×1.344), so no text is resampled
+  compose "$work/hm-run/readme-home.png" "$work/readme-home.png" --sidebar 480 --canvas 2778 2016 --at 269 181
+  compose "$work/hm-run/readme-write.png" "$work/readme-write.png" --sidebar 480 --canvas 2400 1750 --at 200 135
+  compose "$work/hm-run/readme-board.png" "$work/readme-board.png" --sidebar 480 --canvas 2400 1750 --at 200 135
   for n in home write board; do cwebp -quiet -q 82 "$work/readme-$n.png" -o "docs/images/readme-$n.webp"; done
   cwebp -quiet -q 92 "$work/readme-home.png" -o docs/images/readme-home.webp
   # exactly half (an even 2:1, so the text stays clean): still 2x for the page width a guide shows it at
-  sips -Z 1613 -s format jpeg -s formatOptions 85 "$work/readme-home.png" --out shared-mock/guides/assets/home.jpg >/dev/null
+  sips -Z 1389 -s format jpeg -s formatOptions 85 "$work/readme-home.png" --out shared-mock/guides/assets/home.jpg >/dev/null
 fi
 echo "$work"
