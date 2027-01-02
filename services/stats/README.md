@@ -48,7 +48,7 @@ Every number is a row of `metrics`: `(day, metric, dims, value, source)`, `day` 
 
 `channel` is `update` for the in-app updater (curl fetching the versioned `v<x.y.z>/` package its manifest names) and `cdn` for everything else on download.quiet.md: the site, the README and release-note links opened in a browser. The free plan's analytics have no query string or referer, so those links are not told apart.
 
-`cli_reports` keeps one row per UTC day and install: version, os, arch, runs, errors and runs per command (JSON). A client sends finished days when it next runs, so each collection recomputes the `cli.*` metrics of the last 7 days. A day of nothing but `help` is left out of them: from 0.2.12 to 0.2.21 the app's updater ran each new version once, which counted as `help` on every computer that updated. The route stores no IP and checks every report (shape, a uuid v4 id, days from 40 back to tomorrow, known command names); anything else is a 400. `app_reports` is the same per day and install, with the number of opens instead of runs and commands, and is summed into the `app.*` metrics the same way. The app sends its day so far the same day and the rest later (since 0.2.4), so a day's row keeps the larger `opens` of its reports and `received_at` holds only the date. Each collection recomputes `app.retained` for the cohorts whose installs or returns fall in the last 7 days. To fill it for every cohort (first run, or after a change):
+`cli_reports` keeps one row per UTC day and install: version, os, arch, runs, errors and runs per command (JSON). A client sends finished days when it next runs, so each collection recomputes the `cli.*` metrics of the last 14 days. A day of nothing but `help` is left out of them: from 0.2.12 to 0.2.21 the app's updater ran each new version once, which counted as `help` on every computer that updated. The route stores no IP and checks every report (shape, a uuid v4 id, days from 40 back to tomorrow, known command names); anything else is a 400. `app_reports` is the same per day and install, with the number of opens instead of runs and commands, and is summed into the `app.*` metrics the same way. The app sends its day so far the same day and the rest later (since 0.2.4), so a day's row keeps the larger `opens` of its reports and `received_at` holds only the date. Each collection recomputes `app.retained` for the cohorts whose installs or returns fall in the last 14 days. To fill it for every cohort (first run, or after a change):
 
 ```sh
 npx wrangler@4 d1 execute quiet-md-stats --remote --file retention-backfill.sql
@@ -89,6 +89,8 @@ Each collection counts those requests (raw, not distinct IPs: many copies share 
 ```sh
 npx wrangler@4 d1 execute quiet-md-stats --remote --command "SELECT * FROM active_daily ORDER BY day DESC LIMIT 14"
 ```
+
+The Macs' `active.*` from before 2026-12-30 (each one counted again every hour) are kept as `active_bad.*`, out of every chart and view: what they should have been can't be worked out. Mac daily numbers start on 2026-12-30, weekly ones with the week of 2026-12-28, monthly ones with January 2027; Windows and Linux are right from the start.
 
 A week or month that started before the copies updated to 0.2.13 is undercounted; the numbers settle from the first whole week and month after most copies have it.
 

@@ -252,13 +252,19 @@ export async function collect(env, now = new Date(), { github: withGithub = true
     for (let n = 0; day <= yesterday && n < Number(env.MAX_DAYS || 3); day = next(day), n++) {
       await run(env, source, day, () => f(env, day));
     }
+    // A day that came mostly from a sample (2026-12-26: a quarter of its devices) is asked for again
+    // for a week; the answer in full is usually there a day or two later.
+    const thin = await env.DB.prepare('SELECT day FROM metrics WHERE metric = ? AND value > 0.1 AND day >= ? AND day < ? ORDER BY day LIMIT 2')
+      .bind(source === 'site' ? 'site.sampled' : 'daily.sampled', dayOf(new Date(now.getTime() - 7 * 86400e3)), refresh).all();
+    for (const r of thin.results) await run(env, source, r.day, () => f(env, r.day));
   }
   // GitHub: one snapshot per day, filed under yesterday (the run is just after midnight UTC).
   // A catch-up run later in the day passes github: false, or it would file today's counters as yesterday's.
   if (withGithub) await run(env, 'github', yesterday, () => github(env, yesterday));
-  // quiet's reports arrive when its user next runs it, often days later: the last week again.
+  // Reports arrive when the app or quiet is next used, often days later (a week on, 7% of quiet's
+  // and 3% of the app's were still to come): the last two weeks again.
   const cohorts = new Set();
-  for (let day = dayOf(new Date(now.getTime() - 7 * 86400e3)); day <= yesterday; day = next(day)) {
+  for (let day = dayOf(new Date(now.getTime() - LATE_DAYS * 86400e3)); day <= yesterday; day = next(day)) {
     await run(env, 'cli', day, () => cli(env, day));
     await run(env, 'app', day, () => app(env, day));
     await run(env, 'off', day, () => off(env, day));
@@ -267,6 +273,9 @@ export async function collect(env, now = new Date(), { github: withGithub = true
   // Retention: the days whose installs or returns those reports could have changed.
   for (const day of [...cohorts].sort()) await run(env, 'retention', day, () => retention(env, day, yesterday));
 }
+
+/// How far back the reports are summed again each night.
+const LATE_DAYS = 14;
 
 /// Days after an install's first that its retention is read at.
 const AFTER = [1, 7, 30];
@@ -332,7 +341,7 @@ async function off(env, day) {
 }
 
 /// Distinct installs in the 7 and 30 days ending `day`: weekly and monthly active.
-/// Reports arrive days late, so the cron recomputes the last week of these too.
+/// Reports arrive days late, so the cron recomputes the last two weeks of these too.
 function rolling(env, table, day) {
   const q = (n) => env.DB.prepare(`SELECT COUNT(DISTINCT install) AS n FROM ${table} WHERE day > date(?, '-${n} day') AND day <= ?`).bind(day, day);
   return [q(7), q(30)];
