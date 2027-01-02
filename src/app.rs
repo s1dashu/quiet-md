@@ -2120,11 +2120,16 @@ impl Workspace {
     /// All live views share the store's save baseline, so install the accepted
     /// revision in each of them before a sibling's pending autosave can run.
     fn adopt_external(&mut self, id: &str, doc: crate::model::Document, cx: &mut Context<Self>) {
+        self.adopt_revision(id, doc, false, cx);
+    }
+
+    fn adopt_revision(&mut self, id: &str, doc: crate::model::Document, comments_only: bool, cx: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
         let before = self.editor.as_ref().filter(|_| self.current.as_deref() == Some(id)).map(|e| e.read(cx).core.doc.clone());
         let core = fdl_core::editor::core::Core::new(doc);
         let html = self.store.loaded_html(id);
         let receive = |e: &mut Editor, cx: &mut Context<Editor>| {
+            if comments_only { return e.receive_external(&core.doc, cx) }
             if e.html_file.is_some() { e.refresh_html(html.clone(), cx); }
             e.receive_markdown(&core, cx);
         };

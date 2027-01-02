@@ -23,6 +23,30 @@ fn file_stamp(path: PathBuf) -> std::io::Result<FileStamp> {
     Ok((path, m.modified()?, m.len()))
 }
 
+// Only read the open note's sidecars when their stamps change. A partial
+// sync write must leave the previous stamps in place for the next poll.
+fn probe_comments(base: PathBuf, id: String, old: Vec<FileStamp>)
+    -> anyhow::Result<(Vec<FileStamp>, Option<fdl_core::comment_sidecar::Sidecar>)> {
+    use fdl_core::{comment_sidecar::Sidecar, vfs};
+    let devices = match vfs::read_dir(base) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], None)),
+        Err(e) => return Err(e.into()),
+    };
+    let mut stamps = vec![];
+    let name = format!("{id}.json");
+    for dev in devices {
+        let dev = dev?;
+        if !dev.file_type()?.is_dir() { continue }
+        if let Some(stamp) = polled_file(file_stamp(dev.path().join(&name)))? { stamps.push(stamp); }
+    }
+    stamps.sort_by(|a, b| a.0.cmp(&b.0));
+    if stamps == old || stamps.is_empty() { return Ok((stamps, None)) }
+    let mut files = vec![];
+    for (path, ..) in &stamps { files.push(serde_json::from_str(&vfs::read_to_string(path)?)?); }
+    Ok((stamps, Some(Sidecar::merged(&files))))
+}
+
 // A network or sharing error is not a deletion. Retain the last stamp and
 // retry off-thread instead of immediately repeating the I/O on the window.
 fn polled_file(result: std::io::Result<FileStamp>) -> std::io::Result<Option<FileStamp>> {
@@ -109,6 +133,7 @@ async fn run(cx: &mut AsyncApp) {
     let mut last_writes: HashMap<String, Option<u64>> = writes(cx);
     // Each window's open file as last looked at.
     let mut last_files: HashMap<EntityId, Option<FileStamp>> = HashMap::new();
+    let mut last_comments: HashMap<EntityId, Vec<FileStamp>> = HashMap::new();
     let mut last_splits = HashMap::new();
     let mut paths: Option<Vec<PathBuf>> = Some(vec![]);
     let mut watch = Watch::default();
@@ -151,6 +176,7 @@ async fn run(cx: &mut AsyncApp) {
         // Each window's own open document.
         let mut open_files = vec![];
         last_files.retain(|id, _| entities.iter().any(|w| w.entity_id() == *id));
+        last_comments.retain(|id, _| last_files.contains_key(id));
         for w in &entities {
             let target = cx.update(|cx| {
                 let w = w.read(cx);
@@ -170,7 +196,37 @@ async fn run(cx: &mut AsyncApp) {
                 w.current.as_ref() == Some(&id) && !w.store.file_task_busy() && !w.tree_writes_pending() && w.store.file_path(&id).as_ref() == Some(&path)
             });
             if !current { *seen = None; soon = true; continue }
-            if file == *seen { continue }
+            if file == *seen {
+                let idle = |cx: &App| !entities.iter().any(|other| split_busy(other.read(cx), &id, cx));
+                let base = cx.update(|cx| {
+                    let w = w.read(cx);
+                    if file.is_none() || !w.store.is_markdown(&id) || !idle(cx) { return None }
+                    w.store.with(Some(&id), |s| Ok(s.comments_base())).ok()
+                });
+                let Some(base) = base else { continue };
+                let old = last_comments.get(&w.entity_id()).cloned().unwrap_or_default();
+                let doc_id = id.clone();
+                let Ok((stamps, incoming)) = bg.spawn(async move { probe_comments(base, doc_id, old) }).await else { soon = true; continue };
+                if let Some(sidecar) = incoming {
+                    let accepted = cx.update(|cx| idle(cx) && w.update(cx, |w, cx| {
+                        if w.current.as_ref() != Some(&id) || w.store.file_path(&id).as_ref() != Some(&path)
+                            || w.store.file_task_busy() || w.tree_writes_pending() || w.store.loading() { return false }
+                        let Some(editor) = &w.editor else { return false };
+                        let e = editor.read(cx);
+                        if e.rest.is_some() || e.board_busy(cx) { return false }
+                        let Ok(Some(next)) = w.store.with(Some(&id), |s| {
+                            if s.saving(&id) { return Ok(None) }
+                            Ok(Some(s.refresh_comments(&id, &e.core.doc, sidecar)))
+                        }) else { return false };
+                        if let Some(doc) = next { w.adopt_revision(&id, doc, true, cx); }
+                        true
+                    }));
+                    if !accepted { soon = true; continue }
+                }
+                last_comments.insert(w.entity_id(), stamps);
+                continue
+            }
+            last_comments.remove(&w.entity_id());
             let settled = cx.update(|cx| w.update(cx, |w, cx| {
                 if let (Some((path, ..)), Some(text), Some(id)) = (&file, &text, &w.current)
                     && !w.unsaved && !w.store.file_task_busy() && !w.tree_writes_pending()
@@ -276,6 +332,25 @@ fn folder_presence(paths: Vec<PathBuf>) -> HashMap<PathBuf, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poll_comments_retries_partial_writes_and_ignores_other_notes() {
+        use fdl_core::vfs;
+        let root = vfs::TestDir::new("poll-comments");
+        let dir = root.join("device");
+        vfs::create_dir_all(&dir).unwrap();
+        let probe = |old| probe_comments(root.to_path_buf(), "note".into(), old);
+        vfs::write(dir.join("other.json"), "{").unwrap();
+        assert!(probe(vec![]).unwrap().1.is_none());
+        vfs::write(dir.join("note.json"), "{").unwrap();
+        assert!(probe(vec![]).is_err());
+        vfs::write(dir.join("note.json"), r#"{"v":1,"threads":[]}"#).unwrap();
+        let (old, update) = probe(vec![]).unwrap();
+        assert!(update.is_some());
+        assert!(probe(old.clone()).unwrap().1.is_none());
+        vfs::write(dir.join("note.json"), r#"{"v":1, "threads":[]}"#).unwrap();
+        assert!(probe(old).unwrap().1.is_some());
+    }
 
     #[test]
     fn poll_prefetch_covers_every_markdown_extension_without_reading_html() {

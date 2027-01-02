@@ -2070,7 +2070,7 @@ impl Store {
     fn history_base(&self) -> PathBuf { self.top_dir.join(INTERNAL) }
 
     /// `.quiet/comments/`: Markdown pages' 评论, a folder per device (`comment_sidecar::Sidecar`).
-    fn comments_base(&self) -> PathBuf { self.top_dir.join(INTERNAL).join(COMMENTS) }
+    pub fn comments_base(&self) -> PathBuf { self.top_dir.join(INTERNAL).join(COMMENTS) }
 
     /// 所有评论 (comments.md 6): the documents here with threads, as last listed — DocxXML files
     /// by what `list` read of them, Markdown pages by their sidecars.
@@ -2119,6 +2119,23 @@ impl Store {
         crate::comments::apply(doc, &anchors);
         doc.comments = threads;
         self.comment_seen.borrow_mut().insert(id.to_string(), merged);
+    }
+
+    /// An agent may update just the sidecar (#1051). Merge with the latest save
+    /// baseline, since a save may have finished during the background read.
+    pub fn refresh_comments(&self, id: &str, doc: &Document, incoming: crate::comment_sidecar::Sidecar) -> Option<Document> {
+        if !self.is_markdown(id) || self.saving(id) || incoming.is_empty() { return None }
+        let mut seen = self.comment_seen.borrow_mut();
+        let previous = seen.get(id).cloned().unwrap_or_default();
+        let merged = crate::comment_sidecar::Sidecar::merged(&[previous.clone(), incoming]);
+        if merged == previous { return None }
+        let (threads, anchors) = merged.threads();
+        seen.insert(id.to_string(), merged);
+        let mut next = doc.clone();
+        crate::comments::strip(&mut next, |_| true);
+        crate::comments::apply(&mut next, &anchors);
+        next.comments = threads;
+        (next != *doc).then_some(next)
     }
 
     /// This device's sidecar of Markdown page `id` after a save of `doc`;
@@ -6958,6 +6975,34 @@ mod tests {
     /// 评论 on a Markdown file live beside it (`.quiet/comments/<device>/<id>.json`), its text
     /// untouched; they find their words again after another editor moved them, merge with
     /// another device's file, and a thread deleted here stays deleted.
+    #[test]
+    fn refresh_cli_comments_without_rewriting_markdown() {
+        use crate::editor::core::{Core, Pos, Selection};
+        use crate::model::RichText;
+        let lib = Lib::new("cli-comments");
+        drop(lib.open());
+        let path = lib.0.join("Agent.md");
+        crate::vfs::write(&path, "hello world\n").unwrap();
+        let mut s = lib.open();
+        let id = s.list().into_iter().find(|e| e.title == "Agent").unwrap().id;
+        let doc = s.load_for_edit(&id, false).unwrap();
+        let mut c = Core::new(doc.clone());
+        let p = c.doc.blocks[0].id;
+        c.sel = Selection { anchor: Pos::new(p, 0), head: Pos::new(p, 5) };
+        let cid = c.add_comment("User", RichText::plain("check")).unwrap();
+        let first = crate::comment_sidecar::Sidecar::after(&Default::default(), &c.doc, 1);
+        let open = s.refresh_comments(&id, &doc, first.clone()).unwrap();
+        assert_eq!(crate::comments::anchor_texts(&open)[&cid], "hello");
+        c.reply_comment(&cid, "CLI", RichText::plain("done")).unwrap();
+        assert!(c.solve_comment(&cid, Some("CLI")));
+        let second = crate::comment_sidecar::Sidecar::after(&first, &c.doc, 2);
+        let updated = s.refresh_comments(&id, &open, second.clone()).unwrap();
+        assert_eq!(updated.comments, c.doc.comments);
+        assert!(s.refresh_comments(&id, &updated, second).is_none());
+        assert!(s.refresh_comments(&id, &updated, first).is_none());
+        assert_eq!(crate::vfs::read_to_string(&path).unwrap(), "hello world\n");
+    }
+
     #[test]
     fn markdown_comments_live_beside_the_file() {
         use crate::comment_sidecar::Sidecar; use crate::model::Reply;
