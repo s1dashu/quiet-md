@@ -645,6 +645,13 @@ impl Workspace {
                     if next != w.tabs.hovered { w.tabs.hovered = next; cx.notify(); }
                 }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { w.activate_tab(id, window, cx); }))
+                .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| {
+                    if matches!(ev, ClickEvent::Mouse(m) if m.down.button == MouseButton::Left)
+                        && ev.modifiers() == Modifiers::default() && w.tabs.double_click_closes(id, ev.click_count()) {
+                        cx.stop_propagation();
+                        w.close_tab(id, window, cx);
+                    }
+                }))
                 .on_mouse_up(MouseButton::Middle, cx.listener(move |w, _, window, cx| w.close_tab(id, window, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, _, cx| { w.tabs.menu = Some((id, crate::design::menu::at_pointer(ev.position))); cx.notify(); }))
                 .on_drag(dragged, |d, _, _, cx| { DRAGGING.with(|g| g.set(Some(d.tab))); cx.new(|_| d.clone()) })

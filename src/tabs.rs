@@ -326,6 +326,9 @@ impl Layout {
         self.panes.iter().enumerate().find_map(|(pi, p)| p.tabs.iter().position(|t| t.id == tab).map(|i| (pi, i)))
     }
     pub fn front(&self) -> u64 { let p = &self.panes[self.focused()]; p.tabs[p.active].id }
+    pub(crate) fn double_click_closes(&self, tab: u64, clicks: usize) -> bool {
+        clicks == 2 && self.strip() && self.front() == tab && !self.front_pinned()
+    }
     pub(crate) fn front_pinned(&self) -> bool { let p = &self.panes[self.focused()]; p.tabs[p.active].pinned }
     /// The pages of the tabs behind.
     pub fn parked_pages(&self) -> Vec<String> { self.panes.iter().flat_map(|p| p.tabs.iter()).filter_map(|t| t.state.as_ref()?.current.clone()).collect() }
@@ -631,6 +634,20 @@ mod tests {
         assert_eq!(active, 2);
         assert!(tabs[active].pinned);
         assert_eq!(super::restore_selection(&mut tabs, 20, |_| true), 0);
+    }
+
+    #[test]
+    fn double_click_closes_only_a_visible_unpinned_front_tab() {
+        let mut l = Layout::default();
+        let first = l.front();
+        assert!(!l.double_click_closes(first, 2));
+        l.panes[0].tabs.push(Tab { id: 999, pinned: false, state: None });
+        assert!(!l.double_click_closes(first, 1));
+        assert!(l.double_click_closes(first, 2));
+        assert!(!l.double_click_closes(first, 3));
+        assert!(!l.double_click_closes(999, 2));
+        l.panes[0].tabs[0].pinned = true;
+        assert!(!l.double_click_closes(first, 2));
     }
 
     #[test]
