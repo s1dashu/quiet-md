@@ -212,6 +212,72 @@ pub fn keep_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
     for b in &mut *new { collect_tables_mut(b, &mut tables); }
     keep_cell_files(&before, &mut tables, root);
     keep_text_files(old, new, root);
+    keep_moved_files(old, new, root);
+}
+
+// After exact matches, a link can have moved between a cell and prose
+// or acquired formatting. Require the same destination AND visible name,
+// and never promote an ordinary link or an extra copy of an attachment.
+fn keep_moved_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
+    use fdl_core::api::doc::model::FileBlock;
+    use std::collections::HashMap;
+    type Key = (String, String);
+    type Index = HashMap<Key, Vec<Option<FileBlock>>>;
+    fn collect(b: &Block, root: &std::path::Path, out: &mut Index) {
+        let mut file = |f: &FileBlock| {
+            let card = Block::new(BlockKind::File(f.clone()), RichText::default());
+            let t = inline_text(render_attachment(&card, root).trim_end(), false);
+            if let [run] = t.runs.as_slice() && let Some(url) = &run.marks.link {
+                out.entry((url.clone(), t.text)).or_default().push(Some(f.clone()));
+            }
+        };
+        if let BlockKind::File(f) = &b.kind { file(f); }
+        for run in &b.text.runs {
+            if let Some(f) = run.marks.inline.as_ref().and_then(|o| o.file()) { file(f); }
+        }
+        for (r, m) in b.text.spans() {
+            if let Some(url) = &m.link { out.entry((url.clone(), b.text.text[r].into())).or_default().push(None); }
+        }
+        if let BlockKind::Table(t) = &b.kind {
+            for child in t.rows.iter().flatten().flat_map(|cell| &cell.blocks) { collect(child, root, out); }
+        }
+        for child in &b.children { collect(child, root, out); }
+    }
+    fn restore(b: &mut Block, files: &HashMap<Key, FileBlock>) {
+        let mut edits = vec![];
+        for (r, m) in b.text.spans() {
+            let Some(url) = &m.link else { continue };
+            let Some(f) = files.get(&(url.clone(), b.text.text[r.clone()].into())) else { continue };
+            let mut marks = m.clone();
+            marks.link = None;
+            marks.inline = Some(fdl_core::api::convert::docxml::to_inline(InlineKind::File(f.clone())));
+            let mut t = RichText::default();
+            t.push("\u{fffc}", marks);
+            edits.push((r, t));
+        }
+        for (r, t) in edits.into_iter().rev() { b.text.replace(r, &t); }
+        if let BlockKind::Table(t) = &mut b.kind {
+            for child in t.rows.iter_mut().flatten().flat_map(|cell| &mut cell.blocks) { restore(child, files); }
+        }
+        for child in &mut b.children { restore(child, files); }
+    }
+    let mut before = Index::new();
+    for b in old { collect(b, root, &mut before); }
+    if !before.values().flatten().any(Option::is_some) { return }
+    let mut after = Index::new();
+    for b in new.iter() { collect(b, root, &mut after); }
+    let mut files = HashMap::new();
+    for (key, mut originals) in before {
+        let Some(current) = after.get(&key) else { continue };
+        if current.len() != originals.len() || !current.contains(&None) || originals.contains(&None) { continue }
+        for kept in current.iter().flatten() {
+            if let Some(i) = originals.iter().position(|o| o.as_ref() == Some(kept)) { originals.swap_remove(i); }
+        }
+        if let Some(Some(f)) = originals.first() && originals.iter().all(|o| o.as_ref() == Some(f)) {
+            files.insert(key, f.clone());
+        }
+    }
+    if !files.is_empty() { for b in new { restore(b, &files); } }
 }
 
 fn keep_text_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
@@ -312,11 +378,13 @@ fn cell_content(cell: &TableCell) -> impl Iterator<Item = &Block> {
 }
 
 fn cell_label(cell: &TableCell) -> String {
-    cell.blocks.iter().map(|b| match &b.kind {
+    cell.blocks.iter().map(|b| if inline_file(b) {
+        b.text.spans().map(|(r, m)| m.inline.as_ref().and_then(|o| o.file()).map_or(&b.text.text[r], |f| f.name.as_str())).collect::<String>()
+    } else { match &b.kind {
         BlockKind::File(f) => f.name.as_str(),
         BlockKind::Image { caption, .. } => caption.as_deref().unwrap_or(""),
         _ => b.text.text.as_str(),
-    }).collect::<Vec<_>>().join("\n")
+    }.to_owned() }).collect::<Vec<_>>().join("\n")
 }
 
 fn headers(t: &Table) -> Vec<String> { t.rows.first().into_iter().flatten().map(cell_label).collect() }

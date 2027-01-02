@@ -1550,6 +1550,38 @@ fn replace_preserves_standalone_and_inline_files() {
 }
 
 #[test]
+fn cli_edits_keep_moved_and_styled_file_sources() {
+    let lib = library(&[]);
+    let file = lib.parent().unwrap().join("Trip.xml");
+    std::fs::write(&file, r#"<title>Trip</title>
+<table><tr><td>Kind</td><td>File</td></tr><tr><td>ticket</td><td><p>Two pages:</p><p><source path="f.pdf" name="A.pdf"/></p></td></tr></table>
+<p>Papers<p><source path="f.pdf" name="B.pdf"/></p></p>
+<p><source path="f.pdf" name="C.pdf"/></p>
+<p><source path="f.pdf" name="D.pdf"/></p>
+<table><tr><td>Kind</td><td>File</td></tr><tr><td>hotel</td><td><source path="f.pdf" name="E.pdf"/></td></tr></table>
+<p>see <source path="f.pdf" name="F.pdf"/></p>"#).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    for n in (1..=6).rev() {
+        let at = format!("Trip#{n}");
+        let md = ok(&lib, &["read", &at]);
+        let line = md.trim_end();
+        let changed = match n {
+            5 => format!("- hotel: {}", line.lines().last().unwrap().split('|').nth(2).unwrap().trim()),
+            4 => format!("**{line}**"),
+            3 => format!("{line}."),
+            _ => line.to_string(),
+        };
+        let result = if n == 6 { quiet(&lib, &["set", &at, "--text", &changed]) }
+            else { quiet(&lib, &["replace", &at, "--md", &changed]) };
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success() || matches!(n, 1 | 2 | 6) && err.contains("error[no_change]"), "{err}");
+    }
+    let saved = ok(&lib, &["read", "Trip", "--as", "xml"]);
+    assert_eq!(saved.matches("<source ").count(), 6, "{saved}");
+    for name in 'A'..='F' { assert!(saved.contains(&format!(r#"name="{name}.pdf""#)), "{saved}"); }
+}
+
+#[test]
 fn replace_preserves_inline_files_beside_matching_links() {
     let lib = library(&[]);
     let file = lib.parent().unwrap().join("Manual.xml");
