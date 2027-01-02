@@ -742,7 +742,13 @@ impl Workspace {
         // A big library's first listing goes on in the background (`loading`).
         let listed = fdl_core::perf::timed("listing", || crate::app::loading::begin(&mut store, cx));
         let start_later = listed.is_none();
-        let entries = listed.unwrap_or_default();
+        let mut resume = false;
+        let entries = listed.unwrap_or_else(|| {
+            if quick || document.is_some() || cfg!(target_family = "wasm") || crate::cloud::sync_first() { return Default::default() }
+            let (rows, ready) = crate::app::loading::preview(&store);
+            resume = ready && !crate::prefs::prefs().start_folder;
+            rows
+        });
         let search = cx.new(|cx| {
             let mut f = TextField::new("搜索", cx);
             f.placeholder_color = Theme::text_disabled();
@@ -984,7 +990,15 @@ impl Workspace {
             None if quick => ws.new_quick_note(window, cx),
             // Still listing: the default page (under the loading layer) until it is done; the
             // window's keys work meanwhile (⌘N and search say it is still loading).
-            None if ws.start_later => { ws.view = View::Default; window.focus(&ws.focus, cx); }
+            None if ws.start_later && !resume => {
+                ws.restore_tree(cx);
+                ws.view = View::Default;
+                window.focus(&ws.focus, cx);
+            }
+            None if resume => {
+                ws.open_start(window, cx);
+                if ws.current.is_none() && ws.opening.is_none() && ws.downloading.is_none() { ws.view = View::Default; }
+            }
             None => ws.open_start(window, cx),
         }
         ws.show_warnings(cx);
@@ -1035,7 +1049,10 @@ impl Workspace {
         self.sort(cx);
         self.load_page_view(cx);
         self.load_cover = matches!(self.view, View::Default | View::Folder);
-        if std::mem::take(&mut self.start_later) && self.current.is_none() && self.view == View::Default { self.open_start(window, cx); }
+        if std::mem::take(&mut self.start_later) {
+            if self.current.is_some() { self.sync_sub_pages(cx); }
+            else if self.view == View::Default && self.opening.is_none() && self.downloading.is_none() { self.open_start(window, cx); }
+        }
         self.show_warnings(cx);
         cx.notify();
     }

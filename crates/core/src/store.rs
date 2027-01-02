@@ -1677,6 +1677,40 @@ impl Store {
     /// Whether `id` is one of this library's documents or folders.
     pub fn has(&self, id: &str) -> bool { self.index.contains_key(id) }
 
+    /// An initial view of the last index, never a replacement for listing the disk.
+    /// Only the selected documents are probed. Their bodies are read by the editor.
+    pub fn startup_rows(&self, targets: &[String]) -> Vec<Entry> {
+        let mut ids = HashSet::new();
+        let mut last = None;
+        for (id, m) in &self.index {
+            if m.local() { continue }
+            if m.folder.is_some() {
+                if m.parent.is_none() { ids.insert(id.as_str()); }
+            } else if targets.is_empty() && m.opened > 0 && last.is_none_or(|v| (m.opened, id) > v) {
+                last = Some((m.opened, id));
+            }
+        }
+        for id in targets.iter().chain(last.map(|(_, id)| id)) {
+            let Some(m) = self.index.get(id) else { continue };
+            if m.local() || m.folder.is_some() || !m.kind.is_doc() || !self.path(id).fs_is_file() || self.cloud_only(id).is_some() { continue }
+            let mut next = Some(id);
+            while let Some(k) = next {
+                let Some(m) = self.index.get(k) else { break };
+                if !ids.insert(k.as_str()) { break }
+                next = m.parent.as_ref();
+            }
+        }
+        ids.into_iter().map(|id| {
+            let meta = self.index[id].clone();
+            let cached = self.parsed.get(id).map(|c| &c.2);
+            let title = meta.folder.clone().unwrap_or_else(|| {
+                if meta.named_by_file() { self.markdown_title(id) }
+                else { cached.map(|c| c.title.clone()).unwrap_or_else(|| stem_of(base_name(&meta.rel)).to_string()) }
+            });
+            Entry { id: id.to_string(), meta, title, icon: cached.and_then(|c| c.icon.clone()), body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] }
+        }).collect()
+    }
+
     /// Every id this library hands out, for `TopFolders` to tell its folders apart.
     pub fn ids(&self) -> impl Iterator<Item = &String> { self.index.keys() }
 
@@ -3612,7 +3646,10 @@ impl Store {
         let mut out = vec![];
         let mut reparsed = false;
         // Those not looked at now (not downloaded yet, in a folder that could not be read) keep what they had.
-        let mut inodes: BTreeMap<String, crate::file_ids::Seen> = self.inodes.iter().filter(|(id, _)| self.index.get(*id).is_some_and(|m| !m.local())).map(|(k, v)| (k.clone(), v.clone())).collect();
+        // Keep the warm file identities in place instead of copying the whole tree twice.
+        let previous = self.inodes.len();
+        self.inodes.retain(|id, _| self.index.get(id).is_some_and(|m| !m.local()));
+        let mut identities_changed = previous != self.inodes.len();
         let mut ids: Vec<String> = self.index.iter().filter(|(_, m)| m.folder.is_none()).map(|(k, _)| k.clone()).collect();
         ids.sort();
         // Each page's 锁定 mark as found (`mark_locks`).
@@ -3633,7 +3670,7 @@ impl Store {
             }
             let md = crate::vfs::metadata(&p).ok();
             if !m.local() && let Some(md) = &md { marks.push((id.clone(), crate::vfs::lock_flag_of(md))); }
-            if !m.local() && let Some(f) = md.as_ref().and_then(|md| crate::file_ids::look(self.inodes.get(&id), &m.rel, &p, md)) { inodes.insert(id.clone(), f); }
+            if !m.local() && let Some(f) = md.as_ref().and_then(|md| crate::file_ids::changed(self.inodes.get(&id), &m.rel, &p, md)) { self.inodes.insert(id.clone(), f); identities_changed = true; }
             let stamp = md.as_ref().and_then(|m| Some((m.modified().ok()?, m.len())));
             // What was read of it before (last launch's cache, #833) is no longer what it holds: gone,
             // whether or not it is read again now, so nothing goes by it (`relocate`, own folders).
@@ -3666,13 +3703,13 @@ impl Store {
         folders.sort_by(|a, b| a.0.cmp(b.0));
         for (id, meta) in folders {
             let p = self.abs(&meta.rel);
-            if let Some(f) = crate::vfs::metadata(&p).ok().and_then(|md| crate::file_ids::look(self.inodes.get(id), &meta.rel, &p, &md)) { inodes.insert(id.clone(), f); }
+            if let Some(f) = crate::vfs::metadata(&p).ok().and_then(|md| crate::file_ids::changed(self.inodes.get(id), &meta.rel, &p, &md)) { self.inodes.insert(id.clone(), f); identities_changed = true; }
             let title = meta.folder.clone().unwrap_or_default();
             // worked out for the list alone: in the index it would read as a change
             let meta = Meta { pictures: galleries.contains(&meta.rel), ..meta.clone() };
             out.push(Entry { id: id.clone(), meta, title, icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
         }
-        if inodes != self.inodes { self.inodes = inodes; self.inodes_due.set(true); }
+        if identities_changed { self.inodes_due.set(true); }
         self.save_inodes();
         if !found.partial {
             for (id, on) in self.mark_locks(&marks, _lock.is_some()) { if let Some(e) = out.iter_mut().find(|e| e.id == id) { e.meta.locked = on; } }
@@ -10948,6 +10985,40 @@ mod tests {
         let mut w = s.tree_writer();
         w.rename(&inner, "新名").unwrap();
         assert!(lib.0.join("外/新名/甲.xml").is_file());
+    }
+
+    #[test]
+    fn startup_shows_roots_and_only_the_selected_branch() {
+        let lib = Lib::new("startup-branch");
+        for path in ["A/inside/last.md", "B/other/skip.md", "root.md"] {
+            let p = lib.0.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "body").unwrap();
+        }
+        let mut s = lib.open();
+        let all = s.list();
+        let id = all.iter().find(|e| e.title == "last").unwrap().id.clone();
+        s.index.get_mut(&id).unwrap().opened = 100;
+        let rows = s.startup_rows(&[]);
+        let mut names: Vec<_> = rows.iter().map(|e| e.title.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["A", "B", "inside", "last"]);
+        assert!(rows.iter().all(|e| e.body.is_empty()));
+        std::fs::remove_file(lib.0.join("A/inside/last.md")).unwrap();
+        assert!(s.startup_rows(&[id]).iter().all(|e| e.meta.folder.is_some()));
+    }
+
+    #[test]
+    fn warm_listing_reuses_unchanged_file_paths() {
+        let lib = Lib::new("warm-identities");
+        let mut s = lib.open();
+        let a = s.create_from(&doc("Warm")).unwrap();
+        s.list();
+        let path = s.inodes[&a].path.as_ptr();
+        let before = s.inodes.clone();
+        s.list();
+        assert_eq!(s.inodes, before);
+        assert_eq!(s.inodes[&a].path.as_ptr(), path);
     }
 
     /// The window's save writes a new title but leaves the file's name (and the links to it)

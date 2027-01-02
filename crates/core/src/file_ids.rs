@@ -50,11 +50,11 @@ pub fn of(path: &Path, m: &crate::vfs::Metadata) -> Option<FileId> {
     Some(FileId { dev, ino, born: nanos(m.created()), size: if m.is_dir() { 0 } else { m.len() }, dir: m.is_dir(), at: nanos(m.modified()).unwrap_or_default() })
 }
 
-/// `of`, taking what was seen before when the file is unchanged at the same path (`at`, size).
-pub fn look(before: Option<&Seen>, rel: &str, path: &Path, m: &crate::vfs::Metadata) -> Option<Seen> {
+/// Only return a replacement when the cached identity needs updating.
+pub fn changed(before: Option<&Seen>, rel: &str, path: &Path, m: &crate::vfs::Metadata) -> Option<Seen> {
     let at = nanos(m.modified()).unwrap_or_default();
-    if let Some(b) = before.filter(|b| b.path == rel && at != 0 && b.id.at == at && b.id.dir == m.is_dir() && (b.id.dir || b.id.size == m.len())) { return Some(b.clone()) }
-    of(path, m).map(|id| Seen { path: rel.to_string(), id })
+    if before.is_some_and(|b| b.path == rel && at != 0 && b.id.at == at && b.id.dir == m.is_dir() && (b.id.dir || b.id.size == m.len())) { return None }
+    of(path, m).map(|id| Seen { path: rel.to_string(), id }).filter(|s| Some(s) != before)
 }
 
 #[cfg(unix)]

@@ -4,6 +4,27 @@
 use {crate::loading::{Load, LISTED_IN_WAIT, WAIT, finish}, crate::store::{ListProgress, Store}, std::{sync::Arc, time::Duration}, web_time::Instant};
 use gpui::*;
 
+/// Never restore a partial tab layout: missing targets, folders and split
+/// panes wait for the verified listing. The sidebar can still show its roots.
+pub(crate) fn preview(store: &crate::shared_store::SharedStore) -> (crate::shared_store::Rows, bool) {
+    use crate::tabs::SavedNode;
+    let saved = store.settings().tabs;
+    let targets = match saved {
+        None => Some(vec![]),
+        Some(v) => match serde_json::from_value::<SavedNode>(v) {
+            Ok(SavedNode::Pane { tabs, active, .. }) if active < tabs.len() => tabs.into_iter().map(|t| t.target).collect::<Option<Vec<_>>>(),
+            _ => None,
+        },
+    };
+    let rows = store.startup_rows(targets.as_deref().unwrap_or_default());
+    let ready = targets.is_some_and(|ids| if ids.is_empty() {
+        crate::entries::last_read(&rows).is_some()
+    } else {
+        ids.iter().all(|id| rows.iter().any(|e| e.id == *id && e.meta.folder.is_none()))
+    });
+    (rows, ready)
+}
+
 /// The entries a new window starts with: listed here when quick enough,
 /// else none for now (`None`): the listing goes on in the background and
 /// every window takes its result (`Workspace::loaded`).

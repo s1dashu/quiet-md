@@ -30,6 +30,8 @@ struct Shared {
     /// listing here reads no document, and whether anything was listed
     /// (after a write) meanwhile.
     loading: bool,
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    loading_writes: Vec<(String, u64)>,
     listed_meanwhile: bool,
     /// `begin_relist` until `end_relist`.
     relisting: bool,
@@ -87,7 +89,7 @@ impl gpui::Global for SharedStore {}
 impl SharedStore {
     pub fn open() -> Self { Self::with_top_folders(TopFolders::load()) }
     pub fn with_top_folders(tops: TopFolders) -> Self {
-        let s = Self(Rc::new(RefCell::new(Shared { tops, active: None, entries: vec![], entries_gen: 0, rows: None, trash: vec![], place_by_hand: true, new_first: false, auto_folders: Default::default(), loading: false, listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)));
+        let s = Self(Rc::new(RefCell::new(Shared { tops, active: None, entries: vec![], entries_gen: 0, rows: None, trash: vec![], place_by_hand: true, new_first: false, auto_folders: Default::default(), loading: false, loading_writes: vec![], listed_meanwhile: false, relisting: false, moved: vec![] })), Arc::new(AtomicBool::new(false)));
         if let Some(r) = s.0.borrow().tops.first() { Store::set_active_dir(&r.path); }
         s.folders_changed();
         s
@@ -391,13 +393,42 @@ impl SharedStore {
     /// The first listing goes off the main thread: until `end_loading`,
     /// `list` reads no document (one opened from the Finder still works).
     #[cfg(not(target_family = "wasm"))]
-    pub fn begin_loading(&self) { let mut sh = self.0.borrow_mut(); sh.loading = true; sh.listed_meanwhile = false; }
+    pub fn begin_loading(&self) {
+        let mut sh = self.0.borrow_mut();
+        sh.loading_writes = sh.tops.folders.iter().filter_map(|r| Some((r.key.clone(), r.store.as_ref()?.writes()))).collect();
+        sh.loading = true;
+        sh.listed_meanwhile = false;
+    }
+
+    pub(crate) fn startup_rows(&self, targets: &[String]) -> Rows {
+        let mut rows = vec![];
+        let mut seen = std::collections::HashSet::new();
+        for r in &self.0.borrow().tops.folders {
+            let Some(s) = &r.store else { continue };
+            for mut e in s.startup_rows(targets) {
+                // The full listing separates ids shared by more than one library.
+                if !seen.insert(e.id.clone()) { return Rows::default() }
+                e.top = r.key.clone();
+                rows.push(e);
+            }
+        }
+        let mut rows = self.with_top_rows(rows);
+        rows.sort_by(crate::entries::newest_first);
+        Arc::new(rows)
+    }
     /// Takes over each top-level folder's `tree_writer` that listed it; true
     /// when something was written (and listed) meanwhile, so a `list` is due.
     #[cfg(not(target_family = "wasm"))]
     pub fn end_loading(&self, done: Vec<(String, Store)>) -> bool {
         let mut sh = self.0.borrow_mut();
-        for (key, w) in done { if let Some(s) = sh.tops.store(&key) { s.adopt(w); } }
+        let versions = std::mem::take(&mut sh.loading_writes);
+        for (key, w) in done {
+            if let Some(s) = sh.tops.store(&key) {
+                if versions.iter().any(|(k, n)| k == &key && *n != s.writes()) {
+                    sh.listed_meanwhile = true;
+                } else { s.adopt(w); }
+            }
+        }
         sh.loading = false;
         std::mem::take(&mut sh.listed_meanwhile)
     }

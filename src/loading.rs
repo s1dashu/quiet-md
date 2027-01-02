@@ -36,7 +36,7 @@ pub const LISTED_IN_WAIT: usize = 3000;
 /// Nothing moves for a listing done sooner than this.
 pub const SHOW_AFTER: Duration = Duration::from_millis(300);
 const FADE_IN: Duration = Duration::from_millis(220);
-const FADE_OUT: Duration = Duration::from_millis(420);
+const FADE_OUT: Duration = Duration::from_millis(100);
 
 /// What the loading layer looks like at a moment. The layer is a cover in
 /// the page's colour (so the empty page under it never shows) with the
@@ -297,6 +297,7 @@ mod tests {
         // Taken in, but no frame drawn yet (the main thread was busy): still fully there.
         assert_eq!(Phase::at(s, Some(done), None, done + ms(600)), Phase::Fading { cover: 1., content: 1. });
         let drawn = done + ms(600);
+        assert_eq!(Phase::at(s, Some(done), Some(drawn), drawn + ms(100)), Phase::Gone);
         let mid = Phase::at(s, Some(done), Some(drawn), drawn + FADE_OUT / 2);
         assert!(matches!(mid, Phase::Fading { cover, content } if (cover - 0.5).abs() < 0.01 && content == 1.), "{mid:?}");
         assert!(!mid.loading() && mid.moving());
@@ -350,6 +351,20 @@ mod tests {
         let writer = store.top_writer("k").unwrap();
         store.begin_loading();
         assert!(!store.end_loading(vec![("k".into(), writer)]));
+        // The editor saves after the worker read the old file. Its index and
+        // the rows handed back to the window must describe the new revision.
+        let id = after.iter().find(|e| e.title == "n0").unwrap().id.clone();
+        let other = after.iter().find(|e| e.title == "n1").unwrap().id.clone();
+        assert_eq!(store.startup_rows(&[id.clone(), other]).iter().filter(|e| e.meta.folder.is_none()).count(), 2);
+        let mut writer = store.top_writer("k").unwrap();
+        store.begin_loading();
+        let stale = writer.list_with(None, true);
+        let mut doc = store.load_for_edit(&id, false).unwrap();
+        doc.blocks[0].text = fdl_core::api::doc::model::RichText::plain("edited during startup");
+        store.save(&id, &doc).unwrap();
+        let rows = super::finish(&mut store, vec![("k".into(), writer, stale)]);
+        assert!(rows.iter().any(|e| e.id == id && e.body.contains("edited during startup")));
+        assert!(store.load(&id).unwrap().plain_text().contains("edited during startup"));
         Store::set_active_dir(&active);
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
