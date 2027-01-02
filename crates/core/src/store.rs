@@ -380,6 +380,9 @@ pub struct Store {
     /// `.xml` and `.sqlite` files looked inside (`shown::ours`) this session, by path:
     /// ours (`None`), or not as the file was then (its time and size).
     checked: HashMap<String, Option<(web_time::SystemTime, u64)>>,
+    /// Files of the index the last `list` left out (ignored since, in a folder of attachments), by path:
+    /// their entries are kept, but there is no page to open by them (`open_local`).
+    unlisted: HashSet<String>,
     /// Each listed page's and folder's file as `list` last found it or this library last wrote
     /// it, by id (`file_ids`): a file renamed or moved outside this library (in the Finder, or
     /// through a top-level folder nested in or holding this one) is known by it where it turns
@@ -1774,7 +1777,7 @@ impl Store {
         let trash = checked_trash(load_json(&base.join("trash").join("index.json"), "回收站索引", &mut warnings));
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
-        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
+        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), unlisted: HashSet::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
             v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
@@ -3505,14 +3508,15 @@ impl Store {
             loop { keys.insert(format!("{up}/")); match up.rsplit_once('/') { Some((p, _)) => up = p, None => break } }
         }
         // A folder of pictures or PDFs shows too (a folder page opens pictures as a 瀑布流), and so do the folders it is
-        // in, unless every one in it is a document's or it is where the vault keeps attachments.
+        // in, unless it holds pictures alone, every one a document's, or it is where the vault keeps attachments. A PDF
+        // is a page of its own, and a link to it (a README listing the papers beside it) doesn't make it an attachment.
         // One of pictures alone, no PDF among them, is a gallery.
         let mut galleries: HashSet<String> = HashSet::new();
         if !found.pictured.is_empty() {
             let used = self.pictures_used();
             let attach = self.top_dir.join(".obsidian").fs_is_dir().then(|| crate::markdown::Attach::of(&self.top_dir));
             let shown: Vec<String> = found.pictured.iter()
-                .filter(|(d, pics)| pics.iter().any(|p| !used.contains(p)) && !attach.as_ref().is_some_and(|a| a.folder(&self.abs(layout::parent_rel(d))) == self.abs(d)))
+                .filter(|(d, pics)| pics.iter().any(|p| is_pdf_name(p) || !used.contains(p)) && !attach.as_ref().is_some_and(|a| a.folder(&self.abs(layout::parent_rel(d))) == self.abs(d)))
                 .map(|(d, _)| d.clone()).collect();
             for d in &shown {
                 let mut up = d.as_str();
@@ -3587,6 +3591,7 @@ impl Store {
         let pending: HashSet<&str> = found.pending.iter().map(String::as_str).collect();
         // A folder that could not be read keeps what was listed in it.
         let shown = |k: &str| keys.contains(k) || (found.partial && !hidden(k));
+        self.unlisted = self.index.values().filter(|m| !m.local() && m.folder.is_none() && !shown(&m.rel)).map(|m| m.rel.clone()).collect();
         let mut out = vec![];
         let mut reparsed = false;
         // Those not looked at now (not downloaded yet, in a folder that could not be read) keep what they had.
@@ -3695,6 +3700,7 @@ impl Store {
             _ => spare.push(c),
         } }
         self.checked.extend(from.checked.drain());
+        self.unlisted = take(&mut from.unlisted);
         self.inodes.extend(std::mem::take(&mut from.inodes));
         from.inodes_due.set(false);
         self.inodes_due.set(true);
@@ -4426,7 +4432,7 @@ impl Store {
 
     /// 打开 a file where it is (本机文件): its document id, the one
     /// it already has when it was opened before. A file inside the library
-    /// is the library's document.
+    /// is the library's document, unless `list` leaves it out (`unlisted`).
     pub fn open_local(&mut self, path: &std::path::Path) -> Result<String> {
         // Windows canonical paths are `\\?\C:\…`: keep the ordinary form, which
         // the Explorer and the title show.
@@ -4436,7 +4442,7 @@ impl Store {
         // The folder in the same form: a page of its own opened from the Explorer is that page, not
         // a file from outside in a window of its own beside the main one.
         if let Some(rel) = self.top_dir.fs_canonicalize().ok().map(crate::vfs::plain).and_then(|r| path.strip_prefix(r).ok().map(|p| p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")))
-            && let Some((id, _)) = self.index.iter().find(|(_, m)| !m.local() && m.rel == rel) {
+            && let Some((id, _)) = self.index.iter().find(|(_, m)| !m.local() && m.rel == rel && !self.unlisted.contains(&rel)) {
             let id = id.clone();
             self.index.get_mut(&id).unwrap().opened = now();
             self.save_local(&self.local_state())?;
@@ -6336,11 +6342,11 @@ mod tests {
         for p in ["文献/读过.PDF", "文献/副本.PDF"] { assert_eq!(crate::vfs::read(lib.0.join(p)).unwrap(), bytes, "{p}"); }
     }
 
-    /// A folder whose PDFs are all a document's attachments stays out, as one of pictures does; with one that no
-    /// document links to, it shows, all of them in it.
+    /// A PDF is a page of its own: its folder shows whether or not a document links to it (a README listing
+    /// the papers beside it), and a link to one opens the page listed.
     #[test]
-    fn a_folder_of_attached_pdfs_stays_out() {
-        let lib = Lib::new("pdf-attached");
+    fn a_folder_of_linked_pdfs_shows() {
+        let lib = Lib::new("pdf-linked");
         let s = lib.open();
         crate::vfs::create_dir_all(lib.0.join("attachments")).unwrap();
         crate::vfs::write(lib.0.join("attachments/a.pdf"), "%PDF").unwrap();
@@ -6350,9 +6356,35 @@ mod tests {
         let mut s = lib.open();
         s.list();
         let titles = |s: &mut Store| { let mut t: Vec<String> = s.list().into_iter().map(|e| e.title).collect(); t.sort(); t };
-        assert_eq!(titles(&mut s), ["note", "top"]);
+        assert_eq!(titles(&mut s), ["a", "attachments", "note", "top"]);
         crate::vfs::write(lib.0.join("attachments/b.pdf"), "%PDF").unwrap();
         assert_eq!(titles(&mut s), ["a", "attachments", "b", "note", "top"]);
+        let id = s.open_local(&lib.0.join("attachments/a.pdf")).unwrap();
+        assert!(s.list().iter().any(|e| e.id == id && !e.meta.local()));
+    }
+
+    /// A file of the library no longer listed (its folder ignored since) keeps its entry; a link to it opens
+    /// it where it is, as a page `list` has, and as the library's page again once that is listed.
+    #[test]
+    fn a_file_no_longer_listed_opens_where_it_is() {
+        let lib = Lib::new("pdf-unlisted");
+        drop(lib.open());
+        crate::vfs::create_dir_all(lib.0.join("papers")).unwrap();
+        let file = lib.0.join("papers/a.pdf");
+        crate::vfs::write(&file, "%PDF").unwrap();
+        let mut s = lib.open();
+        let page = s.list().into_iter().find(|e| e.meta.pdf()).unwrap().id;
+        assert_eq!(s.open_local(&file).unwrap(), page);
+        crate::vfs::write(lib.0.join(".gitignore"), "papers/\n").unwrap();
+        // listed off the main thread, as the app does
+        let mut w = s.tree_writer();
+        assert!(w.list().is_empty());
+        s.adopt(w);
+        let id = s.open_local(&file).unwrap();
+        assert!(s.list().iter().any(|e| e.id == id && e.meta.local() && e.meta.pdf()));
+        crate::vfs::remove_file(lib.0.join(".gitignore")).unwrap();
+        s.list();
+        assert_eq!(s.open_local(&file).unwrap(), page);
     }
 
     /// Code (T68): listed under its whole name in the folders that hold it, never read or written by the store;
@@ -10364,7 +10396,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.to_path_buf(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), reads_as: Default::default(), comment_seen: Default::default(), parsed: Default::default(), checked: HashMap::new(), unlisted: HashSet::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default(), saving: Default::default(), outside: Default::default(), marks: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }
