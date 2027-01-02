@@ -115,6 +115,10 @@ impl Workspace {
             }
             crumbs = crumbs.child(sep()).child(link(e.id.clone(), display_title(&e.title), Some(e.id.clone())));
         }
+        if let Some(r) = self.rename.as_ref().filter(|r| r.at == crate::app::RenameAt::Crumb && r.id == id) {
+            return crumbs.when(!own, |d| d.child(sep())).child(div().relative().min_w(px(72.)).w(px(180.)).px(px(4.)).h(px(20.)).overflow_hidden()
+                .children(crate::devtools::anchor_probe("rename-crumb")).child(r.field.clone()));
+        }
         // the folder's own pictures open: its name leads back to its page
         let title = if self.folder_page.read(cx).pictures_open(&id) {
             if !own { crumbs = crumbs.child(sep()); }
@@ -198,7 +202,7 @@ impl Workspace {
         let sub = crate::app::session::row_sort_sub();
         let info = FolderMenu {
             pos: m.pos, corner: m.corner, page,
-            create: m.from.is_none(),
+            create: m.from.is_none() || m.from.as_deref() == Some("folder-card-context"),
             kind: self.folder_kind(&m.id),
             pinned: self.entries.iter().any(|e| e.id == m.id && e.meta.pinned),
             template: crate::templates::can_save_as(&self.entries, &m.id),
@@ -241,7 +245,11 @@ impl Workspace {
             RowAct::NewFolder => { self.row_menu = None; self.new_folder(Some(id), window, cx); }
             RowAct::Open(OpenIn::Window) => { self.open_in(&id, OpenIn::Window, window, cx); }
             RowAct::Open(how) => { self.row_menu = None; self.open_in(&id, how, window, cx); }
-            RowAct::Rename => self.start_rename(&id, window, cx),
+            RowAct::Rename => {
+                let card = self.row_menu.as_ref().and_then(|m| m.from.as_deref()).is_some_and(|k| k == "folder-card-context" || k.starts_with("page-fmore-"));
+                if card { self.rename_at(&id, crate::app::RenameAt::Card, window, cx); }
+                else { self.start_rename(&id, window, cx); }
+            }
             RowAct::Cover => self.open_folder_cover(&id, window, cx),
             RowAct::Subfolders => { self.row_menu = None; self.toggle_note_subfolders(window, cx); }
             RowAct::Duplicate => self.duplicate_doc(&id, window, cx),

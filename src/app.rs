@@ -444,8 +444,11 @@ pub type AfterSave = Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Wo
 struct ListedDocs { root: String, entries: crate::shared_store::Rows, trash: Vec<crate::store::TrashEntry>, warnings: Vec<String> }
 struct DeletedDocs { deleted: Vec<String>, errors: Vec<String>, changes: Vec<crate::store::FileDelta> }
 
-/// Inline 重命名 of a sidebar row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenameAt { Row, Card, Crumb }
+
 pub struct Rename {
+    at: RenameAt,
     pub id: String,
     pub field: Entity<TextField>,
     _subs: Vec<Subscription>,
@@ -1851,6 +1854,10 @@ impl Workspace {
 
     /// 重命名: the row's title turns into an input; Enter or clicking away saves, Esc cancels.
     pub fn start_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename_at(id, RenameAt::Row, window, cx);
+    }
+
+    fn rename_at(&mut self, id: &str, at: RenameAt, window: &mut Window, cx: &mut Context<Self>) {
         // A top-level folder's row renames its folder on disk (2.11), where that is allowed.
         if crate::shared_store::top_of_row(id).is_some_and(|k| !self.store.can_rename_folder_top(k)) { return; }
         // 锁定: keeps its name (a page with children, its folder's too)
@@ -1858,6 +1865,11 @@ impl Workspace {
         let Some(title) = self.entries.iter().find(|e| e.id == id).map(|e| e.title.trim().to_string()) else { return };
         let field = cx.new(|cx| {
             let mut f = TextField::new(crate::model::UNTITLED, cx);
+            match at {
+                RenameAt::Row => {}
+                RenameAt::Card => { f.size = 15.; f.line_height = 22.; }
+                RenameAt::Crumb => { f.size = crate::ui::CRUMB_SIZE; f.line_height = 20.; f.color = crate::ui::crumb_page(); }
+            }
             f.set_text(&title, cx);
             f.select_all_text(cx);
             f
@@ -1872,9 +1884,9 @@ impl Workspace {
             }),
             cx.on_blur(&focus, window, |w, window, cx| w.finish_rename(true, window, cx)),
         ];
-        self.rename = Some(Rename { id: id.to_string(), field, _subs: subs });
+        self.rename = Some(Rename { at, id: id.to_string(), field, _subs: subs });
         // The row may be hidden: show it in the sidebar, unless 三栏's column has it, where it is edited.
-        if !self.notes_shows(id) {
+        if at == RenameAt::Row && !self.notes_shows(id) {
             self.sidebar_open = true;
             self.reveal_in_tree(id, cx);
         }

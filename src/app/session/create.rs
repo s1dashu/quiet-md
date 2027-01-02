@@ -139,7 +139,7 @@ impl Workspace {
                 // Select and open the new folder (like 新建文档), then focus its name
                 // field. open_folder focuses the pane, so start_rename must follow it.
                 if self.open_in(&id, crate::shell::OpenIn::Here, window, cx) {
-                    self.start_rename(&id, window, cx);
+                    self.rename_at(&id, crate::app::RenameAt::Crumb, window, cx);
                 }
             }
             Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx),

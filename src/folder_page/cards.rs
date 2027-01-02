@@ -45,6 +45,7 @@ pub(crate) enum CardAct {
     Behind(String),
     /// A right click at a point: its menu there.
     Menu(String, Point<Pixels>),
+    FolderMenu(String, Point<Pixels>),
     /// Its "…" (the button's key, whose bounds it hangs from).
     More(String, String),
     /// A folder's "+": a new document inside.
@@ -68,6 +69,7 @@ pub(crate) type OnCard = Rc<dyn Fn(CardAct, &mut Window, &mut App)>;
 /// What the window says about the cards this frame.
 #[derive(Clone)]
 pub(crate) struct CardEnv {
+    pub rename: Option<(String, Entity<crate::input::TextField>)>,
     pub entries: Entries,
     pub store: SharedStore,
     pub batch: Entity<Batch>,
@@ -548,10 +550,20 @@ impl FolderPage {
         let batch = env.batch_on(cx);
         let float = !counted && !batch;
         let room = if float { reveal * (2. * crate::design::geo().tool_h + 8.) } else { 0. };
+        let field = env.rename.as_ref().filter(|(target, _)| *target == id);
+        let name = if let Some((_, field)) = field {
+            field.update(cx, |f, _| f.color = ink);
+            div().id("rename-folder-card").relative().h(px(22.)).w_full().overflow_hidden()
+                .children(crate::devtools::anchor_probe("rename-card")).child(field.clone())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation()).into_any_element()
+        } else {
+            div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)
+                .overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))).into_any_element()
+        };
         let label = div().absolute().left(px(16.)).right(px(14.)).bottom(px(14. - lift)).flex().items_end().gap(px(8.))
             .child(div().flex_1().min_w_0().mr(px(room)).flex().flex_col()
-                .child(div().text_size(px(15.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).text_color(ink)
-                    .overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))))
+                .child(name)
                 .when(counted, |d| d.child(div().text_size(px(12.)).line_height(px(18.)).text_color(ink2).child(counted_as))))
             // touch: no hover to show them by (a long press is the folder's menu), and they would take the name's room
             .when(!batch && !crate::design::touch(), |d| d.child(div().flex().items_end().gap(px(8.)).when(float, |b| b.absolute().right_0().bottom_0())
@@ -578,7 +590,10 @@ impl FolderPage {
             }})
             .on_mouse_up(MouseButton::Middle, env.behind(&id))
             .on_click(env.click(&id, true))
-            .when(!batch, |d| d.on_mouse_down(MouseButton::Right, env.right(&id)))
+            .when(!batch, |d| d.on_mouse_down(MouseButton::Right, {
+                let (id, to) = (id.clone(), env.to.clone());
+                move |ev, window, cx| to(CardAct::FolderMenu(id.clone(), ev.position), window, cx)
+            }))
             .child(back).children(photo).children(title).child(front).child(label).children(check)
             // Touch: a long press picks it up (a phone's page: its menu first, `phone.rs`).
             .when(!batch && crate::design::touch(), |d| d.child((env.hold)(&id)))

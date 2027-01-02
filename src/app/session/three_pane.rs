@@ -419,7 +419,7 @@ impl Workspace {
         let rule = i > 0 && !heading && !lit(i) && !lit(i - 1);
         let ring = selected && crate::design::focus::visible() && n.focus.is_focused(window);
         let menu = self.row_menu.as_ref().is_some_and(|m| m.id == id && m.from.is_none());
-        let renaming = self.rename.as_ref().filter(|x| x.id == id).map(|x| x.field.clone());
+        let renaming = self.rename.as_ref().filter(|x| x.at == crate::app::RenameAt::Row && x.id == id).map(|x| x.field.clone());
         let when = if e.meta.modified > 0 { e.meta.modified } else { e.meta.opened };
         let excerpt = excerpt(&e.body, &e.title);
         let parent = e.meta.parent.clone();

@@ -365,7 +365,7 @@ impl Workspace {
         let selected = (self.view == View::Doc && (self.current.as_deref() == Some(e.id.as_str()) || (note.is_some() && self.current.as_deref() == note))) || (self.view == View::Folder && self.folder_current.as_deref() == Some(e.id.as_str()))
             // the open page is inside this folded folder (`here_row`, #556)
             || (key == "doc" && self.sidebar.read(cx).here.as_deref() == Some(e.id.as_str()));
-        let renaming = self.rename.as_ref().filter(|r| r.id == e.id && !self.notes_shows(&e.id)).map(|r| r.field.clone());
+        let renaming = self.rename.as_ref().filter(|r| r.at == crate::app::RenameAt::Row && r.id == e.id && !self.notes_shows(&e.id)).map(|r| r.field.clone());
         let title = match renaming {
             // The field opens with the text exactly where the name was (2 + 1 + 6 = the
             // label's 9): a white well with a thin edge, wrapped in a soft focus ring.

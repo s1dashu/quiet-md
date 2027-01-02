@@ -14,6 +14,7 @@ impl Workspace {
         let to = Rc::new(move |a, window: &mut Window, cx: &mut App| { let _ = ws.update(cx, |w, cx| w.card_act(a, window, cx)); });
         let hold_ws = cx.entity();
         CardEnv {
+            rename: self.rename.as_ref().filter(|r| r.at == crate::app::RenameAt::Card).map(|r| (r.id.clone(), r.field.clone())),
             entries: self.entries.clone(),
             store: self.store.clone(),
             batch: self.batch.clone(),
@@ -34,6 +35,12 @@ impl Workspace {
             CardAct::Click { id, modifiers, folder: true } => if batch { self.card_click(&id, window, cx) } else { self.open_in(&id, crate::shell::OpenIn::click(&modifiers, cx), window, cx); },
             CardAct::Click { id, modifiers, folder: false } => if modifiers.secondary(cx) && !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); } else { self.card_click(&id, window, cx) },
             CardAct::Behind(id) => if !batch { self.open_in(&id, crate::shell::OpenIn::Behind, window, cx); },
+            CardAct::FolderMenu(id, at) => {
+                let mut m = self.row_menu_at(id, at, false, window);
+                m.from = Some("folder-card-context".into());
+                self.row_menu = Some(m);
+                cx.notify();
+            }
             CardAct::Menu(id, at) => {
                 self.row_menu = Some(self.row_menu_at(id, at, false, window));
                 cx.notify();
