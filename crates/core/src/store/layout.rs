@@ -91,8 +91,8 @@ pub(super) struct Scan {
     /// their own to show a folder of attachments (`pictured`).
     pub pdfs: Vec<String>,
     /// Of `empty`, the folders with pictures (`shown::PICTURES`) or PDFs in them, at any depth, and those
-    /// directly in each (files relative to the library): a folder of them shows unless every
-    /// one in it is a document's (`Store::list_with`).
+    /// directly in each (files relative to the library): a folder of them shows unless it holds
+    /// pictures alone, every one a document's (`Store::list_with`).
     pub pictured: Vec<(String, Vec<String>)>,
 }
 
