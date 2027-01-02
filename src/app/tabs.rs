@@ -647,7 +647,13 @@ impl Workspace {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, window, cx| { w.activate_tab(id, window, cx); }))
                 .on_click(cx.listener(move |w, ev: &ClickEvent, window, cx| {
                     if matches!(ev, ClickEvent::Mouse(m) if m.down.button == MouseButton::Left)
-                        && ev.modifiers() == Modifiers::default() && w.tabs.double_click_closes(id, ev.click_count()) {
+                        && ev.modifiers() == Modifiers::default() {
+                        if w.tabs.clicked_front(id, ev.click_count()) && w.sidebar_open && w.view == View::Doc
+                            && crate::prefs::prefs().reveal_clicked_tab && let Some(doc) = &w.current {
+                            let row = if w.notes.width > 0. { w.notes.folder.clone() } else { Some(w.row_of(doc)) };
+                            if let Some(row) = row { w.reveal_sidebar_row(row, window, cx); }
+                        }
+                        if !w.tabs.double_click_closes(id, ev.click_count()) { return }
                         cx.stop_propagation();
                         w.close_tab(id, window, cx);
                     }
@@ -958,6 +964,7 @@ impl Workspace {
     /// phone, not 专注模式), and the panes behind it, drawn now with their own state swapped in.
     pub(crate) fn begin_panes(&mut self, tiled: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<(u64, AnyElement)> {
         self.tabs.compact.set(!tiled);
+        self.tabs.always_show_tabs = crate::prefs::always_show_tabs();
         let total = f32::from(window.viewport_size().width) - self.sidebar_room(window);
         // measured afresh as this frame draws them
         { let vs = window.viewport_size(); let room = px(self.sidebar_room(window));

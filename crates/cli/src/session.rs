@@ -959,7 +959,15 @@ impl Session {
         let items = blocks::items(&d.doc);
         let mut targets = items.iter();
         let before: Vec<_> = old.iter().filter_map(|id| targets.find(|it| it.block.id == *id).map(|it| it.block)).collect();
-        blocks::keep_files(&before, &mut new, &self.top_dir(&d.top));
+        let lost_file = blocks::keep_files(&before, &mut new, &self.top_dir(&d.top));
+        if !flag(a, "force") {
+            let mut lost = blocks::replacement_losses(&before, &new);
+            if lost_file { lost.push("attachment"); }
+            if !lost.is_empty() {
+                return Err(fail("confirm", format!("replacement would lose: {}", lost.join(", ")))
+                    .hint("inspect the original with read --as xml; narrow the range or add --force only to discard these features"));
+            }
+        }
         let ids: Vec<BlockId> = new.iter().map(|b| b.id).collect();
         self.edit(i, |core| { core.insert_blocks_at(new, old[0], DropPlace::Before); for id in &old { core.delete_block(*id); } Ok(()) })?;
         let mut result = json!({ "path": self.docs[i].path, "replaced": old.len(), "inserted": self.refs(i, &ids) });

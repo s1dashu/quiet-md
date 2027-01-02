@@ -195,10 +195,56 @@ pub fn from_markdown(md: &str, alt: bool) -> Vec<Block> {
     fdl_core::api::convert::paste::markdown_to_blocks(md, off)
 }
 
+// Markdown can omit entire blocks. Compare the replacement after attachment
+// recovery, including content nested in cells, before mutating the editor.
+pub fn replacement_losses(old: &[&Block], new: &[Block]) -> Vec<&'static str> {
+    use std::collections::BTreeMap;
+    type Counts = BTreeMap<&'static str, usize>;
+    fn visit(b: &Block, cell: bool, counts: &mut Counts) {
+        let mut add = |kind| *counts.entry(kind).or_default() += 1;
+        if b.bg.is_some() || b.text.runs.iter().any(|r| r.marks.text_color.is_some() || r.marks.bg_color.is_some()) { add("colors"); }
+        use fdl_core::api::doc::model::Align;
+        if b.align == Align::Justify || (!cell && b.align != Align::Left && !matches!(b.kind, BlockKind::Image { .. })) { add("align"); }
+        for r in &b.text.runs {
+            match r.marks.inline.as_ref().map(|o| &o.kind) {
+                Some(InlineKind::Reminder(_)) => add("reminder"),
+                Some(InlineKind::Button(_)) => add("button"),
+                Some(InlineKind::Other { .. }) => add("inline_object"),
+                _ => {}
+            }
+        }
+        match &b.kind {
+            BlockKind::Board(_) => add("board"),
+            BlockKind::Countdown(_) => add("countdown"),
+            BlockKind::SubPageList => add("sub_pages"),
+            BlockKind::DataTable(_) => add("data_table"),
+            BlockKind::Html(_) => add("html"),
+            BlockKind::Grid | BlockKind::Column { .. } => add("columns"),
+            BlockKind::Raw { .. } => add("raw"),
+            BlockKind::Embed { .. } => add("embed"),
+            BlockKind::Table(t) => {
+                for c in t.rows.iter().flatten() {
+                    if c.colspan > 1 || c.rowspan > 1 { *counts.entry("merged_cells").or_default() += 1; }
+                    if c.bg.is_some() || c.valign.is_some() { *counts.entry("cell_format").or_default() += 1; }
+                    for child in &c.blocks { visit(child, true, counts); }
+                }
+            }
+            BlockKind::Heading { .. } | BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Callout { .. } | BlockKind::Quote | BlockKind::Todo { .. } if cell => add("cell_structure"),
+            _ => {}
+        }
+        for child in &b.children { visit(child, cell, counts); }
+    }
+    let (mut before, mut after) = (Counts::new(), Counts::new());
+    for b in old { visit(b, false, &mut before); }
+    if before.is_empty() { return vec![] }
+    for b in new { visit(b, false, &mut after); }
+    before.into_iter().filter_map(|(k, n)| (after.get(k).copied().unwrap_or(0) < n).then_some(k)).collect()
+}
+
 /// Only links emitted by the replaced range can become attachments. Match the
 /// rendered label and marks, including the URL, so edits to surrounding prose
 /// and added paragraphs don't break the match. Consume each occurrence once.
-pub fn keep_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
+pub fn keep_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) -> bool {
     fn collect_tables<'a>(b: &'a Block, out: &mut Vec<&'a Table>) {
         if let BlockKind::Table(t) = &b.kind { out.push(t); }
         for child in &b.children { collect_tables(child, out); }
@@ -212,13 +258,13 @@ pub fn keep_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
     for b in &mut *new { collect_tables_mut(b, &mut tables); }
     keep_cell_files(&before, &mut tables, root);
     keep_text_files(old, new, root);
-    keep_moved_files(old, new, root);
+    keep_moved_files(old, new, root)
 }
 
 // After exact matches, a link can have moved between a cell and prose
 // or acquired formatting. Require the same destination AND visible name,
 // and never promote an ordinary link or an extra copy of an attachment.
-fn keep_moved_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
+fn keep_moved_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) -> bool {
     use fdl_core::api::doc::model::FileBlock;
     use std::collections::HashMap;
     type Key = (String, String);
@@ -263,10 +309,23 @@ fn keep_moved_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
     }
     let mut before = Index::new();
     for b in old { collect(b, root, &mut before); }
-    if !before.values().flatten().any(Option::is_some) { return }
+    if !before.values().flatten().any(Option::is_some) { return false }
     let mut after = Index::new();
     for b in new.iter() { collect(b, root, &mut after); }
     let mut files = HashMap::new();
+    // A removed destination is an edit. A file becoming a plain link
+    // to the same destination needs confirmation, even after a rename.
+    fn totals(index: &Index) -> HashMap<String, (usize, usize)> {
+        let mut counts = HashMap::new();
+        for ((url, _), entries) in index {
+            let (files, links) = counts.entry(url.clone()).or_insert((0, 0));
+            for entry in entries {
+                if entry.is_some() { *files += 1 } else { *links += 1 }
+            }
+        }
+        counts
+    }
+    let original_counts = totals(&before);
     for (key, mut originals) in before {
         let Some(current) = after.get(&key) else { continue };
         if current.len() != originals.len() || !current.contains(&None) || originals.contains(&None) { continue }
@@ -277,7 +336,16 @@ fn keep_moved_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
             files.insert(key, f.clone());
         }
     }
-    if !files.is_empty() { for b in new { restore(b, &files); } }
+    if !files.is_empty() {
+        after.clear();
+        for b in new {
+            restore(b, &files);
+            collect(b, root, &mut after);
+        }
+    }
+    totals(&after).into_iter().any(|(url, (files, links))| {
+        original_counts.get(&url).is_some_and(|&(f, l)| files < f && links > l)
+    })
 }
 
 fn keep_text_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {

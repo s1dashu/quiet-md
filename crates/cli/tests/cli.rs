@@ -1533,6 +1533,10 @@ fn replace_preserves_standalone_and_inline_files() {
     std::fs::write(&file, xml).unwrap();
     ok(&lib, &["import", file.to_str().unwrap()]);
     let md = ok(&lib, &["read", "Trip#1", "--section"]);
+    let renamed = md.replace("[Ticket.pdf]", "[New name]");
+    let (_, err) = failure(&lib, &["replace", "Trip#1", "--section", "--md", &renamed]);
+    assert!(err.contains("error[confirm]") && err.contains("attachment"), "{err}");
+    assert_eq!(ok(&lib, &["read", "Trip#1", "--section"]), md);
     let edit = md.replace("Bring", "New paragraph\n\nTake").replace("A copy", "一份");
     ok(&lib, &["replace", "Trip#1", "--section", "--md", &edit]);
     let saved = ok(&lib, &["read", "Trip", "--as", "xml"]);
@@ -1689,7 +1693,11 @@ fn nested_table_cards_survive_edits_beside_them() {
         assert!(saved.contains(close) && saved.contains("edited"), "{saved}");
         assert_eq!(ok(&lib, &["read", "Demo#1"]), edited);
         let removed = edited.split_once("edited<br>").unwrap().0.to_owned() + "edited |\n";
-        ok(&lib, &["replace", "Demo#1", "--md", &removed]);
+        // Dropping the cards also flattens the surrounding quote or callout.
+        let (_, err) = failure(&lib, &["replace", "Demo#1", "--md", &removed]);
+        assert!(err.contains("cell_structure"), "{err}");
+        assert_eq!(ok(&lib, &["read", "Demo", "--as", "xml"]), saved);
+        ok(&lib, &["replace", "Demo#1", "--md", &removed, "--force"]);
         let saved = ok(&lib, &["read", "Demo", "--as", "xml"]);
         assert!(!saved.contains("a.pdf") && !saved.contains("a.png"), "{saved}");
     }
@@ -1884,4 +1892,42 @@ fn table_in_callout_and_inline_cell_files_survive_read_replace() {
     }
     let xml = ok(&lib, &["read", "Trip", "--as", "xml"]);
     for src in ["f.pdf", "g.pdf"] { assert!(xml.contains(&format!("<source path=\"{src}\"")), "{xml}"); }
+}
+
+#[test]
+fn replace_requires_confirmation_for_invisible_blocks_even_in_dry_runs() {
+    let lib = library(&[]);
+    let file = lib.parent().unwrap().join("Trip.xml");
+    std::fs::write(&file, r#"<title>Trip</title><h2>Plan</h2><p>Our route:</p>
+<whiteboard type="excalidraw">{"type":"excalidraw","elements":[]}</whiteboard>
+<countdown duration="600"/><sub-page-list/><p>Bring water.</p>"#).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let read = || ok(&lib, &["read", "Trip", "--as", "xml"]);
+    let before = read();
+    let md = ok(&lib, &["read", "Trip#Plan", "--section"]);
+    let args = ["replace", "Trip#Plan", "--section", "--md", &md];
+    for dry in [true, false] {
+        let mut argv = args.to_vec();
+        if dry { argv.push("--dry-run"); }
+        let (_, err) = failure(&lib, &argv);
+        for word in ["error[confirm]", "board", "countdown", "sub_pages", "--force"] { assert!(err.contains(word), "{err}"); }
+        assert_eq!(read(), before);
+    }
+    let mut forced = args.to_vec();
+    forced.push("--force");
+    ok(&lib, &forced);
+    let after = read();
+    assert!(!after.contains("<countdown") && after.contains("Bring water."));
+}
+
+#[test]
+fn nested_cell_text_is_visible_and_lossy_replace_is_blocked() {
+    let lib = library(&[]);
+    let file = lib.parent().unwrap().join("Nested.xml");
+    std::fs::write(&file, "<title>Nested</title><table><tr><td>Heading</td></tr><tr><td><blockquote><p>Inside quote</p></blockquote></td></tr></table>").unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+    let text = ok(&lib, &["read", "Nested", "--as", "text"]);
+    assert!(text.contains("Inside quote"), "{text}");
+    let (_, err) = failure(&lib, &["replace", "Nested#1", "--md", "plain"]);
+    assert!(err.contains("cell_structure"), "{err}");
 }

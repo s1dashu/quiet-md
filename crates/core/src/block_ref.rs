@@ -75,8 +75,19 @@ pub fn kind_name(k: &BlockKind) -> String {
 
 /// A block's text as a reader sees it; a table as its rows, cells joined by ` | `.
 pub fn text_of(b: &Block) -> String {
+    fn cell_text(blocks: &[Block], out: &mut Vec<String>) {
+        for b in blocks {
+            let text = text_of(b);
+            if !text.is_empty() { out.push(text); }
+            cell_text(&b.children, out);
+        }
+    }
     match &b.kind {
-        BlockKind::Table(t) => t.rows.iter().map(|row| row.iter().filter(|c| !c.is_covered()).map(|c| c.blocks.iter().map(|b| shown(&b.text)).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ")).collect::<Vec<_>>().join("\n"),
+        BlockKind::Table(t) => t.rows.iter().map(|row| row.iter().filter(|c| !c.is_covered()).map(|c| {
+            let mut parts = vec![];
+            cell_text(&c.blocks, &mut parts);
+            parts.join(" ")
+        }).collect::<Vec<_>>().join(" | ")).collect::<Vec<_>>().join("\n"),
         BlockKind::Image { caption, src, .. } => caption.clone().unwrap_or_else(|| src.clone()),
         BlockKind::File(f) => f.name.clone(),
         BlockKind::Board(bd) => bd.plain_text(),

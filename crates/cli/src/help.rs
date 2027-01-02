@@ -20,7 +20,7 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
   quiet templates [--in FOLDER]          the templates; `quiet template save ITEM` makes one
   quiet mkdir NAME [--in FOLDER]
   quiet insert DOC [--after|--before|--into|--end-of REF | --start | --end] --md TEXT|- | --md-file PATH
-  quiet replace DOC#REF [--section] --md TEXT|- | --md-file PATH
+  quiet replace DOC#REF [--section] [--force] --md TEXT|- | --md-file PATH
   quiet delete DOC#REF [--section]
   quiet move DOC#REF --after|--before|--into REF [--section]
   quiet set DOC#REF [--text TEXT] [--done|--undone] [--kind K] [--seq-auto|--no-seq-auto] [--align A] [--bg C] [--color C] [--highlight C] [--wrap|--nowrap COLS]
@@ -207,9 +207,10 @@ there: ambiguous; write [[id]]).
   quiet insert 周报 --after '#3~k7f2' --md '- [ ] 补测试'
   quiet insert 周报 --after '## 本周进展' --md '- 发布了 0.2.8'
   quiet insert 方案 --end-of 风险 --md '- 许可证需要审核，见 [[法务/清单]]'"),
-    (&["replace"], "quiet replace DOC#REF [--section] --md TEXT|- | --md-file PATH
+    (&["replace"], "quiet replace DOC#REF [--section] [--force] --md TEXT|- | --md-file PATH
 
-The block (--section: the heading and its section) replaced by the Markdown."),
+The block (--section: the heading and its section) replaced by the Markdown.
+If rich content would be lost, even --dry-run reports confirm. Use --force only to discard it."),
     (&["delete"], "quiet delete DOC#REF [--section]"),
     (&["move"], "quiet move DOC#REF --after|--before|--into|--end-of REF | --start | --end [--section]
 

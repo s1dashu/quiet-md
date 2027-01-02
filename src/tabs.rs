@@ -206,6 +206,7 @@ pub struct Layout {
     pub(crate) next: u64,
     /// Drawn at a phone's width last frame: no strip, no splits.
     pub compact: std::cell::Cell<bool>,
+    pub always_show_tabs: bool,
     /// The tab under the pointer's right button: its menu, where it hangs.
     pub menu: Option<(u64, Point<Pixels>)>,
     pub divider: Option<DividerDrag>,
@@ -288,7 +289,7 @@ pub(crate) struct StripScroll {
 impl Default for Layout {
     fn default() -> Self {
         Layout { visits: Default::default(), panes: vec![Pane { id: 1, tabs: vec![Tab { id: 2, pinned: false, state: None }], active: 0, anchors: Anchors::default() }], root: Node::Leaf(1), focus: 1,
-            closed: vec![], next: 3, compact: Default::default(), menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), parked: Default::default(), corner: std::cell::Cell::new(true),
+            closed: vec![], next: 3, compact: Default::default(), always_show_tabs: false, menu: None, divider: None, drop: None, save_task: None, shown: None, split_bounds: Default::default(), pane_w: Default::default(), parked: Default::default(), corner: std::cell::Cell::new(true),
             hovered: None, strips: Default::default(), edge: None, edge_task: None, doc_drop: None, window_closed: false, places: Default::default() }
     }
 }
@@ -315,7 +316,7 @@ impl Layout {
     pub(crate) fn moved(&mut self, now: Option<String>) -> bool { let was = self.shown.replace(now); was.is_some() && was != self.shown }
     pub fn count(&self) -> usize { self.panes.iter().map(|p| p.tabs.len()).sum() }
     /// The strip shows once there is more than one tab in the window (one alone looks as it always did).
-    pub fn strip(&self) -> bool { !self.compact.get() && self.count() > 1 }
+    pub fn strip(&self) -> bool { !self.compact.get() && (self.always_show_tabs || self.count() > 1) }
     pub fn split(&self) -> bool { !self.compact.get() && self.panes.len() > 1 }
     pub(crate) fn pane_ix(&self, pane: u64) -> Option<usize> { self.panes.iter().position(|p| p.id == pane) }
     /// Pane `pane`'s strip's scroll and scrollbar.
@@ -326,8 +327,11 @@ impl Layout {
         self.panes.iter().enumerate().find_map(|(pi, p)| p.tabs.iter().position(|t| t.id == tab).map(|i| (pi, i)))
     }
     pub fn front(&self) -> u64 { let p = &self.panes[self.focused()]; p.tabs[p.active].id }
+    pub(crate) fn clicked_front(&self, tab: u64, clicks: usize) -> bool {
+        clicks == 1 && self.strip() && self.front() == tab
+    }
     pub(crate) fn double_click_closes(&self, tab: u64, clicks: usize) -> bool {
-        clicks == 2 && self.strip() && self.front() == tab && !self.front_pinned()
+        clicks == 2 && self.count() > 1 && self.strip() && self.front() == tab && !self.front_pinned()
     }
     pub(crate) fn front_pinned(&self) -> bool { let p = &self.panes[self.focused()]; p.tabs[p.active].pinned }
     /// The pages of the tabs behind.
@@ -637,11 +641,25 @@ mod tests {
     }
 
     #[test]
+    fn single_tab_can_stay_visible_except_in_compact_mode() {
+        let mut l = Layout::default();
+        assert!(!l.strip());
+        l.always_show_tabs = true;
+        assert!(l.strip());
+        assert!(!l.double_click_closes(l.front(), 2));
+        l.compact.set(true);
+        assert!(!l.strip());
+    }
+
+    #[test]
     fn double_click_closes_only_a_visible_unpinned_front_tab() {
         let mut l = Layout::default();
         let first = l.front();
         assert!(!l.double_click_closes(first, 2));
         l.panes[0].tabs.push(Tab { id: 999, pinned: false, state: None });
+        assert!(l.clicked_front(first, 1));
+        assert!(!l.clicked_front(first, 2));
+        assert!(!l.clicked_front(999, 1));
         assert!(!l.double_click_closes(first, 1));
         assert!(l.double_click_closes(first, 2));
         assert!(!l.double_click_closes(first, 3));

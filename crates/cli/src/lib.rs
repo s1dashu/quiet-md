@@ -515,7 +515,7 @@ fn to_calls(cmd: &str, a: &mut Args, input: &mut Input) -> R<(Vec<(String, Value
             v["md"] = json!(input.markdown(a)?.ok_or_else(|| fail("usage", "insert needs --md TEXT, --md - or --md-file PATH"))?);
             "insert"
         }
-        ("replace", _) => { with_doc(&mut v, true)?; v["md"] = json!(input.markdown(a)?.ok_or_else(|| fail("usage", "replace needs --md TEXT, --md - or --md-file PATH"))?); "replace" }
+        ("replace", _) => { with_doc(&mut v, true)?; if a.has("force") { v["force"] = json!(true); } v["md"] = json!(input.markdown(a)?.ok_or_else(|| fail("usage", "replace needs --md TEXT, --md - or --md-file PATH"))?); "replace" }
         ("delete", _) => { with_doc(&mut v, true)?; "remove" }
         ("move", _) => { with_doc(&mut v, true)?; place(&mut v); "move" }
         ("set", _) => { with_doc(&mut v, true)?; put(&mut v, "text", input.value(a, "text")?); put(&mut v, "kind", a.get("kind")); put(&mut v, "done", done(a)?); put(&mut v, "seq_auto", seq_auto(a)?);

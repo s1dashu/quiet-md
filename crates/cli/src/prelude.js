@@ -38,7 +38,7 @@ class Doc {
   insert(md, where) { return this._call("insert", { md, ...__where(where) }).inserted; }
   append(md) { return this.insert(md, "end"); }
   prepend(md) { return this.insert(md, "start"); }
-  replace(at, md, o = {}) { return this._call("replace", { at: __anchor(at), md, section: o.section }).inserted; }
+  replace(at, md, o = {}) { return this._call("replace", { at: __anchor(at), md, section: o.section, force: o.force === true }).inserted; }
   remove(at, o = {}) { return this._call("remove", { at: __anchor(at), section: o.section }).removed; }
   move(at, where, o = {}) { return this._call("move", { at: __anchor(at), ...__where(where), section: o.section }).moved; }
   setText(at, text) { this._call("set", { at: __anchor(at), text, same_ok: true }); }
