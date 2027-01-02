@@ -1275,6 +1275,15 @@ impl Editor {
         text.get(s.start..self.core.sel.head.offset).unwrap_or("").to_string()
     }
 
+    fn slash_allowed(&self, kind: SlashKind) -> bool {
+        if !self.markdown { return true }
+        let id = match self.menu {
+            Some(Menu::Add { block, .. } | Menu::Block { block, .. }) => block,
+            _ => self.core.sel.head.block,
+        };
+        menus::markdown_ok(kind) && (kind != SlashKind::Callout || !self.core.is_in_table(id))
+    }
+
     /// Matching items in display order: grouped under their group title,
     /// groups ordered by their best hit (design-spec §4).
     pub fn slash_results(&self) -> Vec<usize> {
@@ -1289,7 +1298,7 @@ impl Editor {
         let (grid, with_text) = (self.slash_grid(), self.slash_grid_text());
         let ranked: Vec<usize> =
             ranked.into_iter().filter(|i| menus::SLASH_ITEMS[*i].group != 0 || menus::basic_visible(menus::SLASH_ITEMS[*i].kind, grid, with_text))
-                .filter(|i| !self.markdown || menus::markdown_ok(menus::SLASH_ITEMS[*i].kind))
+                .filter(|i| self.slash_allowed(menus::SLASH_ITEMS[*i].kind))
                 .collect();
         let mut groups: Vec<usize> = vec![];
         for i in &ranked {
@@ -1328,7 +1337,7 @@ impl Editor {
         menus::TILES.iter()
             .map(|g| (g.title, g.kinds.iter().copied()
                 .filter(|k| *k != SlashKind::Text || with_text)
-                .filter(|k| !self.markdown || menus::markdown_ok(*k))
+                .filter(|k| self.slash_allowed(*k))
                 .map(menus::item_of).collect::<Vec<_>>()))
             .filter(|(_, g)| !g.is_empty())
             .collect()
@@ -1526,6 +1535,7 @@ impl Editor {
     }
 
     pub fn new_callout_kind(&self) -> BlockKind {
+        if self.markdown { return crate::paste::alert_kind("NOTE", None) }
         // The last callout colours, and the last picked emoji (else a
         // random one).
         let s = super::emoji::callout_setting();
@@ -1565,7 +1575,7 @@ impl Editor {
     ) {
         // Whatever asks (the slash menu lists only these), a Markdown file gets
         // only blocks it can keep.
-        if self.markdown && !menus::markdown_ok(kind) { return; }
+        if !self.slash_allowed(kind) { return; }
         if let Some(s) = self.slash.take() {
             let end = self.core.sel.head.offset.max(s.start);
             self.core.sel = Selection { anchor: Pos::new(s.block, s.trigger), head: Pos::new(s.block, end) };
@@ -3040,9 +3050,10 @@ impl Editor {
         }
         let head = self.core.sel.head.block;
         let rich_target = head != TITLE && !self.core.is_code(head);
-        // Into a Markdown file only what it can keep (no 高亮块, 分栏, attachments, 提醒 ...).
+        // Into a Markdown file only what it can keep (no 分栏, attachments, 提醒 ...).
         let md = self.markdown;
-        let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
+        let cell = md && self.core.is_in_table(head);
+        let keep = |b: Vec<Block>| if md { crate::markdown::keepable_in(b, cell) } else { b };
         let internal = meta.and_then(|xml| docxml::parse_for_paste(&xml, &self.core.doc.comments).ok()).map(keep).filter(|b| !b.is_empty());
         let plain = plain || (prefs.paste_plain && internal.is_none() && text_clip);
         // Board JSON (elements copied from a board, ours or excalidraw.com's, or a whole

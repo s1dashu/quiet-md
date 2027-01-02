@@ -209,29 +209,32 @@ pub fn export_to(doc: &Document, path: &Path, sub_pages: &[String], all: bool, l
     Ok(missing)
 }
 
-/// What of `blocks` a Markdown file can keep, for pasting into one: 高亮块
+/// What of `blocks` a Markdown file can keep, for pasting into one: untyped callouts
 /// and 分栏 give way to what they hold; attachments, 画板, 数据表, 倒计时,
 /// 子页面列表 and unknown blocks are left out, and so are inline 提醒,
 /// buttons and file cards.
-pub fn keepable(blocks: Vec<Block>) -> Vec<Block> {
+pub fn keepable(blocks: Vec<Block>) -> Vec<Block> { keepable_in(blocks, false) }
+
+pub fn keepable_in(blocks: Vec<Block>, cell: bool) -> Vec<Block> {
     let mut out = vec![];
     for mut b in blocks {
         match &mut b.kind {
+            BlockKind::Callout { md: Some(_), .. } if !cell => {}
             BlockKind::Callout { .. } | BlockKind::Grid | BlockKind::Column { .. } => {
                 if !b.text.text.is_empty() { out.push(Block { kind: BlockKind::Text, children: vec![], ..b.clone() }); }
-                out.extend(keepable(b.children));
+                out.extend(keepable_in(b.children, cell));
                 continue;
             }
             BlockKind::Html(HtmlBlock { source, .. }) => { b.text = RichText::plain(source.as_ref()); b.kind = BlockKind::code("HTML"); }
             BlockKind::File(_) | BlockKind::Board(_) | BlockKind::DataTable(_) | BlockKind::Countdown(_) | BlockKind::SubPageList | BlockKind::Raw { .. } => continue,
-            BlockKind::Table(t) => for c in t.rows.iter_mut().flatten() { c.blocks = keepable(std::mem::take(&mut c.blocks)); },
+            BlockKind::Table(t) => for c in t.rows.iter_mut().flatten() { c.blocks = keepable_in(std::mem::take(&mut c.blocks), true); },
             _ => {}
         }
         let objects: Vec<std::ops::Range<usize>> = b.text.spans()
             .filter(|(_, m)| m.inline.as_ref().is_some_and(|o| matches!(o.kind, InlineKind::Reminder(_) | InlineKind::Button(_) | InlineKind::File(_))))
             .map(|(r, _)| r).collect();
         for r in objects.into_iter().rev() { b.text.replace(r, &RichText::default()); }
-        b.children = keepable(std::mem::take(&mut b.children));
+        b.children = keepable_in(std::mem::take(&mut b.children), cell);
         out.push(b);
     }
     out
@@ -3839,6 +3842,28 @@ mod tests {
     }
 
     /// Pasting into a Markdown file keeps what it can hold and nothing it can't.
+    #[test]
+    fn markdown_alert_paste_and_switch_preserve_title_body_and_fold() {
+        for sign in ["+", "-", ""] {
+            let src = format!("> [!custom-type]{sign} 标题\n> 第一行\n> - 项目\n");
+            let mut doc = parse_file(&src, "t", None);
+            let cell = keepable_in(doc.blocks.clone(), true);
+            assert!(cell.iter().all(|b| !matches!(b.kind, BlockKind::Callout { .. })));
+            doc.blocks = keepable(doc.blocks);
+            let BlockKind::Callout { md, .. } = &doc.blocks[0].kind else { panic!() };
+            assert_eq!(md.as_deref(), Some(format!("custom-type{sign}").as_str()));
+            doc.blocks[0].kind = crate::paste::alert_kind("WARNING", md.as_deref());
+            let out = write_file(&doc, "", None);
+            assert!(out.contains(&format!("[!WARNING]{sign} 标题")) && out.contains("第一行") && out.contains("项目"), "{out}");
+            let again = parse_file(&out, "t", None);
+            assert_eq!(again.blocks[0].kind, doc.blocks[0].kind);
+        }
+        let html = r#"<div class="markdown-alert markdown-alert-tip"><p class="markdown-alert-title">Tip</p><p>body</p></div>"#;
+        let blocks = keepable(crate::paste::html_to_blocks(html));
+        assert_eq!(blocks[0].kind, crate::paste::alert_kind("TIP", None));
+        assert_eq!(blocks[0].children[0].text.text, "body");
+    }
+
     #[test]
     fn keepable_leaves_out_what_markdown_drops() {
         let xml = "<title>T</title>\n<p>交付 <time expire-time=\"1761200000000\" notify-time=\"1761199700000\" should-notify=\"false\">x</time> 前</p>\n<callout emoji=\"💡\">\n  <p>提示</p>\n</callout>\n<grid>\n  <column width-ratio=\"0.5\">\n    <p>左</p>\n  </column>\n  <column width-ratio=\"0.5\">\n    <blockquote>\n      <p>右引</p>\n    </blockquote>\n  </column>\n</grid>\n<countdown duration=\"60000\" start-time=\"0\" notify=\"false\" color=\"blue\" timing=\"false\"/>\n<p>公式 <latex>x^2</latex></p>\n";

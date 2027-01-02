@@ -4861,6 +4861,21 @@ impl Core {
             return false;
         }
         let prefix = self.text_of(p.block).unwrap().text[..p.offset].to_string();
+        // The space after > has already wrapped the paragraph in a quote.
+        if self.markdown && !self.is_in_table(p.block)
+            && let Some(marker) = prefix.trim_end().strip_prefix("[!").and_then(|s| s.strip_suffix(']'))
+            && crate::paste::ALERT_TYPES.iter().any(|t| t.eq_ignore_ascii_case(marker))
+            && let Some(parent) = self.parent_of(p.block)
+            && matches!(parent.kind, BlockKind::Quote) && parent.children.first().is_some_and(|b| b.id == p.block && b.kind == BlockKind::Text)
+        {
+            let id = parent.id;
+            self.checkpoint(EditKind::Other);
+            self.break_coalescing();
+            self.text_mut(p.block).unwrap().replace(0..p.offset, &RichText::default());
+            self.block_mut(id).unwrap().kind = crate::paste::alert_kind(marker, None);
+            self.sel = Selection::caret(Pos::new(p.block, 0));
+            return true;
+        }
         let Some(kind) = self.block_trigger(p.block, &prefix, enter) else { return false };
         let heading = matches!(kind, BlockKind::Heading { .. });
         // The trigger character was its own undo step; the conversion is
@@ -5313,6 +5328,9 @@ impl Core {
     pub fn paste_blocks(&mut self, blocks: Vec<Block>) { self.hinted(&self.sel_ends(), Some(1), |c| c.paste_blocks_here(blocks)) }
 
     fn paste_blocks_here(&mut self, blocks: Vec<Block>) {
+        let blocks = if self.markdown && self.is_in_table(self.sel.head.block) {
+            crate::markdown::keepable_in(blocks, true)
+        } else { blocks };
         if blocks.is_empty() {
             return;
         }
@@ -7729,6 +7747,18 @@ mod tests {
             c.insert_text("测试");
             c.enter();
             assert!(matches!(c.kind_of(c.sel.head.block), Some(BlockKind::Ordered { seq: None })));
+        }
+    }
+
+    #[test]
+    fn markdown_alert_shortcut_only_in_first_quote_line() {
+        for ty in crate::paste::ALERT_TYPES {
+            let mut c = doc("<title>T</title><p></p>");
+            c.markdown = true;
+            c.sel = Selection::caret(Pos::new(id(&c, 1), 0));
+            type_like_view(&mut c, &format!("> [!{ty}] body"));
+            assert_eq!(c.doc.blocks[0].kind, crate::paste::alert_kind(ty, None));
+            assert_eq!(c.doc.blocks[0].children[0].text.text, "body");
         }
     }
 

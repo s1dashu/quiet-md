@@ -131,7 +131,7 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         group: 0,
         keywords: &["quote", "yinyong", "yy", "cite"],
     },
-    SlashItem { kind: SlashKind::Callout, label: "高亮块", icon: "callout", color: ORANGE, group: 0, keywords: &["callout", "gaoliangkuai", "glk", "highlight"] },
+    SlashItem { kind: SlashKind::Callout, label: "高亮块", icon: "callout", color: ORANGE, group: 0, keywords: &["callout", "gaoliangkuai", "glk", "highlight", "提示块", "alert"] },
     SlashItem {
         kind: SlashKind::Divider,
         label: "分隔线",
@@ -169,7 +169,7 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         label: "高亮块",
         icon: "callout", color: ORANGE,
         group: 1,
-        keywords: &["callout", "gaoliangkuai", "glk", "highlight"],
+        keywords: &["callout", "gaoliangkuai", "glk", "highlight", "提示块", "alert"],
     },
     SlashItem {
         kind: SlashKind::Formula,
@@ -195,7 +195,7 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
 /// What a Markdown file can hold: blocks Markdown writes back as they are
 /// (an inline equation is `$…$` there, in a paragraph and a table cell alike).
 pub fn markdown_ok(kind: SlashKind) -> bool {
-    !matches!(kind, SlashKind::Html | SlashKind::File | SlashKind::Grid | SlashKind::Callout | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable | SlashKind::Embed)
+    !matches!(kind, SlashKind::Html | SlashKind::File | SlashKind::Grid | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable | SlashKind::Embed)
 }
 
 /// Whether a basic-group item shows in the icon grid. 文本 shows only where
@@ -497,6 +497,14 @@ mod tests {
 
     /// Every label reads in 拼音 (a new label's characters are in `PINYIN`), and a prefix of it finds
     /// the item as the input method composes it: `biao`, `biaog` → 表格, `fenl` → 分栏, `daoji` → 倒计时.
+    #[test]
+    fn markdown_callout_is_searchable() {
+        assert!(markdown_ok(SlashKind::Callout));
+        for query in ["callout", "提示块"] {
+            assert!(filter_slash(query).iter().any(|&i| SLASH_ITEMS[i].kind == SlashKind::Callout));
+        }
+    }
+
     #[test]
     fn slash_pinyin_prefix() {
         for it in SLASH_ITEMS {

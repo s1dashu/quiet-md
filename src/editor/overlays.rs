@@ -1358,6 +1358,28 @@ impl Editor {
             return None;
         }
         let b = self.block_rect(block)?;
+        if self.markdown {
+            if !open || self.read_only { return None }
+            let Some(BlockKind::Callout { md, .. }) = self.core.kind_of(block) else { return None };
+            let current = md.as_deref().unwrap_or("").trim_end_matches(['+', '-']);
+            let mut panel = Popover::new("alert-types").menu().w(px(crate::design::menu_w::SM))
+                .modal(super::view::on_editor(cx, |e, cx| { e.menu = None; cx.notify(); }));
+            for ty in crate::paste::ALERT_TYPES {
+                panel = panel.child(MenuItem::new(ty).label(ty).checked(current.eq_ignore_ascii_case(ty))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+                        cx.stop_propagation();
+                        e.close_menu_focus(window, cx);
+                        if e.read_only { return }
+                        let Some(BlockKind::Callout { md, .. }) = e.core.kind_of(block) else { return };
+                        let kind = crate::paste::alert_kind(ty, md.as_deref());
+                        if e.core.kind_of(block) == Some(&kind) { return }
+                        e.core.checkpoint(super::core::EditKind::Other);
+                        if let Some(b) = e.core.block_mut(block) { b.kind = kind; }
+                        e.changed_preserving_viewport(window, cx);
+                    })));
+            }
+            return Some(at(self.rel(b.origin + point(px(12.), px(40.))), Anchor::TopLeft, panel))
+        }
         let pos = point(b.center().x - px(CALLOUT_BAR_W / 2.), b.top() - px(9. + CALLOUT_BAR_H));
         let palette = Button::ghost("callout-palette").sized(ButtonSize::Sm).editor_icon("palette").has_popup().selected(open)
             .on_hover(cx.listener(move |e, hovered: &bool, _, cx| {

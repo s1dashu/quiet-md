@@ -684,7 +684,13 @@ impl R<'_> {
                                 MouseButton::Left,
                                 cx.listener(move |e, _, window, cx| {
                                     cx.stop_propagation();
-                                    e.toggle_emoji_picker(super::emoji_picker::EmojiTarget::Callout(id), window, cx);
+                                    if e.markdown {
+                                        if e.read_only { return }
+                                        e.menu = Some(super::view::Menu::CalloutColor { block: id, section: 0 });
+                                        cx.notify();
+                                    } else {
+                                        e.toggle_emoji_picker(super::emoji_picker::EmojiTarget::Callout(id), window, cx);
+                                    }
                                 }),
                             ),
                     )
@@ -2708,7 +2714,13 @@ pub(super) fn block_feishu(&self, b: &Block, siblings: &[Block], idx: usize, env
                                 MouseButton::Left,
                                 cx.listener(move |e, _, window, cx| {
                                     cx.stop_propagation();
-                                    e.toggle_emoji_picker(super::emoji_picker::EmojiTarget::Callout(id), window, cx);
+                                    if e.markdown {
+                                        if e.read_only { return }
+                                        e.menu = Some(super::view::Menu::CalloutColor { block: id, section: 0 });
+                                        cx.notify();
+                                    } else {
+                                        e.toggle_emoji_picker(super::emoji_picker::EmojiTarget::Callout(id), window, cx);
+                                    }
                                 }),
                             ),
                     )

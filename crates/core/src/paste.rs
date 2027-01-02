@@ -2580,12 +2580,22 @@ fn alert_style(ty: &str) -> (&'static str, &'static str) {
     }
 }
 
+pub const ALERT_TYPES: [&str; 5] = ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"];
+
+pub fn alert_kind(ty: &str, previous: Option<&str>) -> BlockKind {
+    let (emoji, hue) = alert_style(ty);
+    let fold = previous.and_then(|s| s.chars().last()).filter(|c| matches!(c, '+' | '-'));
+    let mut marker = ty.to_ascii_uppercase();
+    if let Some(sign) = fold { marker.push(sign); }
+    BlockKind::Callout { emoji: emoji.into(), bg: Some(ColorName(format!("light-{hue}"))), border: Some(ColorName(hue.into())), text_color: None, md: Some(marker) }
+}
+
 /// A GFM alert as a page draws it (GitHub's, markdown-it's): `<div class="markdown-alert
 /// markdown-alert-tip">`, its title (`Tip`) a paragraph of its own, which the callout's emoji says.
 fn html_alert(n: &Handle, ctx: &Ctx) -> Option<Block> {
     let class = attr(n, "class")?;
     let ty = class.split_whitespace().find_map(|c| c.strip_prefix("markdown-alert-")).filter(|t| *t != "title")?;
-    let (emoji, hue) = alert_style(ty);
+    if !ALERT_TYPES.iter().any(|t| t.eq_ignore_ascii_case(ty)) { return None }
     let mut kids = vec![];
     let mut para = RichText::default();
     for c in n.children.borrow().iter() {
@@ -2594,7 +2604,7 @@ fn html_alert(n: &Handle, ctx: &Ctx) -> Option<Block> {
     }
     flush(&mut para, ctx, &mut kids);
     if kids.is_empty() { kids.push(Block::text("")); }
-    let kind = BlockKind::Callout { emoji: emoji.into(), bg: Some(ColorName(format!("light-{hue}"))), border: Some(ColorName(hue.into())), text_color: None, md: None };
+    let kind = alert_kind(ty, None);
     Some(Block::new(kind, RichText::default()).with_children(kids))
 }
 
