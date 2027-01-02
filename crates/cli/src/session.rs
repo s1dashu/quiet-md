@@ -1012,7 +1012,19 @@ impl Session {
         let i = self.doc_arg(a)?;
         let id = blocks::resolve(&self.docs[i].doc, need(a, "at")?)?;
         let text = match arg(a, "text") {
-            Some(t) => { let mut probe = vec![Block::text("")]; probe[0].text = blocks::inline_text(t, false); let (md, top, path) = (self.docs[i].kind == "md", self.docs[i].top.clone(), self.docs[i].path.clone()); self.link(&mut probe, md, &top, &path)?; Some((t.to_string(), probe.remove(0).text)) }
+            Some(t) => {
+                let mut probe = vec![Block::text("")];
+                probe[0].text = blocks::inline_text(t, false);
+                let (md, top, path) = (self.docs[i].kind == "md", self.docs[i].top.clone(), self.docs[i].path.clone());
+                self.link(&mut probe, md, &top, &path)?;
+                if let Some(orig) = blocks::find(&self.docs[i].doc, id) {
+                    let mut shallow = orig.clone();
+                    shallow.children.clear();
+                    let root = self.top_dir(&top);
+                    blocks::keep_files(&[&shallow], &mut probe, &root);
+                }
+                Some((t.to_string(), probe.remove(0).text))
+            }
             None => None,
         };
         let done = a.get("done").and_then(Value::as_bool);

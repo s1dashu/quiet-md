@@ -1550,6 +1550,69 @@ fn replace_preserves_standalone_and_inline_files() {
 }
 
 #[test]
+fn replace_and_set_preserve_files_across_edits_styles_and_tables() {
+    let lib = library(&[]);
+    let file = lib.parent().unwrap().join("Trip.xml");
+    let xml = concat!(
+        r#"<title>Trip</title>"#,
+        r#"<table><tr><td>Kind</td><td>File</td></tr><tr><td>ticket</td><td><p>Two pages:</p><p><source path="f.pdf" name="A.pdf"/></p></td></tr></table>"#,
+        r#"<p>Papers<p><source path="f.pdf" name="B.pdf"/></p></p>"#,
+        r#"<p><source path="f.pdf" name="C.pdf"/></p>"#,
+        r#"<p><source path="f.pdf" name="D.pdf"/></p>"#,
+        r#"<table><tr><td>Kind</td><td>File</td></tr><tr><td>hotel</td><td><source path="f.pdf" name="E.pdf"/></td></tr></table>"#,
+        r#"<p>see <source path="f.pdf" name="F.pdf"/></p>"#,
+        r#"<p><source path="f.pdf" name="G.pdf"/> </p>"#,
+        r#"<table><tr><td>Row</td><td>File</td></tr><tr><td>one</td><td><p><source path="f.pdf" name="H.pdf"/></p></td></tr><tr><td>two</td><td><p><source path="f.pdf" name="H.pdf"/></p></td></tr></table>"#,
+    );
+    std::fs::write(&file, xml).unwrap();
+    ok(&lib, &["import", file.to_str().unwrap()]);
+
+    // 4: set --text preserves inline file (exact round-trip is a no-op; prose edit keeps attachment)
+    let p6 = ok(&lib, &["read", "Trip#6"]);
+    let unchanged = quiet(&lib, &["set", "Trip#6", "--text", p6.trim()]);
+    assert!(!unchanged.status.success() && String::from_utf8_lossy(&unchanged.stderr).contains("no_change"));
+    ok(&lib, &["set", "Trip#6", "--text", &p6.trim().replace("see", "check")]);
+    // 8: table converted to list
+    let t5 = ok(&lib, &["read", "Trip#5"]);
+    let list_line = t5.lines().find(|l| l.starts_with("| hotel |")).unwrap();
+    let e_link = list_line.trim_start_matches("| hotel | ").trim_end_matches(" |");
+    ok(&lib, &["replace", "Trip#5", "--md", &format!("- hotel: {e_link}")]);
+    // 7: bold mark added around file
+    let p4 = ok(&lib, &["read", "Trip#4"]);
+    ok(&lib, &["replace", "Trip#4", "--md", &format!("**{}**", p4.trim())]);
+    // 5: full stop added after standalone inline file
+    let p3 = ok(&lib, &["read", "Trip#3"]);
+    ok(&lib, &["replace", "Trip#3", "--md", &format!("{}.", p3.trim())]);
+    // 2: indented child file under paragraph
+    let p2 = ok(&lib, &["read", "Trip#2"]);
+    ok(&lib, &["replace", "Trip#2", "--md", &p2]);
+    // 1: inline file on its own line in a table cell next to other lines
+    let t1 = ok(&lib, &["read", "Trip#1"]);
+    ok(&lib, &["replace", "Trip#1", "--md", &t1]);
+    // 3: standalone inline file with trailing space, plus 6: turned into todo
+    let p7 = ok(&lib, &["read", "Trip#7"]);
+    ok(&lib, &["replace", "Trip#7", "--md", &format!("- [ ] {}", p7.trim())]);
+    // 9: same inline file in two cells when a new row is added
+    let t8 = ok(&lib, &["read", "Trip#8"]);
+    ok(&lib, &["replace", "Trip#8", "--md", &format!("{}\n| three | note |", t8.trim_end())]);
+
+    let saved = ok(&lib, &["read", "Trip", "--as", "xml"]);
+    assert!(!saved.contains("<a href"), "expected all files kept as attachments, got:\n{saved}");
+    assert_eq!(saved.matches("<source ").count(), 9, "expected all 9 attachments preserved:\n{saved}");
+    for name in ["A.pdf", "B.pdf", "C.pdf", "D.pdf", "E.pdf", "F.pdf", "G.pdf", "H.pdf"] {
+        assert!(saved.contains(name), "missing {name} in:\n{saved}");
+    }
+
+    // Negative control: copying a file link creates a normal link for the duplicate, not a second attachment.
+    let c_md = ok(&lib, &["read", "Trip#3"]);
+    let dup = format!("{}\n\n{}", c_md.trim(), c_md.trim());
+    ok(&lib, &["replace", "Trip#3", "--md", &dup]);
+    let after_dup = ok(&lib, &["read", "Trip", "--as", "xml"]);
+    assert_eq!(after_dup.matches("<source ").count(), 9, "copied line must not duplicate attachment:\n{after_dup}");
+    assert_eq!(after_dup.matches("<a href").count(), 1, "copied line should stay a link:\n{after_dup}");
+}
+
+#[test]
 fn replace_preserves_inline_files_beside_matching_links() {
     let lib = library(&[]);
     let file = lib.parent().unwrap().join("Manual.xml");

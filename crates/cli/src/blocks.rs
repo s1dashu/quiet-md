@@ -9,7 +9,7 @@
 //! stays put however the document is edited. Blocks in table cells have no
 //! refs: `blocks` lists them with their table's ref and their cell.
 
-use fdl_core::api::doc::model::{Block, BlockId, BlockKind, Document, InlineDocLink, InlineKind, Marks, RichText, Table, TableCell};
+use fdl_core::api::doc::model::{Block, BlockId, BlockKind, Document, FileBlock, Inline, InlineDocLink, InlineKind, Marks, RichText, Table, TableCell};
 use serde_json::{Value, json};
 
 use crate::fail::{R, fail};
@@ -215,57 +215,171 @@ pub fn keep_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
 }
 
 fn keep_text_files(old: &[&Block], new: &mut [Block], root: &std::path::Path) {
-    use std::collections::{HashMap, VecDeque};
-    enum Original { Card(Box<BlockKind>), Inline(RichText), Link }
-    // The same file can be both a card and part of a sentence. Deleting one
-    // must not consume the other occurrence.
-    type Links = HashMap<(String, Marks, bool), VecDeque<Original>>;
+    use std::collections::HashSet;
+    enum Original { Card(FileBlock), Inline(Inline), Link }
+    struct Entry { label: String, url: String, marks: Marks, whole: bool, orig: Original, used: bool }
+
     fn standalone(b: &Block, len: usize) -> bool {
         b.kind == BlockKind::Text && len == b.text.len() && b.children.is_empty()
     }
-    fn collect(b: &Block, root: &std::path::Path, links: &mut Links) {
-        let remember = |links: &mut Links, block: &Block, whole: bool, original| {
-            let md = fdl_core::api::convert::markdown::clipboard(None, std::slice::from_ref(block), root, None);
-            let text = inline_text(md.trim_end(), false);
-            if let [run] = text.runs.as_slice() && run.marks.link.is_some() {
-                links.entry((text.text, run.marks.clone(), whole)).or_default().push_back(original);
-            }
-        };
-        if let BlockKind::File(f) = &b.kind && !f.src.is_empty() {
-            remember(links, b, true, Original::Card(Box::new(b.kind.clone())));
-        }
-        for (r, m) in b.text.spans() {
-            if let Some(InlineKind::File(f)) = m.inline.as_ref().map(|o| &o.kind) && !f.src.is_empty() {
-                let whole = standalone(b, r.len());
-                let part = Block::new(BlockKind::Text, b.text.slice(r));
-                remember(links, &part, whole, Original::Inline(part.text.clone()));
-            } else if m.link.is_some() {
-                let whole = standalone(b, r.len());
-                links.entry((b.text.text[r].to_owned(), m.clone(), whole)).or_default().push_back(Original::Link);
-            }
-        }
-        for child in &b.children { collect(child, root, links); }
+    fn plain_link(m: &Marks) -> bool {
+        let mut stripped = m.clone();
+        stripped.link = None;
+        stripped == Marks::default()
     }
-    fn restore(b: &mut Block, links: &mut Links) {
+    fn inline_run(m: &Marks, inline: Inline) -> RichText {
+        let mut marks = m.clone();
+        marks.link = None;
+        marks.inline = Some(inline);
+        let mut text = RichText::default();
+        text.push("\u{FFFC}", marks);
+        text
+    }
+    fn rendered_link(block: &Block, root: &std::path::Path) -> Option<(String, String, Marks)> {
+        let md = fdl_core::api::convert::markdown::clipboard(None, std::slice::from_ref(block), root, None);
+        let text = inline_text(md.trim_end(), false);
+        if let [run] = text.runs.as_slice() && let Some(url) = run.marks.link.clone() {
+            Some((text.text, url, run.marks.clone()))
+        } else {
+            None
+        }
+    }
+    fn walk_ref<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Block)) {
+        f(b);
+        if let BlockKind::Table(t) = &b.kind {
+            for cell in t.rows.iter().flatten() {
+                for cb in &cell.blocks { walk_ref(cb, f); }
+            }
+        }
+        for child in &b.children { walk_ref(child, f); }
+    }
+
+    let mut entries = vec![];
+    for &root_block in old {
+        walk_ref(root_block, &mut |b| {
+            if let BlockKind::File(f) = &b.kind && !f.src.is_empty()
+                && let Some((label, url, marks)) = rendered_link(b, root) {
+                entries.push(Entry { label, url, marks, whole: true, orig: Original::Card(f.clone()), used: false });
+            }
+            for (r, m) in b.text.spans() {
+                if let Some(inl) = m.inline.as_ref() && inl.file().is_some_and(|f| !f.src.is_empty()) {
+                    let whole = standalone(b, r.len());
+                    let part = Block::new(BlockKind::Text, b.text.slice(r));
+                    if let Some((label, url, marks)) = rendered_link(&part, root) {
+                        entries.push(Entry { label, url, marks, whole, orig: Original::Inline(inl.clone()), used: false });
+                    }
+                } else if let Some(url) = &m.link {
+                    entries.push(Entry {
+                        label: b.text.text[r.clone()].to_owned(),
+                        url: url.clone(),
+                        marks: m.clone(),
+                        whole: standalone(b, r.len()),
+                        orig: Original::Link,
+                        used: false,
+                    });
+                }
+            }
+        });
+    }
+    if !entries.iter().any(|e| !matches!(e.orig, Original::Link)) { return }
+
+    // Pre-consume attachments already restored in `new` (e.g. by `keep_cell_files`)
+    // so a copied link elsewhere cannot reuse the same source occurrence.
+    let mut consume_restored = |label: &str, url: &str, marks: &Marks, whole: bool| {
+        let idx = entries.iter().position(|e| !e.used && !matches!(e.orig, Original::Link) && e.label == label && e.marks == *marks && e.whole == whole)
+            .or_else(|| entries.iter().position(|e| !e.used && !matches!(e.orig, Original::Link) && e.label == label && e.url == url));
+        if let Some(i) = idx { entries[i].used = true; }
+    };
+    for root_block in &*new {
+        walk_ref(root_block, &mut |b| {
+            if let BlockKind::File(f) = &b.kind && !f.src.is_empty()
+                && let Some((label, url, marks)) = rendered_link(b, root) {
+                consume_restored(&label, &url, &marks, true);
+            }
+            for (r, m) in b.text.spans() {
+                if let Some(inl) = m.inline.as_ref() && inl.file().is_some_and(|f| !f.src.is_empty()) {
+                    let whole = standalone(b, r.len());
+                    let part = Block::new(BlockKind::Text, b.text.slice(r));
+                    if let Some((label, url, marks)) = rendered_link(&part, root) {
+                        consume_restored(&label, &url, &marks, whole);
+                    }
+                }
+            }
+        });
+    }
+    if !entries.iter().any(|e| !e.used && !matches!(e.orig, Original::Link)) { return }
+
+    // Pass 1: exact (label, marks, standalone) match so a card + inline of the
+    // same file or a normal link beside a file keeps its exact pairing.
+    let mut resolved_links: HashSet<(usize, usize)> = HashSet::new();
+    let mut block_idx = 0usize;
+    each_block(new, &mut |b| {
+        let bi = block_idx;
+        block_idx += 1;
         let mut edits = vec![];
+        let mut kept_link_idx = 0usize;
         for (r, m) in b.text.spans() {
             if m.link.is_none() { continue }
-            let key = (b.text.text[r.clone()].to_owned(), m.clone(), standalone(b, r.len()));
-            match links.get_mut(&key).and_then(VecDeque::pop_front) {
-                Some(Original::Card(kind)) => {
-                    b.kind = *kind;
-                    edits.push((r, RichText::default()));
+            let label = &b.text.text[r.clone()];
+            let whole = standalone(b, r.len());
+            if let Some(e) = entries.iter_mut().find(|e| !e.used && e.label == label && e.marks == *m && e.whole == whole) {
+                e.used = true;
+                match &e.orig {
+                    Original::Card(f) if whole && plain_link(m) => {
+                        b.kind = BlockKind::File(f.clone());
+                        edits.push((r, RichText::default()));
+                    }
+                    Original::Card(f) => {
+                        let inl = fdl_core::api::convert::docxml::to_inline(InlineKind::File(f.clone()));
+                        edits.push((r, inline_run(m, inl)));
+                    }
+                    Original::Inline(inl) => edits.push((r, inline_run(m, inl.clone()))),
+                    Original::Link => {
+                        resolved_links.insert((bi, kept_link_idx));
+                        kept_link_idx += 1;
+                    }
                 }
-                Some(Original::Inline(text)) => edits.push((r, text)),
-                _ => {}
+            } else {
+                kept_link_idx += 1;
             }
         }
         for (r, text) in edits.into_iter().rev() { b.text.replace(r, &text); }
-        for child in &mut b.children { restore(child, links); }
-    }
-    let mut links = Links::new();
-    for b in old { collect(b, root, &mut links); }
-    if !links.is_empty() { for b in new { restore(b, &mut links); } }
+    });
+    if !entries.iter().any(|e| !e.used && !matches!(e.orig, Original::Link)) { return }
+
+    // Pass 2: match remaining unconsumed occurrences across text and table cells
+    // by (label, URL), ignoring standalone/style changes (inline prose edits,
+    // bold/italic/strike, list/heading conversions, or table <-> text moves).
+    let mut block_idx = 0usize;
+    each_block(new, &mut |b| {
+        let bi = block_idx;
+        block_idx += 1;
+        let mut edits = vec![];
+        let mut kept_link_idx = 0usize;
+        for (r, m) in b.text.spans() {
+            let Some(url) = m.link.as_deref() else { continue };
+            let li = kept_link_idx;
+            kept_link_idx += 1;
+            if resolved_links.contains(&(bi, li)) { continue }
+            let label = &b.text.text[r.clone()];
+            if let Some(e) = entries.iter_mut().find(|e| !e.used && e.label == label && e.url == url) {
+                e.used = true;
+                match &e.orig {
+                    Original::Card(f) if standalone(b, r.len()) && plain_link(m) => {
+                        b.kind = BlockKind::File(f.clone());
+                        edits.push((r, RichText::default()));
+                    }
+                    Original::Card(f) => {
+                        let inl = fdl_core::api::convert::docxml::to_inline(InlineKind::File(f.clone()));
+                        edits.push((r, inline_run(m, inl)));
+                    }
+                    Original::Inline(inl) => edits.push((r, inline_run(m, inl.clone()))),
+                    Original::Link => {}
+                }
+            }
+        }
+        for (r, text) in edits.into_iter().rev() { b.text.replace(r, &text); }
+    });
 }
 
 // Map destination positions back to the source. A unique label can move. Keep a
@@ -313,9 +427,16 @@ fn cell_content(cell: &TableCell) -> impl Iterator<Item = &Block> {
 
 fn cell_label(cell: &TableCell) -> String {
     cell.blocks.iter().map(|b| match &b.kind {
-        BlockKind::File(f) => f.name.as_str(),
-        BlockKind::Image { caption, .. } => caption.as_deref().unwrap_or(""),
-        _ => b.text.text.as_str(),
+        BlockKind::File(f) => f.name.clone(),
+        BlockKind::Image { caption, .. } => caption.clone().unwrap_or_default(),
+        _ if inline_file(b) => b.text.spans().map(|(r, m)| {
+            if let Some(f) = m.inline.as_ref().and_then(Inline::file) {
+                b.text.text[r].chars().map(|_| f.name.as_str()).collect::<String>()
+            } else {
+                b.text.text[r].to_owned()
+            }
+        }).collect(),
+        _ => b.text.text.clone(),
     }).collect::<Vec<_>>().join("\n")
 }
 
