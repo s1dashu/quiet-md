@@ -12,6 +12,12 @@ use gpui::{prelude::FluentBuilder, *};
 use std::{cell::RefCell, rc::Rc};
 use super::{INFO_INSET, MORE_H, PHONE_ROWS, PHONE_ROW_H, RECENT, ROW_H, SearchCache, SearchOptions, TAGS_SHOWN, TagChip, body_hit, clean_query, complete_tag, entry_icon, find_all, find_ci, hit_anchor, hit_line, last_tag, min_width, option_toggle, result_info, snippet, snippet_folded, snippet_text, summary_lines, summary_style, swap_last_tag, tag_counts, tag_level, tag_matches, tag_prefix};
 
+// An external edit must not move an old note ahead of a recent visit.
+// Modification time still orders a fresh library with no visits.
+fn recent_key(opened: u64, modified: u64) -> std::cmp::Reverse<(u64, u64)> {
+    std::cmp::Reverse((opened, modified))
+}
+
 /// What the dialog asks the window.
 pub(crate) enum SearchAsk {
     /// Esc, 取消, a click outside.
@@ -250,7 +256,7 @@ impl SearchDialog {
         if q.is_empty() {
             // An attachment opened in its own window belongs to its page, not to 最近浏览.
             let mut recent: Vec<usize> = (0..self.entries.len()).filter(|&i| self.entries[i].note.is_none() && !self.entries[i].meta.attachment() && !twins[i]).collect();
-            recent.sort_by_key(|&i| std::cmp::Reverse(self.entries[i].meta.opened.max(self.entries[i].meta.modified)));
+            recent.sort_by_key(|&i| recent_key(self.entries[i].meta.opened, self.entries[i].meta.modified));
             recent.truncate(RECENT);
             return recent;
         }
@@ -765,6 +771,13 @@ mod tests {
     use gpui::{Pixels, Size, point, px, size};
 
     fn view(w: f32, h: f32) -> Size<Pixels> { size(px(w), px(h)) }
+
+    #[test]
+    fn recent_visits_outrank_external_edits_and_unopened_files() {
+        let mut rows = [(0, 999), (10, 500), (0, 1000), (40, 2), (10, 600)];
+        rows.sort_by_key(|&(opened, modified)| super::recent_key(opened, modified));
+        assert_eq!(rows, [(40, 2), (10, 600), (10, 500), (0, 1000), (0, 999)]);
+    }
 
     #[test]
     fn the_dialog_opens_as_dragged_and_fits_the_window() {
