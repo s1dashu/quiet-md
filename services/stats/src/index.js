@@ -284,15 +284,20 @@ async function retention(env, day, upto) {
   return replace(env, day, 'retention', res[0] ? after.map((n, i) => ['app.retained', key({ after: n }), res[i]]) : []);
 }
 
+/// The reports of someone using `quiet`. From 0.2.12 to 0.2.21 the app's updater ran each new
+/// version once (`quiet --cli --version`, src/update.rs `warm`), which counted as `help` on every
+/// computer that updated: a day of nothing but `help` is left out.
+const CLI_USED = `(SELECT * FROM cli_reports WHERE EXISTS (SELECT 1 FROM json_each(cli_reports.commands) WHERE key <> 'help'))`;
+
 /// The day's cli_reports as cli.* metrics.
 async function cli(env, day) {
   const q = (sql) => env.DB.prepare(sql).bind(day);
   const [byOs, fresh, versions, commands, wau, mau] = (await env.DB.batch([
-    q('SELECT os, COUNT(*) AS users, SUM(runs) AS runs, SUM(errors) AS errors FROM cli_reports WHERE day = ? GROUP BY os'),
-    q('SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM cli_reports GROUP BY install) WHERE first = ?'),
-    q('SELECT version, COUNT(*) AS n FROM cli_reports WHERE day = ? GROUP BY version'),
-    q('SELECT j.key AS command, SUM(j.value) AS n FROM cli_reports, json_each(cli_reports.commands) AS j WHERE day = ? GROUP BY j.key'),
-    ...rolling(env, 'cli_reports', day),
+    q(`SELECT os, COUNT(*) AS users, SUM(runs) AS runs, SUM(errors) AS errors FROM ${CLI_USED} WHERE day = ? GROUP BY os`),
+    q(`SELECT COUNT(*) AS n FROM (SELECT install, MIN(day) AS first FROM ${CLI_USED} GROUP BY install) WHERE first = ?`),
+    q(`SELECT version, COUNT(*) AS n FROM ${CLI_USED} WHERE day = ? GROUP BY version`),
+    q(`SELECT j.key AS command, SUM(j.value) AS n FROM ${CLI_USED} AS c, json_each(c.commands) AS j WHERE day = ? GROUP BY j.key`),
+    ...rolling(env, CLI_USED, day),
   ])).map((r) => r.results);
   const rows = [];
   for (const r of byOs) rows.push(['cli.users', key({ os: r.os }), r.users], ['cli.runs', key({ os: r.os }), r.runs]);

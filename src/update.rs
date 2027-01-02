@@ -873,10 +873,11 @@ fn unpack_setup(setup: &Path, dir: &Path, version: &str) {
 /// notarization ticket, 0.4–0.65 s on an M5 Pro, longer on a slow connection; Windows: Defender,
 /// 0.1 s on sida-windows), and what it found stays with the file through the move into place,
 /// so 重启 does not wait for it.
+/// Not counted: nobody ran `quiet` (crates/cli/src/usage.rs).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn warm(program: &Path) {
     let t = std::time::Instant::now();
-    let ran = command(program).args(["--cli", "--version"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let ran = command(program).args(["--cli", "--version"]).env("QUIET_NO_TELEMETRY", "1").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     if !ran.as_ref().is_ok_and(|s| s.success()) { crate::logging::write(&format!("update: the new version's first run ended in {ran:?}")) }
     else if t.elapsed() > Duration::from_secs(2) { crate::logging::write(&format!("update: the new version's first run took {:.1} s", t.elapsed().as_secs_f32())) }
 }
