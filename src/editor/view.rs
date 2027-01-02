@@ -2937,6 +2937,10 @@ impl Editor {
         }
         // words selected in a comment card: those, not the page's selection
         if self.copy_card_words(cx) { return }
+        if self.source_index.is_none() && let Some(text) = self.core.partial_code_copy() {
+            crate::clipboard::write_text(text.to_owned(), cx);
+            return
+        }
         self.copy_selection(cx);
     }
 

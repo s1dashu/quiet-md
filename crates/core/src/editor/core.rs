@@ -1260,6 +1260,19 @@ impl Core {
         self.cell_sel.is_none() && !self.in_block_mode() && self.sel.is_collapsed() && self.sel.head.block != TITLE && self.text_of(self.sel.head.block).is_none()
     }
 
+    /// Copying a fragment of an inline code span is a plain-text operation (#914).
+    /// Cut and explicit format exports still use the original marks.
+    pub fn partial_code_copy(&self) -> Option<&str> {
+        let (a, b) = (self.sel.anchor, self.sel.head);
+        if a.block != b.block || a.offset == b.offset || self.in_block_mode() || self.cell_sel.is_some() || !self.extra.is_empty() { return None }
+        let t = self.text_of(a.block)?;
+        let range = a.offset.min(b.offset)..a.offset.max(b.offset);
+        if !t.all_marks(range.clone(), |m| m.code && m.inline.is_none()) { return None }
+        let partial = t.spans().any(|(r, m)| m.code && (r.end == range.start || r.start == range.end
+            || r.start < range.start && range.start < r.end || r.start < range.end && range.end < r.end));
+        partial.then(|| t.text.get(range)).flatten()
+    }
+
     pub fn copied(&self) -> Option<(String, Vec<Block>)> {
         let cells = self.cell_sel.is_some();
         let blocks = if cells { self.selected_cells_content() } else { self.selected_blocks_content() };
@@ -6770,6 +6783,17 @@ mod tests {
         let (t, blocks) = c.copied().unwrap();
         assert!(!marks(&t) && t.contains("Head") && t.contains("a b") && t.contains("one"), "{t:?}");
         assert_eq!(blocks.len(), 3);
+    }
+
+    #[test]
+    fn partial_inline_code_copy_only_strips_fragments() {
+        let mut c = doc("<title>T</title><p>a<code>code</code>b</p>");
+        let p = id(&c, 1);
+        for (a, b, want) in [(2, 4, Some("od")), (4, 2, Some("od")), (1, 3, Some("co")), (3, 5, Some("de")), (1, 5, None), (0, 4, None), (3, 3, None)] {
+            c.sel = Selection { anchor: Pos::new(p, a), head: Pos::new(p, b) };
+            assert_eq!(c.partial_code_copy(), want);
+            if want.is_some() { assert!(c.copied().unwrap().1[0].text.all_marks(0..2, |m| m.code)); }
+        }
     }
 
     #[test]
